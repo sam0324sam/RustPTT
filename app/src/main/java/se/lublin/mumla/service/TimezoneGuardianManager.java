@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import se.lublin.mumla.Settings;
 import se.lublin.mumla.util.AppExecutors;
+import se.lublin.mumla.util.HttpConnectionUtils;
 
 /**
  * Timezone Guardian for dedicated walkie-talkie devices.
@@ -331,14 +332,13 @@ public class TimezoneGuardianManager {
                     return parser.parse(json);
                 }
             } else {
+                HttpConnectionUtils.drainResponseQuietly(conn, code);
                 Log.w(TAG, "HTTP query failed for " + endpoint + " with code " + code);
             }
         } catch (Exception e) {
             Log.w(TAG, "Failed to query timezone from " + endpoint + ": " + e.getMessage());
         } finally {
-            if (conn != null) {
-                conn.disconnect();
-            }
+            HttpConnectionUtils.disconnectQuietly(conn);
         }
         return null;
     }

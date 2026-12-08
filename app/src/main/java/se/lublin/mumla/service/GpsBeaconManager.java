@@ -45,6 +45,7 @@ import se.lublin.humla.model.IUser;
 import se.lublin.mumla.Settings;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppExecutors;
+import se.lublin.mumla.util.HttpConnectionUtils;
 import se.lublin.mumla.util.RemoteLogUploader;
 
 /**
@@ -809,7 +810,7 @@ public class GpsBeaconManager {
                 Log.w(TAG, "Hub URL not configured; keeping " + batch.size() + " GPS point(s) queued.");
                 return;
             }
-            String endpoint = hubUrl.trim().replaceAll("/+$", "") + "/gps";
+            String endpoint = HttpConnectionUtils.buildHubEndpoint(hubUrl, "/gps");
             String token = settings.getHubToken();
 
             HttpURLConnection conn = null;
@@ -836,14 +837,14 @@ public class GpsBeaconManager {
                 conn.setReadTimeout(12000);
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                if (token != null && !token.trim().isEmpty()) {
-                    conn.setRequestProperty("X-Mumla-Token", token.trim());
-                }
+                HttpConnectionUtils.applyHubToken(conn, token);
+                conn.setFixedLengthStreamingMode(body.length);
                 try (OutputStream os = conn.getOutputStream()) {
                     os.write(body);
                 }
 
                 int code = conn.getResponseCode();
+                HttpConnectionUtils.drainResponseQuietly(conn, code);
                 if (code >= 200 && code < 300) {
                     synchronized (mQueueLock) {
                         // Remove ONLY items whose monotonic seqId was actually uploaded,
@@ -868,7 +869,7 @@ public class GpsBeaconManager {
                 TelemetryStore.getInstance(mContext).incrementCounter("gps_upload_fail_total");
                 Log.w(TAG, "GPS upload failed (offline?): " + e.getMessage());
             } finally {
-                if (conn != null) conn.disconnect();
+                HttpConnectionUtils.disconnectQuietly(conn);
             }
         }
     }

@@ -154,8 +154,8 @@ public final class AppUpdaterManager {
 
         AppExecutors.io().execute(() -> {
             try {
-                String base = trimTrailingSlash(hubUrl);
-                JSONObject meta = fetchJson(base + "/latest", hubToken);
+                JSONObject meta = fetchJson(
+                        HttpConnectionUtils.buildHubEndpoint(hubUrl, "/latest"), hubToken);
                 String remoteSha = meta.optString("sha", "").trim();
                 String expectedSha256 = meta.optString("sha256", "").trim().toLowerCase(Locale.US);
                 long remotePublishedMs = meta.optLong("published_ms", 0L);
@@ -180,7 +180,12 @@ public final class AppUpdaterManager {
                 updateState(State.DOWNLOADING, startDownloadMsg);
                 notifyUser(appCtx, true, callback, startDownloadMsg);
 
-                File apkFile = downloadApk(appCtx, base + "/latest.apk", hubToken, remoteSha, expectedSha256);
+                File apkFile = downloadApk(
+                        appCtx,
+                        HttpConnectionUtils.buildHubEndpoint(hubUrl, "/latest.apk"),
+                        hubToken,
+                        remoteSha,
+                        expectedSha256);
                 if (apkFile == null) {
                     notifyUser(appCtx, true, callback, "APK 下載或驗證失敗");
                     return;
@@ -204,11 +209,10 @@ public final class AppUpdaterManager {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(CONNECT_TIMEOUT_MS);
-            if (hubToken != null && !hubToken.isEmpty()) {
-                conn.setRequestProperty("X-Mumla-Token", hubToken);
-            }
+            HttpConnectionUtils.applyHubToken(conn, hubToken);
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
+                HttpConnectionUtils.drainResponseQuietly(conn, code);
                 throw new IllegalStateException("HTTP " + code);
             }
             StringBuilder sb = new StringBuilder();
@@ -221,7 +225,7 @@ public final class AppUpdaterManager {
             }
             return new JSONObject(sb.toString());
         } finally {
-            if (conn != null) conn.disconnect();
+            HttpConnectionUtils.disconnectQuietly(conn);
         }
     }
 
@@ -252,11 +256,10 @@ public final class AppUpdaterManager {
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setInstanceFollowRedirects(true);
-            if (hubToken != null && !hubToken.isEmpty()) {
-                conn.setRequestProperty("X-Mumla-Token", hubToken);
-            }
+            HttpConnectionUtils.applyHubToken(conn, hubToken);
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
+                HttpConnectionUtils.drainResponseQuietly(conn, code);
                 throw new IllegalStateException("APK HTTP " + code);
             }
 
@@ -322,7 +325,7 @@ public final class AppUpdaterManager {
             }
             return finalFile;
         } finally {
-            if (conn != null) conn.disconnect();
+            HttpConnectionUtils.disconnectQuietly(conn);
         }
     }
 
@@ -392,14 +395,6 @@ public final class AppUpdaterManager {
                 listener.onStateChanged(state, statusMessage);
             }
         });
-    }
-
-    private static String trimTrailingSlash(String url) {
-        String s = url.trim();
-        while (s.endsWith("/")) {
-            s = s.substring(0, s.length() - 1);
-        }
-        return s;
     }
 
     private static void notifyUser(@NonNull Context context,

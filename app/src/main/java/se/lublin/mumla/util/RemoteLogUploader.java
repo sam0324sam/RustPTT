@@ -397,7 +397,7 @@ public final class RemoteLogUploader {
                                        @NonNull String username,
                                        @NonNull String reason,
                                        @NonNull byte[] rawBytes) throws Exception {
-        String endpoint = trimTrailingSlash(hubBaseUrl) + "/log";
+        String endpoint = HttpConnectionUtils.buildHubEndpoint(hubBaseUrl, "/log");
         byte[] gzBytes = gzip(rawBytes);
 
         String deviceTag = Build.MODEL + "_" + username;
@@ -413,9 +413,7 @@ public final class RemoteLogUploader {
             conn.setRequestProperty("X-Device-Name", sanitizeHeader(deviceTag));
             conn.setRequestProperty("X-App-Version", sanitizeHeader(BuildConfig.GIT_SHA));
             conn.setRequestProperty("X-Log-Reason", sanitizeHeader(reason));
-            if (!hubToken.isEmpty()) {
-                conn.setRequestProperty("X-Mumla-Token", hubToken);
-            }
+            HttpConnectionUtils.applyHubToken(conn, hubToken);
             conn.setFixedLengthStreamingMode(gzBytes.length);
 
             try (OutputStream os = conn.getOutputStream()) {
@@ -424,15 +422,14 @@ public final class RemoteLogUploader {
             }
 
             int code = conn.getResponseCode();
+            HttpConnectionUtils.drainResponseQuietly(conn, code);
             if (code >= 200 && code < 300) {
                 return true;
             }
             Log.w(TAG, "Hub log upload returned HTTP " + code);
             return false;
         } finally {
-            if (conn != null) {
-                conn.disconnect();
-            }
+            HttpConnectionUtils.disconnectQuietly(conn);
         }
     }
 
@@ -472,14 +469,6 @@ public final class RemoteLogUploader {
         } catch (Exception e) {
             return false;
         }
-    }
-
-    private static String trimTrailingSlash(String url) {
-        String s = url.trim();
-        while (s.endsWith("/")) {
-            s = s.substring(0, s.length() - 1);
-        }
-        return s;
     }
 
     private static String sanitizeHeader(String val) {
