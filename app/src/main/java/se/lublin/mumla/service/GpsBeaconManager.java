@@ -119,7 +119,6 @@ public class GpsBeaconManager {
     private long mLastGpsFixElapsedMs = 0L;
     private int mConsecutiveColdFailures = 0;
     private int mConsecutiveNoSkyFailures = 0;
-    private long mLastPeriodicRunElapsedMs = 0L;
     private long mScheduledIntervalMs = 0L;
     private long mLastXtraInjectionMs = 0L;
     private long mLastPttWakeElapsedMs = 0L;
@@ -174,7 +173,6 @@ public class GpsBeaconManager {
         @Override
         public void run() {
             if (!mStarted) return;
-            mLastPeriodicRunElapsedMs = SystemClock.elapsedRealtime();
             performLocationSample(false, null);
             long nextIntervalMs = computeNextBeaconIntervalMs();
             mScheduledIntervalMs = nextIntervalMs;
@@ -225,6 +223,7 @@ public class GpsBeaconManager {
         unregisterNetworkCallbacks();
         mMainHandler.removeCallbacksAndMessages(null);
         cancelActiveFix();
+        mScheduledIntervalMs = 0L;
         mService = null;
         Log.i(TAG, "GpsBeaconManager stopped.");
     }
@@ -549,8 +548,11 @@ public class GpsBeaconManager {
                 return;
             }
             String effectiveReason = mPendingImmediateReason;
+            final long fixStartedElapsedMs = mFixStartedElapsedMs;
             if (mActiveCoarseGpsFix != null) {
+                // Successful (coarse) fix: onFixResolved owns any rescheduling on this path.
                 onFixResolved(mActiveCoarseGpsFix, "GPS粗略", effectiveReason);
+                return;
             } else if (mActiveNetworkFix != null) {
                 mConsecutiveColdFailures++;
                 updateNoSkyFailureCount();
@@ -573,7 +575,7 @@ public class GpsBeaconManager {
                     cancelActiveFix();
                 }
             }
-            rescheduleIfBackoffChanged();
+            rescheduleIfBackoffGrew(fixStartedElapsedMs);
         };
         mMainHandler.postDelayed(mFixTimeoutRunnable, timeoutMs);
     }
@@ -591,26 +593,41 @@ public class GpsBeaconManager {
      * A single faint glint (e.g. 14 dB-Hz through a window) must not reset the indoor deep backoff.
      */
     static boolean isNoSkySample(int peakSignalSats, float peakMaxCn0) {
-        return peakSignalSats == 0 || peakMaxCn0 < NO_SKY_MIN_USABLE_CN0;
+        // Written as !(>=) so a NaN C/N0 is treated as no sky.
+        return peakSignalSats == 0 || !(peakMaxCn0 >= NO_SKY_MIN_USABLE_CN0);
     }
 
     /**
      * The periodic runnable computes its next interval while the fix is still in flight, so the
-     * failure counters it sees lag one sample. Once the fix settles, re-anchor the pending sample
-     * to the start of the current period if the backoff tier changed.
+     * failure counters it sees lag one sample. After a failed fix settles, if the backoff interval
+     * grew, push the pending sample out to (fix start + new interval). A shrinking interval is left
+     * alone: resets (GPS recovery, PTT, Wi-Fi lost) already reschedule, and keeping the longer wait
+     * never causes back-to-back searches.
      */
-    private void rescheduleIfBackoffChanged() {
-        if (!mStarted || mLastPeriodicRunElapsedMs <= 0L) return;
+    private void rescheduleIfBackoffGrew(long fixStartedElapsedMs) {
+        if (!mStarted) return;
         long nextIntervalMs = computeNextBeaconIntervalMs();
-        if (nextIntervalMs == mScheduledIntervalMs) return;
-        long elapsedMs = SystemClock.elapsedRealtime() - mLastPeriodicRunElapsedMs;
-        long delayMs = Math.max(0L, nextIntervalMs - elapsedMs);
+        long delayMs = computeBackoffRescheduleDelayMs(mScheduledIntervalMs, nextIntervalMs,
+                fixStartedElapsedMs, SystemClock.elapsedRealtime());
+        if (delayMs < 0L) return;
         mScheduledIntervalMs = nextIntervalMs;
-        Log.i(TAG, "Backoff changed after sample (coldFailures=" + mConsecutiveColdFailures
+        Log.i(TAG, "Backoff grew after sample (coldFailures=" + mConsecutiveColdFailures
                 + ", noSkyFailures=" + mConsecutiveNoSkyFailures + "); next GPS sample in "
                 + (delayMs / 60000L) + "m (interval " + (nextIntervalMs / 60000L) + "m).");
         mMainHandler.removeCallbacks(mPeriodicBeaconRunnable);
         mMainHandler.postDelayed(mPeriodicBeaconRunnable, delayMs);
+    }
+
+    /**
+     * Returns the delay until the next periodic sample, or -1 when no reschedule is needed.
+     * Only reschedules when the interval grew, anchored at the start of the fix that just ended,
+     * and never sooner than {@link #BEACON_INTERVAL_MS}.
+     */
+    static long computeBackoffRescheduleDelayMs(long scheduledIntervalMs, long nextIntervalMs,
+                                                long fixStartedElapsedMs, long nowElapsedMs) {
+        if (scheduledIntervalMs <= 0L || nextIntervalMs <= scheduledIntervalMs) return -1L;
+        long elapsedMs = fixStartedElapsedMs > 0L ? Math.max(0L, nowElapsedMs - fixStartedElapsedMs) : 0L;
+        return Math.max(BEACON_INTERVAL_MS, nextIntervalMs - elapsedMs);
     }
 
     private void acquireFixWakeLock(long maxDurationMs) {
@@ -717,7 +734,6 @@ public class GpsBeaconManager {
             if (wasColdBackoff && mStarted) {
                 long nextIntervalMs = computeNextBeaconIntervalMs();
                 Log.i(TAG, "Recovered from cold backoff; rescheduling next GPS sample in " + (nextIntervalMs / 60000L) + "m.");
-                mLastPeriodicRunElapsedMs = SystemClock.elapsedRealtime();
                 mScheduledIntervalMs = nextIntervalMs;
                 mMainHandler.removeCallbacks(mPeriodicBeaconRunnable);
                 mMainHandler.postDelayed(mPeriodicBeaconRunnable, nextIntervalMs);
