@@ -71,6 +71,8 @@ public class GpsBeaconManager {
     public static final long MAX_COLD_BACKOFF_INTERVAL_MS = 15 * 60 * 1000L;
     public static final long INDOOR_DEEP_BACKOFF_INTERVAL_MS = 30 * 60 * 1000L;
     private static final int INDOOR_NO_SKY_DEEP_THRESHOLD = 4;
+    /** Weakest peak C/N0 (dB-Hz) that counts as "some sky visible"; fainter glints cannot be tracked. */
+    static final float NO_SKY_MIN_USABLE_CN0 = 20.0f;
     public static final long XTRA_INJECTION_INTERVAL_MS = 6 * 3600 * 1000L;
     public static final long EPHEMERIS_STALE_MS = 2 * 3600 * 1000L;
     public static final long INITIAL_DELAY_MS = 15 * 1000L;
@@ -117,6 +119,8 @@ public class GpsBeaconManager {
     private long mLastGpsFixElapsedMs = 0L;
     private int mConsecutiveColdFailures = 0;
     private int mConsecutiveNoSkyFailures = 0;
+    private long mLastPeriodicRunElapsedMs = 0L;
+    private long mScheduledIntervalMs = 0L;
     private long mLastXtraInjectionMs = 0L;
     private long mLastPttWakeElapsedMs = 0L;
     private boolean mOutdoorStationary = false;
@@ -170,8 +174,10 @@ public class GpsBeaconManager {
         @Override
         public void run() {
             if (!mStarted) return;
+            mLastPeriodicRunElapsedMs = SystemClock.elapsedRealtime();
             performLocationSample(false, null);
             long nextIntervalMs = computeNextBeaconIntervalMs();
+            mScheduledIntervalMs = nextIntervalMs;
             Log.i(TAG, "Next GPS sample scheduled in " + (nextIntervalMs / 60000L) + "m.");
             mMainHandler.postDelayed(this, nextIntervalMs);
         }
@@ -567,16 +573,44 @@ public class GpsBeaconManager {
                     cancelActiveFix();
                 }
             }
+            rescheduleIfBackoffChanged();
         };
         mMainHandler.postDelayed(mFixTimeoutRunnable, timeoutMs);
     }
 
     private void updateNoSkyFailureCount() {
-        if (mPeakSignalSats == 0) {
+        if (isNoSkySample(mPeakSignalSats, mPeakMaxCn0)) {
             mConsecutiveNoSkyFailures++;
         } else {
             mConsecutiveNoSkyFailures = 0;
         }
+    }
+
+    /**
+     * A failed sample counts as "no sky" unless at least one satellite reached a usable C/N0.
+     * A single faint glint (e.g. 14 dB-Hz through a window) must not reset the indoor deep backoff.
+     */
+    static boolean isNoSkySample(int peakSignalSats, float peakMaxCn0) {
+        return peakSignalSats == 0 || peakMaxCn0 < NO_SKY_MIN_USABLE_CN0;
+    }
+
+    /**
+     * The periodic runnable computes its next interval while the fix is still in flight, so the
+     * failure counters it sees lag one sample. Once the fix settles, re-anchor the pending sample
+     * to the start of the current period if the backoff tier changed.
+     */
+    private void rescheduleIfBackoffChanged() {
+        if (!mStarted || mLastPeriodicRunElapsedMs <= 0L) return;
+        long nextIntervalMs = computeNextBeaconIntervalMs();
+        if (nextIntervalMs == mScheduledIntervalMs) return;
+        long elapsedMs = SystemClock.elapsedRealtime() - mLastPeriodicRunElapsedMs;
+        long delayMs = Math.max(0L, nextIntervalMs - elapsedMs);
+        mScheduledIntervalMs = nextIntervalMs;
+        Log.i(TAG, "Backoff changed after sample (coldFailures=" + mConsecutiveColdFailures
+                + ", noSkyFailures=" + mConsecutiveNoSkyFailures + "); next GPS sample in "
+                + (delayMs / 60000L) + "m (interval " + (nextIntervalMs / 60000L) + "m).");
+        mMainHandler.removeCallbacks(mPeriodicBeaconRunnable);
+        mMainHandler.postDelayed(mPeriodicBeaconRunnable, delayMs);
     }
 
     private void acquireFixWakeLock(long maxDurationMs) {
@@ -683,6 +717,8 @@ public class GpsBeaconManager {
             if (wasColdBackoff && mStarted) {
                 long nextIntervalMs = computeNextBeaconIntervalMs();
                 Log.i(TAG, "Recovered from cold backoff; rescheduling next GPS sample in " + (nextIntervalMs / 60000L) + "m.");
+                mLastPeriodicRunElapsedMs = SystemClock.elapsedRealtime();
+                mScheduledIntervalMs = nextIntervalMs;
                 mMainHandler.removeCallbacks(mPeriodicBeaconRunnable);
                 mMainHandler.postDelayed(mPeriodicBeaconRunnable, nextIntervalMs);
             }
