@@ -116,11 +116,18 @@ public class ChannelMenu implements PermissionsPopupMenu.IOnMenuPrepareListener,
     }
 
     private void showDeleteDialog() {
-        int userCount = mChannel.getUsers() != null ? mChannel.getUsers().size() : 0;
+        // Murmur deletes the whole subtree and moves every user in it to the parent.
+        ChannelAdmin.Node subtree = ChannelAdmin.fromChannel(mChannel);
+        int userCount = ChannelAdmin.countUsersInSubtree(subtree);
+        int subCount = ChannelAdmin.countSubchannels(subtree);
+        String message = subCount > 0
+                ? mContext.getString(R.string.channel_delete_confirm_with_subs,
+                        mChannel.getName(), userCount, subCount)
+                : mContext.getString(R.string.channel_delete_confirm,
+                        mChannel.getName(), userCount);
         new MaterialAlertDialogBuilder(mContext)
                 .setTitle(R.string.channel_menu_delete)
-                .setMessage(mContext.getString(R.string.channel_delete_confirm,
-                        mChannel.getName(), userCount))
+                .setMessage(message)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
                     try {
                         if (mService.isConnected()) {

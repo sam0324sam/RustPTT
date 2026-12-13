@@ -67,6 +67,20 @@ public class ChannelAdminTest {
     }
 
     @Test
+    public void deleteImpactCountsWholeSubtree() {
+        // A(0 users) -> [A1(5 users) -> [A1x(2 users)], A2(1 user)]
+        ChannelAdmin.Node a1x = new ChannelAdmin.Node(4, "A1x", 2, Collections.<ChannelAdmin.Node>emptyList());
+        ChannelAdmin.Node a1 = new ChannelAdmin.Node(3, "A1", 5, Collections.singletonList(a1x));
+        ChannelAdmin.Node a2 = new ChannelAdmin.Node(5, "A2", 1, Collections.<ChannelAdmin.Node>emptyList());
+        ChannelAdmin.Node a = new ChannelAdmin.Node(1, "A", 0, Arrays.asList(a1, a2));
+
+        assertEquals(8, ChannelAdmin.countUsersInSubtree(a));
+        assertEquals(3, ChannelAdmin.countSubchannels(a));
+        assertEquals(0, ChannelAdmin.countSubchannels(a2));
+        assertEquals(1, ChannelAdmin.countUsersInSubtree(a2));
+    }
+
+    @Test
     public void flattenWithoutExclusionListsAll() {
         ChannelAdmin.Node root = new ChannelAdmin.Node(0, "Root", Collections.<ChannelAdmin.Node>emptyList());
         List<ChannelAdmin.Entry> entries = ChannelAdmin.flatten(root, -1);

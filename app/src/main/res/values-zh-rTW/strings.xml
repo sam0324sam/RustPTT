@@ -145,6 +145,7 @@
     <string name="channel_menu_delete">刪除頻道</string>
     <string name="channel_add_hint">頻道名稱</string>
     <string name="channel_delete_confirm">確定刪除「%1$s」？裡面 %2$d 人會被移到上層頻道。</string>
+    <string name="channel_delete_confirm_with_subs">確定刪除「%1$s」和底下 %3$d 個子頻道？共 %2$d 人會被移到上層頻道。</string>
     <string name="invalid_host">無效主機</string>
     <string name="certificate_info">核發對象:\n%1$s\n\n有效自:\n%2$s\n\n有效至:\n%3$s\n\n摘要 (SHA-1):\n%4$s\n\n摘要 (SHA-256):\n%5$s</string>
     <string name="invalid_port_range">無效連接埠 (1-65535)</string>

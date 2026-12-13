@@ -61,6 +61,20 @@ public final class ChannelAdmin {
         }
     }
 
+    /** Users in this channel plus every channel below it (all are moved when it is deleted). */
+    public static int countUsersInSubtree(Node node) {
+        int total = node.userCount;
+        for (Node child : node.children) total += countUsersInSubtree(child);
+        return total;
+    }
+
+    /** Channels below this one, at any depth (all are deleted with it). */
+    public static int countSubchannels(Node node) {
+        int total = 0;
+        for (Node child : node.children) total += 1 + countSubchannels(child);
+        return total;
+    }
+
     /** Snapshots a live Humla channel tree into plain nodes. */
     public static Node fromChannel(IChannel channel) {
         List<Node> children = new ArrayList<>();
@@ -70,17 +84,24 @@ public final class ChannelAdmin {
                 if (sub != null) children.add(fromChannel(sub));
             }
         }
-        return new Node(channel.getId(), channel.getName(), children);
+        int users = channel.getUsers() != null ? channel.getUsers().size() : 0;
+        return new Node(channel.getId(), channel.getName(), users, children);
     }
 
     public static final class Node {
         final int id;
         final String name;
+        final int userCount;
         final List<Node> children;
 
         public Node(int id, String name, List<Node> children) {
+            this(id, name, 0, children);
+        }
+
+        public Node(int id, String name, int userCount, List<Node> children) {
             this.id = id;
             this.name = name == null ? "" : name;
+            this.userCount = userCount;
             this.children = children == null ? Collections.<Node>emptyList() : children;
         }
     }
