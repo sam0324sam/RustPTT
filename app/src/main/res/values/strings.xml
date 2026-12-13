@@ -173,6 +173,10 @@
     <string name="cancelled">Canceled</string>
     <string name="current_chat_target">Current chat target</string>
     <string name="channel_join">Join</string>
+    <string name="channel_menu_add">Add sub-channel</string>
+    <string name="channel_menu_delete">Delete channel</string>
+    <string name="channel_add_hint">Channel name</string>
+    <string name="channel_delete_confirm">Delete \"%1$s\"? %2$d user(s) will be moved to the parent channel.</string>
     <string name="certificate_info">Subject:\n%1$s\n\nValid from:\n%2$s\n\nValid to:\n%3$s\n\nDigest (SHA-1):\n%4$s\n\nDigest (SHA-256):\n%5$s</string>
     <string name="invalid_host">Invalid host</string>
     <string name="invalid_port_range">Invalid port (1-65535)</string>
