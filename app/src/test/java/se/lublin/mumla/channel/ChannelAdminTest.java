@@ -1,0 +1,76 @@
+package se.lublin.mumla.channel;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
+import se.lublin.humla.net.Permissions;
+
+public class ChannelAdminTest {
+
+    @Test
+    public void moveRequiresMoveBitAndNotSelf() {
+        assertTrue(ChannelAdmin.canMoveUser(Permissions.Move | Permissions.Cached, false));
+        assertFalse(ChannelAdmin.canMoveUser(Permissions.Move, true));
+        assertFalse(ChannelAdmin.canMoveUser(Permissions.Enter | Permissions.Speak, false));
+        assertFalse(ChannelAdmin.canMoveUser(0, false));
+    }
+
+    @Test
+    public void createRequiresMakeChannel() {
+        assertTrue(ChannelAdmin.canCreateChannel(Permissions.MakeChannel));
+        assertTrue(ChannelAdmin.canCreateChannel(Permissions.MakeChannel | Permissions.Cached));
+        assertFalse(ChannelAdmin.canCreateChannel(Permissions.MakeTempChannel));
+        assertFalse(ChannelAdmin.canCreateChannel(0));
+    }
+
+    @Test
+    public void deleteRequiresWriteAndNotRoot() {
+        assertTrue(ChannelAdmin.canDeleteChannel(Permissions.Write, 3));
+        assertFalse(ChannelAdmin.canDeleteChannel(Permissions.All, 0));
+        assertFalse(ChannelAdmin.canDeleteChannel(Permissions.MakeChannel, 3));
+    }
+
+    @Test
+    public void normalizeName() {
+        assertEquals("A隊", ChannelAdmin.normalizeChannelName("  A隊 "));
+        assertNull(ChannelAdmin.normalizeChannelName("   "));
+        assertNull(ChannelAdmin.normalizeChannelName(""));
+        assertNull(ChannelAdmin.normalizeChannelName(null));
+    }
+
+    @Test
+    public void flattenIndentsAndExcludes() {
+        ChannelAdmin.Node a1 = new ChannelAdmin.Node(3, "A1", Collections.<ChannelAdmin.Node>emptyList());
+        ChannelAdmin.Node a = new ChannelAdmin.Node(1, "A", Collections.singletonList(a1));
+        ChannelAdmin.Node b = new ChannelAdmin.Node(2, "B", Collections.<ChannelAdmin.Node>emptyList());
+        ChannelAdmin.Node root = new ChannelAdmin.Node(0, "Root", Arrays.asList(a, b));
+
+        List<ChannelAdmin.Entry> entries = ChannelAdmin.flatten(root, 1);
+
+        List<Integer> ids = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (ChannelAdmin.Entry e : entries) {
+            ids.add(e.id);
+            labels.add(e.label);
+        }
+        assertEquals(Arrays.asList(0, 3, 2), ids);
+        assertEquals(Arrays.asList("Root", "    A1", "  B"), labels);
+    }
+
+    @Test
+    public void flattenWithoutExclusionListsAll() {
+        ChannelAdmin.Node root = new ChannelAdmin.Node(0, "Root", Collections.<ChannelAdmin.Node>emptyList());
+        List<ChannelAdmin.Entry> entries = ChannelAdmin.flatten(root, -1);
+        assertEquals(1, entries.size());
+        assertEquals("Root", entries.get(0).label);
+    }
+}
