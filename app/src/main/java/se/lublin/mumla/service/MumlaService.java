@@ -274,7 +274,7 @@ public class MumlaService extends HumlaService implements
             }
 
             if (user.getSession() == selfSession) {
-                if (user.getChannel() != null && user.getChannel().getId() > 0) {
+                if (user.getChannel() != null && user.getChannel().getId() >= 0) {
                     saveLastChannel(user.getChannel().getId());
                 }
                 boolean effectiveMuted = user.isSelfMuted() || user.isSelfDeafened();
