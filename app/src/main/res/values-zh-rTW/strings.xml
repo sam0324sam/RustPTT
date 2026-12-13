@@ -11,6 +11,8 @@
     <string name="user_menu_move">移動</string>
     <string name="perm_denied">權限被拒絕。</string>
     <string name="user_menu_ignore_messages">忽略訊息</string>
+    <string name="user_menu_move_to_channel">移動到頻道…</string>
+    <string name="move_user_title">將 %1$s 移到</string>
     <string name="user_menu_register">註冊</string>
     <string name="channel_menu_pin">釘選</string>
     <string name="comment_view">檢視</string>
