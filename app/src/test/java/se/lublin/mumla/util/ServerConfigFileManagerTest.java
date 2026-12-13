@@ -201,4 +201,30 @@ public class ServerConfigFileManagerTest {
         assertEquals("crash_0006.log", remaining[3].getName());
         assertEquals("crash_0007.log", remaining[4].getName());
     }
+
+    @Test
+    public void defaultChannelSeedsOnlyMissingKeys() {
+        List<Server> servers = Collections.singletonList(
+                new Server(1, "Ski", "ski.example.com", 64740, "Sam", ""));
+        java.util.Set<String> existing = new java.util.HashSet<>(
+                Collections.singletonList("last_chan_ski.example.com_64740"));
+
+        Map<String, Integer> seeds = ServerConfigFileManager.computeDefaultChannelSeeds(servers, 3, existing);
+
+        // The remembered channel for the real port must survive a cold start.
+        assertFalse(seeds.containsKey("last_chan_ski.example.com_64740"));
+        assertEquals(Integer.valueOf(3), seeds.get("last_chan_ski.example.com_" + Constants.DEFAULT_PORT));
+        assertEquals(Integer.valueOf(3), seeds.get("last_chan_ski.example.com_0"));
+        assertEquals(2, seeds.size());
+    }
+
+    @Test
+    public void defaultChannelSeedsNothingWhenUnset() {
+        List<Server> servers = Collections.singletonList(
+                new Server(1, "Ski", "ski.example.com", 64740, "Sam", ""));
+        assertTrue(ServerConfigFileManager.computeDefaultChannelSeeds(
+                servers, -1, Collections.<String>emptySet()).isEmpty());
+        assertTrue(ServerConfigFileManager.computeDefaultChannelSeeds(
+                servers, 0, Collections.<String>emptySet()).isEmpty());
+    }
 }

@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -339,16 +340,19 @@ public final class ServerConfigFileManager {
                     settings.setLastServer(target.getId());
                 }
 
-                // If defaultChannelId is configured in JSON, pre-populate humla_channels preference
+                // defaultChannelId only seeds servers that have no remembered channel yet;
+                // it must never overwrite the channel a device was last in.
                 if (defaultChannelId > 0) {
                     SharedPreferences chanPrefs = context.getSharedPreferences("humla_channels", Context.MODE_PRIVATE);
-                    SharedPreferences.Editor editor = chanPrefs.edit();
-                    for (Server s : currentServers) {
-                        editor.putInt("last_chan_" + s.getHost() + "_" + s.getPort(), defaultChannelId);
-                        editor.putInt("last_chan_" + s.getHost() + "_" + Constants.DEFAULT_PORT, defaultChannelId);
-                        editor.putInt("last_chan_" + s.getHost() + "_0", defaultChannelId);
+                    Map<String, Integer> seeds = computeDefaultChannelSeeds(
+                            currentServers, defaultChannelId, chanPrefs.getAll().keySet());
+                    if (!seeds.isEmpty()) {
+                        SharedPreferences.Editor editor = chanPrefs.edit();
+                        for (Map.Entry<String, Integer> e : seeds.entrySet()) {
+                            editor.putInt(e.getKey(), e.getValue());
+                        }
+                        editor.apply();
                     }
-                    editor.apply();
                 }
             }
 
@@ -366,6 +370,29 @@ public final class ServerConfigFileManager {
     }
 
     @Nullable
+    /**
+     * Last-channel pref keys to seed with {@code defaultChannelId}: only keys that do not
+     * exist yet, so a remembered channel survives every cold start.
+     */
+    @NonNull
+    public static Map<String, Integer> computeDefaultChannelSeeds(@Nullable List<Server> servers,
+                                                                 int defaultChannelId,
+                                                                 @NonNull Set<String> existingKeys) {
+        Map<String, Integer> seeds = new LinkedHashMap<>();
+        if (defaultChannelId <= 0 || servers == null) return seeds;
+        for (Server s : servers) {
+            String[] keys = {
+                    "last_chan_" + s.getHost() + "_" + s.getPort(),
+                    "last_chan_" + s.getHost() + "_" + Constants.DEFAULT_PORT,
+                    "last_chan_" + s.getHost() + "_0"
+            };
+            for (String key : keys) {
+                if (!existingKeys.contains(key)) seeds.put(key, defaultChannelId);
+            }
+        }
+        return seeds;
+    }
+
     private static Integer claimFirstUnmatched(@Nullable List<Integer> candidates,
                                                @NonNull Set<Integer> claimed) {
         if (candidates == null) return null;
