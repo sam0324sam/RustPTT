@@ -17,6 +17,22 @@ import se.lublin.humla.net.Permissions;
 public class ChannelAdminTest {
 
     @Test
+    public void superUserGetsAllPermissionsBecauseMurmurNeverSendsThem() {
+        // Murmur skips PermissionQuery replies for SuperUser (user id 0), so perms stay 0.
+        int perms = ChannelAdmin.effectivePermissions(0, 0);
+        assertTrue(ChannelAdmin.canCreateChannel(perms));
+        assertTrue(ChannelAdmin.canDeleteChannel(perms, 5));
+        assertTrue(ChannelAdmin.canMoveUser(perms, false));
+    }
+
+    @Test
+    public void otherUsersKeepServerPermissions() {
+        assertEquals(0, ChannelAdmin.effectivePermissions(0, 7));
+        assertEquals(0, ChannelAdmin.effectivePermissions(0, -1)); // unregistered
+        assertEquals(Permissions.Move, ChannelAdmin.effectivePermissions(Permissions.Move, 7));
+    }
+
+    @Test
     public void moveRequiresMoveBitAndNotSelf() {
         assertTrue(ChannelAdmin.canMoveUser(Permissions.Move | Permissions.Cached, false));
         assertFalse(ChannelAdmin.canMoveUser(Permissions.Move, true));

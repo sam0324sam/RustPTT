@@ -18,6 +18,17 @@ public final class ChannelAdmin {
     private ChannelAdmin() {
     }
 
+    /** Murmur's SuperUser always has registered user id 0. */
+    public static final int SUPERUSER_ID = 0;
+
+    /**
+     * Murmur never answers PermissionQuery for SuperUser (it implicitly has every
+     * permission), so the client would otherwise see 0 forever and hide admin items.
+     */
+    public static int effectivePermissions(int serverPerms, int selfUserId) {
+        return selfUserId == SUPERUSER_ID ? Permissions.All : serverPerms;
+    }
+
     public static boolean canMoveUser(int perms, boolean isSelf) {
         return !isSelf && (perms & Permissions.Move) != 0;
     }
