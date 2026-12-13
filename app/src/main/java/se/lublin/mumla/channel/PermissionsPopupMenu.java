@@ -38,12 +38,24 @@ public class PermissionsPopupMenu implements PopupMenu.OnDismissListener {
     private final IHumlaService mService;
     private final PopupMenu mMenu;
     private final IOnMenuPrepareListener mPrepareListener;
+    /** True while the popup is on screen. */
+    private boolean mShowing;
+    /** Set once the popup has been reopened after permissions arrived. */
+    private boolean mReshownForPermissions;
 
     private final IHumlaObserver mPermissionsObserver = new HumlaObserver() {
         @Override
         public void onChannelPermissionsUpdated(IChannel channel) {
             if (mChannel.equals(channel)) {
                 mPrepareListener.onMenuPrepare(mMenu.getMenu(), getPermissions());
+                // AppCompat sizes the popup at show(); items made visible afterwards fall
+                // below the fold. Reopen once so the new size includes them.
+                if (mShowing && !mReshownForPermissions && getPermissions() != 0) {
+                    mReshownForPermissions = true;
+                    mMenu.dismiss();
+                    mShowing = true;
+                    mMenu.show();
+                }
             }
         }
     };
@@ -80,6 +92,7 @@ public class PermissionsPopupMenu implements PopupMenu.OnDismissListener {
         } else {
             mPrepareListener.onMenuPrepare(mMenu.getMenu(), getPermissions());
         }
+        mShowing = true;
         mMenu.show();
     }
 
@@ -89,6 +102,7 @@ public class PermissionsPopupMenu implements PopupMenu.OnDismissListener {
 
     @Override
     public void onDismiss(PopupMenu popupMenu) {
+        mShowing = false;
         mService.unregisterObserver(mPermissionsObserver);
     }
 
