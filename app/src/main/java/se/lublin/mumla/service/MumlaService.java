@@ -147,8 +147,8 @@ public class MumlaService extends HumlaService implements
 
     // Time-Out Timer (TOT 60s)
     private static final long TOT_TIMEOUT_MS = 60000;
-    // Brief guard so the transmitter's own 100ms DMR permit tone does not leak into the mic
-    private static final long PERMIT_TONE_MIC_GUARD_MS = 100L;
+    // Guard so the transmitter's own 100ms 900->1200Hz permit tone does not leak into the mic
+    private static final long PERMIT_TONE_MIC_GUARD_MS = 110L;
     private boolean mPendingPermitTx = false;
     private final Set<Integer> mActiveRemoteSpeakers = new HashSet<>();
     private final Runnable mTotRunnable = new Runnable() {
@@ -917,21 +917,27 @@ public class MumlaService extends HumlaService implements
             telemetry.incrementCounter("ptt_granted_total");
             telemetry.recordLatencyMs("ptt_keydown_to_tx_ms", SystemClock.elapsedRealtime() - pttStartMs);
 
-            if (mPTTSoundEnabled && mPttSoundManager != null && mUiHandler != null) {
+            // Hardware walkie-talkie PTT always plays the 900->1200Hz permit tone via unified Rust audio pipeline
+            // (fallback to PttSoundManager if not yet connected) with a 110ms mic guard to prevent acoustic feedback.
+            boolean playedNative = playNativePttTone(se.lublin.humla.audio.NativeAudio.RX_LOCAL_TONE_START);
+            if (playedNative) {
+                markLocalSoundPlaying(280L);
+            } else if (mPttSoundManager != null) {
                 mPttSoundManager.playPermitTone();
+            }
+            if (mUiHandler != null) {
                 mPendingPermitTx = true;
                 mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
                 mUiHandler.postDelayed(mDelayedPermitTxRunnable, PERMIT_TONE_MIC_GUARD_MS);
-                Log.i(TAG, "PTT granted: Playing local DMR permit tone (" + PERMIT_TONE_MIC_GUARD_MS + "ms guard before TX)");
+                Log.i(TAG, "PTT granted: Playing " + (playedNative ? "Rust" : "Java")
+                        + " DMR permit tone (" + PERMIT_TONE_MIC_GUARD_MS + "ms guard before TX)");
             } else {
                 setTalkingState(true);
                 if (!mPttWatchdogHeld) {
                     mPttWatchdogHeld = true;
                     telemetry.startMainLooperWatchdog();
                 }
-                mUiHandler.removeCallbacks(mTotRunnable);
-                mUiHandler.postDelayed(mTotRunnable, TOT_TIMEOUT_MS);
-                Log.i(TAG, "PTT granted: Transmitting immediately (TOT 60s started)");
+                Log.i(TAG, "PTT granted: Transmitting immediately (no UI handler)");
             }
         }
     }
@@ -941,10 +947,16 @@ public class MumlaService extends HumlaService implements
         Log.d(TAG, "onTalkKeyUp triggered");
         boolean wasActive = isTalking() || mPendingPermitTx;
         stopTalkingAndCleanup();
-        if (wasActive && mPTTSoundEnabled && mPttSoundManager != null) {
-            mPttSoundManager.playReleaseTone();
+        if (wasActive) {
+            boolean playedNative = playNativePttTone(se.lublin.humla.audio.NativeAudio.RX_LOCAL_TONE_END);
+            if (playedNative) {
+                markLocalSoundPlaying(220L);
+            } else if (mPttSoundManager != null) {
+                mPttSoundManager.playReleaseTone();
+            }
+            Log.i(TAG, "PTT released: TX stopped immediately and played "
+                    + (playedNative ? "Rust" : "Java") + " roger tone");
         }
-        Log.i(TAG, "PTT released: TX stopped immediately and played local roger tone");
     }
 
     /**

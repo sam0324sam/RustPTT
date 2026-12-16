@@ -19,15 +19,20 @@ const MAX_JITTER_MARGIN_FRAMES: i32 = 10; // 100 ms adaptive cap on noisy networ
 const CLEAN_STREAK_TO_RELAX_MARGIN: u32 = 50; // 500 ms clean reception before stepping down
 const MAX_SESSIONS: usize = 64;
 const MAX_CONSEC_MISS: i32 = 35; // 350 ms Wi-Fi/4G jitter tolerance
+const LATE_PACKET_SUPPRESS_MS: u128 = 300; // Ignore out-of-order tail packets after terminator
 
-const RX_START_TONE_HZ: f32 = 1050.0;
-const RX_START_TONE_MS: usize = 35;
-const RX_START_TONE_AMP: f32 = 0.11;
-const RX_END_TONE_HZ: f32 = 650.0;
-const RX_END_TONE_MS: usize = 40;
-const RX_END_TONE_AMP: f32 = 0.12;
+const TONE_START_LOW_HZ: f32 = 900.0;
+const TONE_START_LOW_MS: usize = 50;
+const TONE_START_HIGH_HZ: f32 = 1200.0;
+const TONE_START_HIGH_MS: usize = 50;
+const TONE_START_AMP: f32 = 0.11;
+const TONE_END_HZ: f32 = 650.0;
+const TONE_END_MS: usize = 45;
+const TONE_END_AMP: f32 = 0.12;
+const TONE_END_PRE_GAP_MS: usize = 20; // Keep roger beep off the speaker's last voice frame
+const TONE_DRAIN_TAIL_MS: usize = 100; // Drain 80 ms AudioTrack/AAudio FIFO before stop()
 const RX_TONE_RAMP_SAMPLES: usize = 240; // 5 ms raised-cosine fade in/out at 48 kHz
-const MAX_QUEUED_TONES: usize = 4;
+const MAX_QUEUED_TONES: usize = 8;
 
 struct ToneSegment {
     freq_hz: f32,
@@ -46,10 +51,28 @@ impl ToneSegment {
         }
     }
 
+    fn silence(duration_ms: usize) -> Self {
+        Self {
+            freq_hz: 0.0,
+            amp: 0.0,
+            total_samples: (SAMPLE_RATE as usize * duration_ms) / 1000,
+            pos_samples: 0,
+        }
+    }
+
+    #[inline]
+    fn is_silence(&self) -> bool {
+        self.amp == 0.0 || self.freq_hz <= 0.0
+    }
+
     #[inline]
     fn next_sample(&mut self) -> f32 {
         let n = self.pos_samples;
         if n >= self.total_samples {
+            return 0.0;
+        }
+        self.pos_samples += 1;
+        if self.is_silence() {
             return 0.0;
         }
         let ramp = RX_TONE_RAMP_SAMPLES.min(self.total_samples / 2).max(1);
@@ -62,7 +85,6 @@ impl ToneSegment {
             1.0
         };
         let phase = 2.0 * std::f32::consts::PI * self.freq_hz * (n as f32) / (SAMPLE_RATE as f32);
-        self.pos_samples += 1;
         phase.sin() * self.amp * env
     }
 
@@ -72,8 +94,9 @@ impl ToneSegment {
     }
 }
 
-/// Synthesizes clean 48 kHz incoming start/end signaling tones directly into the
-/// post-DSP RX PCM output stream so RNNoise/AGC never distort or squash them.
+/// Synthesizes clean 48 kHz TX/RX start (900->1200 Hz dual-tone) and end (650 Hz roger beep)
+/// signaling tones directly into the post-DSP PCM output stream, with silence pre-gap and
+/// hardware FIFO drain tail so AudioTrack/AAudio never truncate the beep.
 struct RxToneGenerator {
     enabled: bool,
     queue: VecDeque<ToneSegment>,
@@ -94,26 +117,77 @@ impl RxToneGenerator {
         }
     }
 
-    fn enqueue_start(&mut self) {
-        if !self.enabled || self.queue.len() >= MAX_QUEUED_TONES {
-            return;
+    fn strip_trailing_silence(&mut self) {
+        while let Some(back) = self.queue.back() {
+            if back.is_silence() {
+                self.queue.pop_back();
+            } else {
+                break;
+            }
         }
-        self.queue.push_back(ToneSegment::new(
-            RX_START_TONE_HZ,
-            RX_START_TONE_MS,
-            RX_START_TONE_AMP,
-        ));
     }
 
-    fn enqueue_end(&mut self) {
-        if !self.enabled || self.queue.len() >= MAX_QUEUED_TONES {
+    fn enqueue_start_rx(&mut self) {
+        if !self.enabled {
+            return;
+        }
+        self.strip_trailing_silence();
+        if self.queue.len() + 3 > MAX_QUEUED_TONES {
             return;
         }
         self.queue.push_back(ToneSegment::new(
-            RX_END_TONE_HZ,
-            RX_END_TONE_MS,
-            RX_END_TONE_AMP,
+            TONE_START_LOW_HZ,
+            TONE_START_LOW_MS,
+            TONE_START_AMP,
         ));
+        self.queue.push_back(ToneSegment::new(
+            TONE_START_HIGH_HZ,
+            TONE_START_HIGH_MS,
+            TONE_START_AMP,
+        ));
+        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+    }
+
+    fn enqueue_end_rx(&mut self) {
+        if !self.enabled {
+            return;
+        }
+        self.strip_trailing_silence();
+        if self.queue.len() + 3 > MAX_QUEUED_TONES {
+            return;
+        }
+        self.queue.push_back(ToneSegment::silence(TONE_END_PRE_GAP_MS));
+        self.queue.push_back(ToneSegment::new(
+            TONE_END_HZ,
+            TONE_END_MS,
+            TONE_END_AMP,
+        ));
+        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+    }
+
+    fn enqueue_start_local(&mut self) {
+        self.queue.clear();
+        self.queue.push_back(ToneSegment::new(
+            TONE_START_LOW_HZ,
+            TONE_START_LOW_MS,
+            TONE_START_AMP,
+        ));
+        self.queue.push_back(ToneSegment::new(
+            TONE_START_HIGH_HZ,
+            TONE_START_HIGH_MS,
+            TONE_START_AMP,
+        ));
+        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+    }
+
+    fn enqueue_end_local(&mut self) {
+        self.queue.clear();
+        self.queue.push_back(ToneSegment::new(
+            TONE_END_HZ,
+            TONE_END_MS,
+            TONE_END_AMP,
+        ));
+        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
     #[inline]
@@ -178,6 +252,7 @@ struct RxSession {
     uc_flags: u8,
     avg_avail: f32,
     last_reported_talk_state: Option<u8>,
+    last_pushed_seq: i32,
 }
 
 impl RxSession {
@@ -215,6 +290,7 @@ impl RxSession {
             uc_flags: 0,
             avg_avail: 0.0,
             last_reported_talk_state: None,
+            last_pushed_seq: -1,
         })
     }
 
@@ -240,6 +316,9 @@ impl RxSession {
             _ => FRAME_SIZE as i32,
         };
         let seq_u32 = seq.max(0) as u32;
+        if seq > self.last_pushed_seq {
+            self.last_pushed_seq = seq;
+        }
         let span_u32 = samples.max(FRAME_SIZE as i32) as u32;
         self.jitter.put(
             payload,
@@ -482,6 +561,7 @@ pub struct RxMixerEngine {
     requested_samples: usize,
     sessions: HashMap<i32, RxSession>,
     active_speakers: HashSet<i32>,
+    ended_sessions: HashMap<i32, (Instant, i32)>,
     mix_accum: Vec<f32>,
     post_proc: RxPostProcessor,
     tone_gen: RxToneGenerator,
@@ -496,6 +576,7 @@ impl RxMixerEngine {
             requested_samples: req,
             sessions: HashMap::with_capacity(8),
             active_speakers: HashSet::with_capacity(8),
+            ended_sessions: HashMap::with_capacity(8),
             mix_accum: vec![0.0f32; req],
             post_proc: RxPostProcessor::new(),
             tone_gen: RxToneGenerator::new(),
@@ -512,6 +593,14 @@ impl RxMixerEngine {
         self.tone_gen.set_enabled(enabled);
     }
 
+    pub fn play_local_start_tone(&mut self) {
+        self.tone_gen.enqueue_start_local();
+    }
+
+    pub fn play_local_end_tone(&mut self) {
+        self.tone_gen.enqueue_end_local();
+    }
+
     pub fn min_active_margin_frames(&self) -> i32 {
         self.sessions
             .values()
@@ -522,6 +611,15 @@ impl RxMixerEngine {
 
     pub fn push_packet(&mut self, session_id: i32, flags: u8, seq: i32, payload: &[u8]) {
         if !self.sessions.contains_key(&session_id) {
+            if let Some(&(ended_at, last_seq)) = self.ended_sessions.get(&session_id) {
+                if ended_at.elapsed().as_millis() < LATE_PACKET_SUPPRESS_MS
+                    && seq <= last_seq
+                    && last_seq.saturating_sub(seq) <= 32
+                {
+                    return;
+                }
+                self.ended_sessions.remove(&session_id);
+            }
             if self.sessions.len() >= MAX_SESSIONS {
                 return;
             }
@@ -567,13 +665,13 @@ impl RxMixerEngine {
                 if st == TALK_STATE_PASSIVE {
                     let removed = self.active_speakers.remove(&sid);
                     if removed && self.active_speakers.is_empty() {
-                        self.tone_gen.enqueue_end();
+                        self.tone_gen.enqueue_end_rx();
                     }
                 } else {
                     let was_empty = self.active_speakers.is_empty();
                     self.active_speakers.insert(sid);
                     if was_empty {
-                        self.tone_gen.enqueue_start();
+                        self.tone_gen.enqueue_start_rx();
                     }
                 }
             }
@@ -586,7 +684,10 @@ impl RxMixerEngine {
 
         if active_ids.is_empty() {
             for sid in dead_ids {
-                self.sessions.remove(&sid);
+                if let Some(sess) = self.sessions.remove(&sid) {
+                    self.ended_sessions
+                        .insert(sid, (Instant::now(), sess.last_pushed_seq));
+                }
             }
             if self.tone_gen.has_pending() {
                 out_pcm[..req].fill(0);
@@ -626,7 +727,10 @@ impl RxMixerEngine {
         self.tone_gen.mix_into(&mut out_pcm[..req]);
 
         for sid in dead_ids {
-            self.sessions.remove(&sid);
+            if let Some(sess) = self.sessions.remove(&sid) {
+                self.ended_sessions
+                    .insert(sid, (Instant::now(), sess.last_pushed_seq));
+            }
         }
         true
     }
@@ -646,6 +750,7 @@ impl RxMixerEngine {
     pub fn clear(&mut self) {
         self.sessions.clear();
         self.active_speakers.clear();
+        self.ended_sessions.clear();
         self.tone_gen.clear();
     }
 }
@@ -692,16 +797,58 @@ mod tests {
         assert!(events.contains(&(7, TALK_STATE_TALKING)));
         assert!(out.iter().any(|&s| s != 0));
 
-        // Second packet carries terminator: emits last voice frame + first 20 ms of roger beep.
+        // Second packet carries terminator: emits last voice frame and queues 20ms gap + 45ms roger beep + 100ms drain.
         assert!(mixer.mix_next_frame(&mut out, &mut events));
         assert!(events.contains(&(7, TALK_STATE_PASSIVE)));
-        // Third & fourth calls drain remaining start+end tone tail (720 + 1920 samples across 20 ms chunks).
-        assert!(mixer.mix_next_frame(&mut out, &mut events));
+
+        // Drain all queued start/end tones and trailing 100ms FIFO drain silence cleanly.
+        let mut drained_chunks = 0;
+        let mut saw_nonzero_tone = false;
+        while mixer.mix_next_frame(&mut out, &mut events) {
+            if out.iter().any(|&s| s != 0) {
+                saw_nonzero_tone = true;
+            }
+            drained_chunks += 1;
+            assert!(drained_chunks < 20, "tone queue must terminate cleanly");
+        }
         assert_eq!(mixer.active_session_count(), 0);
-        assert!(out.iter().any(|&s| s != 0));
-        assert!(mixer.mix_next_frame(&mut out, &mut events));
-        // Once all queued tones drain, mixer returns false (idle).
+        assert!(saw_nonzero_tone);
+        assert!(drained_chunks >= 5, "must include 100ms drain tail");
+
+        // Late out-of-order UDP packet with seq <= last_pushed_seq (2) must be suppressed cleanly.
+        mixer.push_packet(7, 0, 1, &pkt);
+        assert_eq!(mixer.active_session_count(), 0);
         assert!(!mixer.mix_next_frame(&mut out, &mut events));
+    }
+
+    #[test]
+    fn local_tx_tones_play_and_drain_cleanly_when_idle() {
+        let mut mixer = RxMixerEngine::new(960);
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+
+        mixer.play_local_start_tone();
+        let mut start_chunks = 0;
+        let mut nonzero_chunks = 0;
+        while mixer.mix_next_frame(&mut out, &mut events) {
+            if out.iter().any(|&s| s != 0) {
+                nonzero_chunks += 1;
+            }
+            start_chunks += 1;
+            assert!(start_chunks < 20);
+        }
+        // 100ms dual tone (5 chunks) + 100ms drain tail (5 chunks) = 10 chunks
+        assert_eq!(start_chunks, 10);
+        assert_eq!(nonzero_chunks, 5);
+
+        mixer.play_local_end_tone();
+        let mut end_chunks = 0;
+        while mixer.mix_next_frame(&mut out, &mut events) {
+            end_chunks += 1;
+            assert!(end_chunks < 20);
+        }
+        // 45ms roger beep + 100ms drain = 145ms -> 8 chunks of 20ms
+        assert_eq!(end_chunks, 8);
     }
 
     #[test]

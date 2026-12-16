@@ -264,6 +264,33 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerSetTo
     }));
 }
 
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerPlayLocalTone`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPlayLocalTone<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    tone_type: jint,
+) -> jboolean {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(slot) = get_rx_mixer_slot(handle) else {
+            return 0;
+        };
+        let Ok(mut engine) = slot.engine.lock() else {
+            return 0;
+        };
+        match tone_type {
+            1 => engine.play_local_start_tone(),
+            2 => engine.play_local_end_tone(),
+            _ => return 0,
+        }
+        drop(engine);
+        notify_rx_mixer(handle);
+        1
+    }))
+    .unwrap_or(0)
+}
+
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerClear`; nothing else defines it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerClear<'local>(

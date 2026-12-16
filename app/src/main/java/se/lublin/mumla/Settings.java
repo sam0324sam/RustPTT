@@ -149,7 +149,7 @@ public class Settings {
     public static final boolean DEFAULT_HANDSET_MODE = false;
 
     public static final String PREF_PTT_SOUND = "ptt_sound";
-    public static final boolean DEFAULT_PTT_SOUND = false;
+    public static final boolean DEFAULT_PTT_SOUND = true;
 
     public static final String PREF_PREPROCESSOR_ENABLED = "preprocessor_enabled";
     public static final boolean DEFAULT_PREPROCESSOR_ENABLED = true;
