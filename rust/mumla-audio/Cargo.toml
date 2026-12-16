@@ -9,6 +9,9 @@ description = "Opus and Speex audio codec, preprocessor, resampler, and adaptive
 [lib]
 crate-type = ["rlib"]
 
+[dependencies]
+nnnoiseless = { version = "0.5.2", default-features = false }
+
 [build-dependencies]
 cc = "1"
 

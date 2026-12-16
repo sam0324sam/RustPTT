@@ -37,6 +37,8 @@ pub const SPEEX_PREPROCESS_SET_AGC_TARGET: i32 = 46;
 pub const RESAMPLER_ERR_SUCCESS: i32 = 0;
 pub const RESAMPLER_ERR_INVALID_ARG: i32 = 3;
 
+pub const RNNOISE_FRAME_SIZE: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
+
 #[repr(C)]
 struct COpusEncoder {
     _private: [u8; 0],
@@ -706,6 +708,49 @@ impl Drop for SpeexDecoder {
     }
 }
 
+/// Real-time 48 kHz AI speech noise suppressor backed by pure-Rust RNNoise (`nnnoiseless`).
+pub struct RnnoiseDenoiser {
+    state: Box<nnnoiseless::DenoiseState<'static>>,
+    in_buf: [f32; RNNOISE_FRAME_SIZE],
+    out_buf: [f32; RNNOISE_FRAME_SIZE],
+}
+
+impl Default for RnnoiseDenoiser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RnnoiseDenoiser {
+    pub fn new() -> Self {
+        Self {
+            state: nnnoiseless::DenoiseState::new(),
+            in_buf: [0.0; RNNOISE_FRAME_SIZE],
+            out_buf: [0.0; RNNOISE_FRAME_SIZE],
+        }
+    }
+
+    /// Processes `pcm` in-place in 480-sample (10 ms @ 48 kHz) frames and returns the last frame's VAD probability.
+    pub fn process_in_place(&mut self, pcm: &mut [i16]) -> Result<f32, i32> {
+        if pcm.is_empty() || !pcm.len().is_multiple_of(RNNOISE_FRAME_SIZE) {
+            return Err(OPUS_BAD_ARG);
+        }
+        let mut last_vad = 0.0f32;
+        let (chunks, _) = pcm.as_chunks_mut::<RNNOISE_FRAME_SIZE>();
+        for chunk in chunks {
+            for (dst, &src) in self.in_buf.iter_mut().zip(chunk.iter()) {
+                *dst = f32::from(src);
+            }
+            last_vad = self.state.process_frame(&mut self.out_buf, &self.in_buf);
+            for (dst, &src) in chunk.iter_mut().zip(self.out_buf.iter()) {
+                let clamped = src.clamp(f32::from(i16::MIN), f32::from(i16::MAX));
+                *dst = clamped.round() as i16;
+            }
+        }
+        Ok(last_vad)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -832,5 +877,47 @@ mod tests {
         let mut out_s = vec![0i16; 640];
         assert_eq!(dec.decode_float(None, &mut out_f, 640).unwrap(), 640);
         assert_eq!(dec.decode_short(None, &mut out_s, 640).unwrap(), 640);
+    }
+
+    #[test]
+    fn rnnoise_suppresses_stationary_noise_and_preserves_speech_tone() {
+        let mut denoiser = RnnoiseDenoiser::new();
+        assert_eq!(RNNOISE_FRAME_SIZE, 480);
+
+        // Deterministic pseudo-random white noise (~ +/- 1500 amplitude)
+        let mut state: u32 = 0x1234_5678;
+        let mut next_noise_sample = || -> i16 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((state >> 16) as i16) / 22
+        };
+
+        let mut last_noise_rms = f64::MAX;
+        let mut initial_noise_rms = 0.0;
+        for frame_idx in 0..50 {
+            let mut frame: Vec<i16> = (0..RNNOISE_FRAME_SIZE).map(|_| next_noise_sample()).collect();
+            if frame_idx == 0 {
+                initial_noise_rms =
+                    (frame.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / 480.0).sqrt();
+            }
+            let vad = denoiser.process_in_place(&mut frame).unwrap();
+            assert!((0.0..=1.0).contains(&vad));
+            last_noise_rms =
+                (frame.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / 480.0).sqrt();
+        }
+        assert!(
+            last_noise_rms < initial_noise_rms * 0.6,
+            "expected RNNoise to attenuate noise: initial={initial_noise_rms:.1}, attenuated={last_noise_rms:.1}"
+        );
+
+        // Feed voiced-band tone and verify output remains strong
+        let mut voiced_rms = 0.0;
+        for _ in 0..10 {
+            let mut tone = synth_sine(RNNOISE_FRAME_SIZE, 48_000.0, 300.0, 6_000.0);
+            let vad = denoiser.process_in_place(&mut tone).unwrap();
+            assert!((0.0..=1.0).contains(&vad));
+            voiced_rms =
+                (tone.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / 480.0).sqrt();
+        }
+        assert!(voiced_rms > 1_500.0, "expected voiced tone to stay audible, rms={voiced_rms:.1}");
     }
 }

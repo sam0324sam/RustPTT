@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JShortArray};
-use jni::sys::{jbyte, jint, jlong};
+use jni::sys::{jbyte, jfloat, jint, jlong};
 use mumla_audio::{
     JITTER_BUFFER_BAD_ARGUMENT, JITTER_BUFFER_OK, JitterBuffer, OPUS_BAD_ARG, OpusDecoder,
-    OpusEncoder, RESAMPLER_ERR_INVALID_ARG, SpeexDecoder, SpeexPreprocessor, SpeexResampler,
-    packet_get_nb_frames, packet_get_samples_per_frame,
+    OpusEncoder, RESAMPLER_ERR_INVALID_ARG, RnnoiseDenoiser, SpeexDecoder, SpeexPreprocessor,
+    SpeexResampler, packet_get_nb_frames, packet_get_samples_per_frame,
 };
 
 const STACK_BYTES_CAP: usize = 4096;
@@ -84,6 +84,7 @@ static JITTER_BUFFERS: HandleTable<JitterBuffer> = HandleTable::new();
 static PREPROCESSORS: HandleTable<SpeexPreprocessor> = HandleTable::new();
 static RESAMPLERS: HandleTable<SpeexResampler> = HandleTable::new();
 static SPEEX_DECODERS: HandleTable<SpeexDecoder> = HandleTable::new();
+static RNNOISE_DENOISERS: HandleTable<RnnoiseDenoiser> = HandleTable::new();
 
 fn clear_on_exception(env: &JNIEnv) -> Option<()> {
     if !matches!(env.exception_check(), Ok(false)) {
@@ -1068,5 +1069,64 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeSpeexDecoder
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         SPEEX_DECODERS.remove(handle);
+    }));
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRnnoiseCreate`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRnnoiseCreate<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jlong {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        RNNOISE_DENOISERS.insert(RnnoiseDenoiser::new())
+    }))
+    .unwrap_or(0)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRnnoiseProcess`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRnnoiseProcess<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    pcm: JShortArray<'local>,
+    len: jint,
+) -> jfloat {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(sample_count) = usize::try_from(len) else {
+            return -1.0;
+        };
+        if sample_count == 0 || pcm.is_null() {
+            return -1.0;
+        }
+        with_short_scratch(sample_count, |buf| {
+            if read_short_prefix(&env, &pcm, sample_count, buf).is_none() {
+                return -1.0;
+            }
+            let vad = RNNOISE_DENOISERS
+                .with(handle, |denoiser| denoiser.process_in_place(buf))
+                .and_then(Result::ok);
+            let Some(vad_prob) = vad else {
+                return -1.0;
+            };
+            if write_short_prefix(&env, &pcm, buf).is_none() {
+                return -1.0;
+            }
+            vad_prob
+        })
+    }))
+    .unwrap_or(-1.0)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRnnoiseDestroy`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRnnoiseDestroy<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        RNNOISE_DENOISERS.remove(handle);
     }));
 }
