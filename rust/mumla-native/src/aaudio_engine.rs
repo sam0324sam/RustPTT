@@ -46,10 +46,12 @@ mod android_impl {
 
     const AAUDIO_OK: i32 = 0;
     const AAUDIO_DIRECTION_OUTPUT: i32 = 0;
+    const AAUDIO_DIRECTION_INPUT: i32 = 1;
     const AAUDIO_FORMAT_PCM_I16: i32 = 1;
     const AAUDIO_SHARING_MODE_SHARED: i32 = 1;
     const AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: i32 = 12;
     const AAUDIO_CONTENT_TYPE_SPEECH: i32 = 1;
+    const AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION: i32 = 7;
     const AAUDIO_CALLBACK_RESULT_CONTINUE: i32 = 0;
     const AAUDIO_CALLBACK_RESULT_STOP: i32 = 1;
 
@@ -96,6 +98,7 @@ mod android_impl {
         set_performance_mode: FnBuilderSetI32,
         set_usage: Option<FnBuilderSetI32>,
         set_content_type: Option<FnBuilderSetI32>,
+        set_input_preset: Option<FnBuilderSetI32>,
         set_data_callback: FnBuilderSetDataCb,
         set_error_callback: FnBuilderSetErrorCb,
         open_stream: FnBuilderOpenStream,
@@ -142,6 +145,7 @@ mod android_impl {
                     set_performance_mode: load_sym(handle, c"AAudioStreamBuilder_setPerformanceMode")?,
                     set_usage: load_sym(handle, c"AAudioStreamBuilder_setUsage"),
                     set_content_type: load_sym(handle, c"AAudioStreamBuilder_setContentType"),
+                    set_input_preset: load_sym(handle, c"AAudioStreamBuilder_setInputPreset"),
                     set_data_callback: load_sym(handle, c"AAudioStreamBuilder_setDataCallback")?,
                     set_error_callback: load_sym(handle, c"AAudioStreamBuilder_setErrorCallback")?,
                     open_stream: load_sym(handle, c"AAudioStreamBuilder_openStream")?,
@@ -441,6 +445,346 @@ mod android_impl {
             }
         }
     }
+
+    // =====================================================================
+    // AAudio Low-Latency Input Engine (Capture -> VoiceTxPipeline -> UDP)
+    // =====================================================================
+
+    const TX_FRAME_SIZE: usize = 480; // 10 ms @ 48 kHz mono
+
+    struct InputSharedState {
+        pipeline: Mutex<mumla_audio::VoiceTxPipeline>,
+        running: AtomicBool,
+        stream_active: AtomicBool,
+        disconnected: AtomicBool,
+        transmitting: AtomicBool,
+        muted: AtomicBool,
+        target_id: std::sync::atomic::AtomicU8,
+        amplitude_boost_bits: AtomicU32,
+        udp_handle: AtomicI64,
+        frame_counter: AtomicI64,
+        encode_avg_us: AtomicI64,
+        fallback_packets: Mutex<VecDeque<Vec<u8>>>,
+    }
+
+    struct InputCallbackContext {
+        shared: Arc<InputSharedState>,
+        pcm_accum: [i16; TX_FRAME_SIZE],
+        pcm_pos: usize,
+        udp_scratch: [u8; 1024],
+    }
+
+    unsafe extern "C" fn input_data_callback(
+        _stream: *mut AAudioStream,
+        user_data: *mut c_void,
+        audio_data: *mut c_void,
+        num_frames: i32,
+    ) -> i32 {
+        if user_data.is_null() || audio_data.is_null() || num_frames <= 0 {
+            return AAUDIO_CALLBACK_RESULT_STOP;
+        }
+        // SAFETY: `user_data` points to `InputCallbackContext` owned until stream close.
+        let ctx = unsafe { &mut *user_data.cast::<InputCallbackContext>() };
+        if !ctx.shared.running.load(Ordering::Relaxed) {
+            return AAUDIO_CALLBACK_RESULT_STOP;
+        }
+        if !ctx.shared.transmitting.load(Ordering::Acquire)
+            || ctx.shared.muted.load(Ordering::Acquire)
+        {
+            ctx.pcm_pos = 0;
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        }
+
+        let n_frames = usize::try_from(num_frames).unwrap_or(0);
+        // SAFETY: AAudio guarantees `audio_data` holds `num_frames` mono `i16` samples.
+        let samples = unsafe { std::slice::from_raw_parts(audio_data.cast::<i16>(), n_frames) };
+
+        let mut read_pos = 0usize;
+        while read_pos < n_frames {
+            let need = TX_FRAME_SIZE - ctx.pcm_pos;
+            let take = need.min(n_frames - read_pos);
+            ctx.pcm_accum[ctx.pcm_pos..ctx.pcm_pos + take]
+                .copy_from_slice(&samples[read_pos..read_pos + take]);
+            ctx.pcm_pos += take;
+            read_pos += take;
+
+            if ctx.pcm_pos == TX_FRAME_SIZE {
+                ctx.pcm_pos = 0;
+                let boost = f32::from_bits(ctx.shared.amplitude_boost_bits.load(Ordering::Relaxed));
+                let target = ctx.shared.target_id.load(Ordering::Relaxed);
+                let udp_handle = ctx.shared.udp_handle.load(Ordering::Acquire);
+                let start = std::time::Instant::now();
+                let mut fc = ctx.shared.frame_counter.load(Ordering::Relaxed);
+                let enc_res = if let Ok(mut pipe) = ctx.shared.pipeline.try_lock() {
+                    pipe.encode_mumble_udp_packet(
+                        &ctx.pcm_accum,
+                        boost,
+                        target,
+                        &mut fc,
+                        &mut ctx.udp_scratch,
+                    )
+                } else {
+                    continue;
+                };
+                ctx.shared.frame_counter.store(fc, Ordering::Relaxed);
+                if let Ok(udp_len) = enc_res
+                    && udp_len > 0
+                {
+                    let elapsed_us = i64::try_from(start.elapsed().as_micros()).unwrap_or(i64::MAX);
+                    let prev = ctx.shared.encode_avg_us.load(Ordering::Relaxed);
+                    let ema = if prev == 0 { elapsed_us } else { (prev * 7 + elapsed_us) / 8 };
+                    ctx.shared.encode_avg_us.store(ema, Ordering::Relaxed);
+                    if udp_handle > 0 {
+                        let _ = crate::udp_engine::send_voice_packet(
+                            udp_handle,
+                            &ctx.udp_scratch[..udp_len],
+                        );
+                    } else if let Ok(mut q) = ctx.shared.fallback_packets.try_lock()
+                        && q.len() < 32
+                    {
+                        q.push_back(ctx.udp_scratch[..udp_len].to_vec());
+                    }
+                }
+            }
+        }
+        AAUDIO_CALLBACK_RESULT_CONTINUE
+    }
+
+    unsafe extern "C" fn input_error_callback(
+        _stream: *mut AAudioStream,
+        user_data: *mut c_void,
+        _error: i32,
+    ) {
+        if user_data.is_null() {
+            return;
+        }
+        // SAFETY: `user_data` points to `InputCallbackContext` owned until stream close.
+        let ctx = unsafe { &*user_data.cast::<InputCallbackContext>() };
+        ctx.shared.stream_active.store(false, Ordering::Release);
+        ctx.shared.disconnected.store(true, Ordering::Release);
+    }
+
+    pub struct AaudioInputEngine {
+        stream: NonNull<AAudioStream>,
+        ctx_ptr: *mut InputCallbackContext,
+        shared: Arc<InputSharedState>,
+        stream_op_lock: Mutex<()>,
+    }
+
+    // SAFETY: Synchronizes all stream calls via `stream_op_lock` and closes stream before dropping `ctx_ptr`.
+    unsafe impl Send for AaudioInputEngine {}
+    // SAFETY: Synchronizes all stream calls via `Mutex`.
+    unsafe impl Sync for AaudioInputEngine {}
+
+    impl AaudioInputEngine {
+        pub(crate) fn create(
+            sample_rate: i32,
+            frames_per_packet: usize,
+            bitrate: i32,
+            enable_rnnoise: bool,
+            udp_handle: i64,
+        ) -> Option<Self> {
+            if sample_rate != 48_000 {
+                return None;
+            }
+            let api = aaudio_api()?;
+            let pipeline = mumla_audio::VoiceTxPipeline::new(
+                sample_rate,
+                1,
+                TX_FRAME_SIZE,
+                frames_per_packet,
+                bitrate,
+                enable_rnnoise,
+            )
+            .ok()?;
+
+            let shared = Arc::new(InputSharedState {
+                pipeline: Mutex::new(pipeline),
+                running: AtomicBool::new(true),
+                stream_active: AtomicBool::new(false),
+                disconnected: AtomicBool::new(false),
+                transmitting: AtomicBool::new(false),
+                muted: AtomicBool::new(false),
+                target_id: std::sync::atomic::AtomicU8::new(0),
+                amplitude_boost_bits: AtomicU32::new(1.0f32.to_bits()),
+                udp_handle: AtomicI64::new(udp_handle),
+                frame_counter: AtomicI64::new(0),
+                encode_avg_us: AtomicI64::new(0),
+                fallback_packets: Mutex::new(VecDeque::with_capacity(8)),
+            });
+            let ctx_ptr = Box::into_raw(Box::new(InputCallbackContext {
+                shared: Arc::clone(&shared),
+                pcm_accum: [0i16; TX_FRAME_SIZE],
+                pcm_pos: 0,
+                udp_scratch: [0u8; 1024],
+            }));
+
+            let mut builder: *mut AAudioStreamBuilder = null_mut();
+            // SAFETY: Valid output pointer to `create_builder`.
+            if unsafe { (api.create_builder)(&mut builder) } != AAUDIO_OK || builder.is_null() {
+                // SAFETY: `ctx_ptr` not yet passed to any stream.
+                unsafe { drop(Box::from_raw(ctx_ptr)) };
+                return None;
+            }
+
+            // SAFETY: Configure 48 kHz mono PCM16 low-latency input stream.
+            unsafe {
+                (api.set_direction)(builder, AAUDIO_DIRECTION_INPUT);
+                (api.set_sample_rate)(builder, 48_000);
+                (api.set_channel_count)(builder, 1);
+                (api.set_format)(builder, AAUDIO_FORMAT_PCM_I16);
+                (api.set_sharing_mode)(builder, AAUDIO_SHARING_MODE_SHARED);
+                (api.set_performance_mode)(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+                if let Some(set_preset) = api.set_input_preset {
+                    set_preset(builder, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
+                }
+                (api.set_data_callback)(builder, input_data_callback, ctx_ptr.cast());
+                (api.set_error_callback)(builder, input_error_callback, ctx_ptr.cast());
+            }
+
+            let mut stream_ptr: *mut AAudioStream = null_mut();
+            // SAFETY: Open input stream and delete builder immediately.
+            let open_rc = unsafe { (api.open_stream)(builder, &mut stream_ptr) };
+            // SAFETY: Always delete builder.
+            unsafe { (api.delete_builder)(builder) };
+
+            if open_rc != AAUDIO_OK || stream_ptr.is_null() {
+                // SAFETY: Stream was not opened; reclaim `ctx_ptr`.
+                unsafe { drop(Box::from_raw(ctx_ptr)) };
+                return None;
+            }
+
+            // SAFETY: `stream_ptr` is valid; set compact low-latency burst buffer.
+            unsafe {
+                let burst = (api.get_frames_per_burst)(stream_ptr);
+                if burst > 0 {
+                    let _ = (api.set_buffer_size)(stream_ptr, burst * 2);
+                }
+            }
+
+            Some(Self {
+                stream: NonNull::new(stream_ptr)?,
+                ctx_ptr,
+                shared,
+                stream_op_lock: Mutex::new(()),
+            })
+        }
+
+        pub(crate) fn set_config(
+            &self,
+            transmitting: bool,
+            muted: bool,
+            target_id: u8,
+            amplitude_boost: f32,
+            udp_handle: i64,
+        ) {
+            self.shared.muted.store(muted, Ordering::Release);
+            self.shared.target_id.store(target_id, Ordering::Relaxed);
+            self.shared
+                .amplitude_boost_bits
+                .store(amplitude_boost.to_bits(), Ordering::Relaxed);
+            self.shared.udp_handle.store(udp_handle, Ordering::Release);
+            let was_tx = self.shared.transmitting.swap(transmitting, Ordering::AcqRel);
+            if was_tx && !transmitting {
+                self.flush_tail();
+            }
+        }
+
+        fn flush_tail(&self) {
+            let mut udp_scratch = [0u8; 1024];
+            let target = self.shared.target_id.load(Ordering::Relaxed);
+            let udp_handle = self.shared.udp_handle.load(Ordering::Acquire);
+            let mut fc = self.shared.frame_counter.load(Ordering::Relaxed);
+            let flushed = if let Ok(mut pipe) = self.shared.pipeline.lock() {
+                pipe.flush_mumble_udp_packet(target, &mut fc, &mut udp_scratch)
+            } else {
+                return;
+            };
+            self.shared.frame_counter.store(fc, Ordering::Relaxed);
+            if let Ok(udp_len) = flushed
+                && udp_len > 0
+            {
+                if udp_handle > 0 {
+                    let _ = crate::udp_engine::send_voice_packet(udp_handle, &udp_scratch[..udp_len]);
+                } else if let Ok(mut q) = self.shared.fallback_packets.lock()
+                    && q.len() < 32
+                {
+                    q.push_back(udp_scratch[..udp_len].to_vec());
+                }
+            }
+        }
+
+        pub(crate) fn start(&self) -> bool {
+            let Some(api) = aaudio_api() else {
+                return false;
+            };
+            let Ok(_guard) = self.stream_op_lock.lock() else {
+                return false;
+            };
+            if self.shared.disconnected.load(Ordering::Acquire) {
+                return false;
+            }
+            if self.shared.stream_active.load(Ordering::Acquire) {
+                return true;
+            }
+            // SAFETY: `self.stream` is valid and guarded by `stream_op_lock`.
+            let rc = unsafe { (api.request_start)(self.stream.as_ptr()) };
+            if rc == AAUDIO_OK {
+                self.shared.stream_active.store(true, Ordering::Release);
+                true
+            } else {
+                false
+            }
+        }
+
+        pub(crate) fn stop(&self) {
+            self.shared.transmitting.store(false, Ordering::Release);
+            self.flush_tail();
+            let Some(api) = aaudio_api() else {
+                return;
+            };
+            if let Ok(_guard) = self.stream_op_lock.lock()
+                && self.shared.stream_active.swap(false, Ordering::AcqRel)
+            {
+                // SAFETY: `self.stream` is valid and guarded by `stream_op_lock`.
+                unsafe {
+                    let _ = (api.request_stop)(self.stream.as_ptr());
+                }
+            }
+        }
+
+        pub(crate) fn poll_fallback_packet(&self) -> Option<Vec<u8>> {
+            self.shared.fallback_packets.lock().ok()?.pop_front()
+        }
+
+        pub(crate) fn encode_avg_us(&self) -> i64 {
+            self.shared.encode_avg_us.load(Ordering::Relaxed)
+        }
+
+        pub(crate) fn is_disconnected(&self) -> bool {
+            self.shared.disconnected.load(Ordering::Acquire)
+        }
+    }
+
+    impl Drop for AaudioInputEngine {
+        fn drop(&mut self) {
+            self.shared.running.store(false, Ordering::Release);
+            if let Some(api) = aaudio_api() {
+                let _guard = self.stream_op_lock.lock();
+                // SAFETY: Closing `self.stream` joins any in-flight callbacks before freeing `ctx_ptr`.
+                unsafe {
+                    if self.shared.stream_active.swap(false, Ordering::AcqRel) {
+                        let _ = (api.request_stop)(self.stream.as_ptr());
+                    }
+                    let _ = (api.close_stream)(self.stream.as_ptr());
+                }
+            }
+            // SAFETY: Stream is closed; `ctx_ptr` is no longer accessed by AAudio.
+            unsafe {
+                drop(Box::from_raw(self.ctx_ptr));
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -465,9 +809,51 @@ mod host_stub {
             (Vec::new(), false, true, [0; 3])
         }
     }
+
+    pub(crate) struct AaudioInputEngine;
+
+    impl AaudioInputEngine {
+        pub(crate) fn create(
+            _sample_rate: i32,
+            _frames_per_packet: usize,
+            _bitrate: i32,
+            _enable_rnnoise: bool,
+            _udp_handle: i64,
+        ) -> Option<Self> {
+            None
+        }
+
+        pub(crate) fn set_config(
+            &self,
+            _transmitting: bool,
+            _muted: bool,
+            _target_id: u8,
+            _amplitude_boost: f32,
+            _udp_handle: i64,
+        ) {
+        }
+
+        pub(crate) fn start(&self) -> bool {
+            false
+        }
+
+        pub(crate) fn stop(&self) {}
+
+        pub(crate) fn poll_fallback_packet(&self) -> Option<Vec<u8>> {
+            None
+        }
+
+        pub(crate) fn encode_avg_us(&self) -> i64 {
+            0
+        }
+
+        pub(crate) fn is_disconnected(&self) -> bool {
+            true
+        }
+    }
 }
 
 #[cfg(target_os = "android")]
-pub(crate) use android_impl::AaudioOutputEngine;
+pub(crate) use android_impl::{AaudioInputEngine, AaudioOutputEngine};
 #[cfg(not(target_os = "android"))]
-pub(crate) use host_stub::AaudioOutputEngine;
+pub(crate) use host_stub::{AaudioInputEngine, AaudioOutputEngine};

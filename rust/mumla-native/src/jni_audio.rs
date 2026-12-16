@@ -97,6 +97,7 @@ pub(crate) struct RxMixerSlot {
 }
 
 static AAUDIO_OUTPUTS: HandleTable<crate::aaudio_engine::AaudioOutputEngine> = HandleTable::new();
+static AAUDIO_INPUTS: HandleTable<crate::aaudio_engine::AaudioInputEngine> = HandleTable::new();
 
 static RX_MIXERS: OnceLock<RwLock<Vec<Option<Arc<RxMixerSlot>>>>> = OnceLock::new();
 
@@ -1792,5 +1793,154 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioOutput
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         AAUDIO_OUTPUTS.remove(handle);
+    }));
+}
+
+// =========================================================================
+// Native AAudio Low-Latency Input (Capture -> VoiceTxPipeline -> UDP)
+// =========================================================================
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioInputCreate`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioInputCreate<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    sample_rate: jint,
+    frames_per_packet: jint,
+    bitrate: jint,
+    enable_rnnoise: jboolean,
+    udp_handle: jlong,
+) -> jlong {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(fpp) = usize::try_from(frames_per_packet.max(1)) else {
+            return 0;
+        };
+        let Some(engine) = crate::aaudio_engine::AaudioInputEngine::create(
+            sample_rate,
+            fpp,
+            bitrate,
+            enable_rnnoise != 0,
+            udp_handle,
+        ) else {
+            return 0;
+        };
+        AAUDIO_INPUTS.insert(engine)
+    }))
+    .unwrap_or(0)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioInputSetConfig`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioInputSetConfig<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    transmitting: jboolean,
+    muted: jboolean,
+    target_id: jint,
+    amplitude_boost: jfloat,
+    udp_handle: jlong,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = AAUDIO_INPUTS.with(handle, |e| {
+            e.set_config(
+                transmitting != 0,
+                muted != 0,
+                (target_id & 0x1F) as u8,
+                amplitude_boost,
+                udp_handle,
+            );
+        });
+    }));
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioInputStart`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioInputStart<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jboolean {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        u8::from(AAUDIO_INPUTS.with(handle, |e| e.start()).unwrap_or(false))
+    }))
+    .unwrap_or(0)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioInputStop`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioInputStop<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = AAUDIO_INPUTS.with(handle, |e| e.stop());
+    }));
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioInputPollFallbackPacket`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioInputPollFallbackPacket<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    out_packet: JByteArray<'local>,
+) -> jint {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(Some(pkt)) = AAUDIO_INPUTS.with(handle, |e| e.poll_fallback_packet()) else {
+            return 0;
+        };
+        if out_packet.is_null() {
+            return 0;
+        }
+        let max_len = env
+            .get_array_length(&out_packet)
+            .ok()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0);
+        let copy_len = pkt.len().min(max_len);
+        let i8_slice: Vec<i8> = pkt[..copy_len].iter().map(|&b| b as i8).collect();
+        if copy_len > 0 && env.set_byte_array_region(&out_packet, 0, &i8_slice).is_err() {
+            let _ = env.exception_clear();
+            return 0;
+        }
+        jint::try_from(copy_len).unwrap_or(0)
+    }))
+    .unwrap_or(0)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioInputGetStats`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioInputGetStats<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jlong {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        AAUDIO_INPUTS
+            .with(handle, |e| {
+                if e.is_disconnected() {
+                    -1
+                } else {
+                    e.encode_avg_us()
+                }
+            })
+            .unwrap_or(-1)
+    }))
+    .unwrap_or(-1)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioInputDestroy`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioInputDestroy<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        AAUDIO_INPUTS.remove(handle);
     }));
 }

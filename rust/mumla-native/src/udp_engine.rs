@@ -515,6 +515,30 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSet
     }));
 }
 
+/// Encrypts and sends a plaintext Mumble UDP packet directly from Rust (zero JNI).
+pub(crate) fn send_voice_packet(handle: jlong, plain_data: &[u8]) -> bool {
+    if handle <= 0 || plain_data.is_empty() || plain_data.len() + 4 > UDP_BUFFER_SIZE {
+        return false;
+    }
+    with_udp_shared(handle, |shared| {
+        let mut cipher_buf = [0u8; UDP_BUFFER_SIZE];
+        let enc_len = {
+            let Ok(_send_guard) = shared.enc_lock.lock() else {
+                return false;
+            };
+            let Ok(mut crypt) = shared.crypt.lock() else {
+                return false;
+            };
+            let Some(n) = crypt.encrypt(plain_data, &mut cipher_buf) else {
+                return false;
+            };
+            n
+        };
+        shared.socket.send(&cipher_buf[..enc_len]).is_ok()
+    })
+    .unwrap_or(false)
+}
+
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineSend`; nothing else defines it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSend<'local>(
@@ -537,24 +561,11 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSen
             return JNI_FALSE;
         }
         let plain_u8: Vec<u8> = plain_buf[..plain_len].iter().map(|&b| b as u8).collect();
-        let ok = with_udp_shared(handle, |shared| {
-            let mut cipher_buf = [0u8; UDP_BUFFER_SIZE];
-            let enc_len = {
-                let Ok(_send_guard) = shared.enc_lock.lock() else {
-                    return false;
-                };
-                let Ok(mut crypt) = shared.crypt.lock() else {
-                    return false;
-                };
-                let Some(n) = crypt.encrypt(&plain_u8, &mut cipher_buf) else {
-                    return false;
-                };
-                n
-            };
-            shared.socket.send(&cipher_buf[..enc_len]).is_ok()
-        })
-        .unwrap_or(false);
-        if ok { JNI_TRUE } else { JNI_FALSE }
+        if send_voice_packet(handle, &plain_u8) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
     }))
     .unwrap_or(JNI_FALSE)
 }

@@ -982,6 +982,121 @@ impl VoiceTxPipeline {
         self.buffered_frames = 0;
         self.encoder.encode(&self.accum[..total_samples], total_samples, out_packet)
     }
+
+    /// Processes one capture frame and builds a complete Mumble `UDPVoiceOpus` plaintext packet
+    /// in `out_udp_packet`. Returns `Ok(udp_len)` when a packet is ready, or `Ok(0)` while accumulating.
+    pub fn encode_mumble_udp_packet(
+        &mut self,
+        input: &[i16],
+        amplitude_boost: f32,
+        target_id: u8,
+        frame_counter: &mut i64,
+        out_udp_packet: &mut [u8],
+    ) -> Result<usize, i32> {
+        if input.len() < self.frame_size {
+            return Err(OPUS_BAD_ARG);
+        }
+        let mut opus_buf = [0u8; 960];
+        let enc_len = if (amplitude_boost - 1.0).abs() > 0.01 {
+            let mut boosted = [0i16; RNNOISE_FRAME_SIZE];
+            let n = self.frame_size.min(boosted.len());
+            for (dst, &src) in boosted[..n].iter_mut().zip(input[..n].iter()) {
+                *dst = (f32::from(src) * amplitude_boost)
+                    .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
+                    .round() as i16;
+            }
+            self.push_and_encode(&boosted[..n], &mut opus_buf)?
+        } else {
+            self.push_and_encode(input, &mut opus_buf)?
+        };
+        *frame_counter += 1;
+        if enc_len == 0 {
+            return Ok(0);
+        }
+        let seq = (*frame_counter - i64::try_from(self.frames_per_packet).unwrap_or(1)).max(0);
+        build_mumble_opus_udp_packet(target_id, seq, &opus_buf[..enc_len], false, out_udp_packet)
+            .ok_or(OPUS_BAD_ARG)
+    }
+
+    /// Flushes remaining buffered frames into a terminator Mumble `UDPVoiceOpus` packet.
+    pub fn flush_mumble_udp_packet(
+        &mut self,
+        target_id: u8,
+        frame_counter: &mut i64,
+        out_udp_packet: &mut [u8],
+    ) -> Result<usize, i32> {
+        let before = self.buffered_frames;
+        if before == 0 {
+            return Ok(0);
+        }
+        let mut opus_buf = [0u8; 960];
+        let enc_len = self.flush_and_encode(&mut opus_buf)?;
+        let padded = i64::try_from(self.frames_per_packet.saturating_sub(before)).unwrap_or(0);
+        *frame_counter += padded;
+        if enc_len == 0 {
+            return Ok(0);
+        }
+        let seq = (*frame_counter - i64::try_from(self.frames_per_packet).unwrap_or(1)).max(0);
+        build_mumble_opus_udp_packet(target_id, seq, &opus_buf[..enc_len], true, out_udp_packet)
+            .ok_or(OPUS_BAD_ARG)
+    }
+}
+
+/// Encodes a non-negative Mumble varint into `out`, returning bytes written.
+pub fn write_mumble_varint(val: u64, out: &mut [u8]) -> Option<usize> {
+    if val < 0x80 {
+        *out.first_mut()? = val as u8;
+        Some(1)
+    } else if val < 0x4000 {
+        let s = out.get_mut(..2)?;
+        s[0] = ((val >> 8) as u8 & 0x3F) | 0x80;
+        s[1] = (val & 0xFF) as u8;
+        Some(2)
+    } else if val < 0x20_0000 {
+        let s = out.get_mut(..3)?;
+        s[0] = ((val >> 16) as u8 & 0x1F) | 0xC0;
+        s[1] = ((val >> 8) & 0xFF) as u8;
+        s[2] = (val & 0xFF) as u8;
+        Some(3)
+    } else if val < 0x1000_0000 {
+        let s = out.get_mut(..4)?;
+        s[0] = ((val >> 24) as u8 & 0x0F) | 0xE0;
+        s[1] = ((val >> 16) & 0xFF) as u8;
+        s[2] = ((val >> 8) & 0xFF) as u8;
+        s[3] = (val & 0xFF) as u8;
+        Some(4)
+    } else {
+        let s = out.get_mut(..5)?;
+        s[0] = 0xF0;
+        s[1] = ((val >> 24) & 0xFF) as u8;
+        s[2] = ((val >> 16) & 0xFF) as u8;
+        s[3] = ((val >> 8) & 0xFF) as u8;
+        s[4] = (val & 0xFF) as u8;
+        Some(5)
+    }
+}
+
+pub fn build_mumble_opus_udp_packet(
+    target_id: u8,
+    seq: i64,
+    opus_payload: &[u8],
+    terminator: bool,
+    out: &mut [u8],
+) -> Option<usize> {
+    if out.is_empty() || opus_payload.len() >= (1 << 13) {
+        return None;
+    }
+    out[0] = (4u8 << 5) | (target_id & 0x1F);
+    let mut pos = 1usize;
+    pos += write_mumble_varint(u64::try_from(seq.max(0)).ok()?, out.get_mut(pos..)?)?;
+    let mut header = u64::try_from(opus_payload.len()).ok()?;
+    if terminator {
+        header |= 1 << 13;
+    }
+    pos += write_mumble_varint(header, out.get_mut(pos..)?)?;
+    let dst = out.get_mut(pos..pos + opus_payload.len())?;
+    dst.copy_from_slice(opus_payload);
+    Some(pos + opus_payload.len())
 }
 
 #[cfg(test)]
