@@ -3,6 +3,8 @@
 pub mod aaudio_engine;
 pub mod jni_audio;
 pub mod jni_cert;
+pub mod jni_realtime;
+pub mod jni_support;
 pub mod udp_engine;
 
 // Re-export the OCB-AES128 fast-JNI entry points from `ocb_aes128_rs` so a single shared library

@@ -17,7 +17,7 @@ use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong};
 use mumla_audio::parse_mumble_varint;
 use ocb_aes128_rs::ocb::{AES_BLOCK_SIZE, OcbAes128Cipher};
 
-use crate::jni_audio::push_rx_mixer_packet;
+use crate::jni_realtime::push_rx_mixer_packet;
 
 const UDP_BUFFER_SIZE: usize = 2048;
 const EVENT_PING: i32 = 1;

@@ -129,13 +129,8 @@ public class MumlaService extends HumlaService implements
         }
     }
 
-    // High-speed cached ALSA playback status nodes (zero-allocation scan + Move-to-Front)
-    private static final Set<String> PREFERRED_ALSA_PCM_NODES = new HashSet<>(Arrays.asList(
-            "pcm0p", "pcm1p", "pcm3p", "pcm4p", "pcm12p", "pcm14p", "pcm18p", "pcm36p"
-    ));
-    private static final byte[] RUNNING_ASCII = { 'R', 'U', 'N', 'N', 'I', 'N', 'G' };
-    private volatile String[] mAlsaPlaybackPaths = new String[0];
-    private final byte[] mAlsaReadBuf = new byte[32];
+    // Cached ALSA playback status probe (zero-allocation scan + Move-to-Front)
+    private final AlsaPlaybackProbe mAlsaProbe = new AlsaPlaybackProbe();
 
     // Dedicated in-memory WAV player for time & battery voice announcements
     private VoiceAnnouncementPlayer mVoiceAnnouncementPlayer;
@@ -416,7 +411,7 @@ public class MumlaService extends HumlaService implements
                 mToneWakeLock.setReferenceCounted(false);
             }
         } catch (Exception ignored) {}
-        AppExecutors.io().execute(this::initAlsaPlaybackPaths);
+        AppExecutors.io().execute(mAlsaProbe::scanPlaybackPaths);
 
         // Register PTT broadcast receiver (Anysecu hardware key + Mumla standard IPC)
         mTalkReceiver = new TalkBroadcastReceiver(this);
@@ -763,58 +758,6 @@ public class MumlaService extends HumlaService implements
         }
     }
 
-    private void initAlsaPlaybackPaths() {
-        List<String> preferred = new ArrayList<>();
-        List<String> allFound = new ArrayList<>();
-        File asoundDir = new File("/proc/asound");
-        if (asoundDir.exists() && asoundDir.isDirectory()) {
-            File[] cards = asoundDir.listFiles();
-            if (cards != null) {
-                for (File card : cards) {
-                    if (!card.isDirectory() || !card.getName().startsWith("card")) continue;
-                    File[] pcms = card.listFiles();
-                    if (pcms == null) continue;
-                    for (File pcm : pcms) {
-                        String pcmName = pcm.getName();
-                        if (!pcm.isDirectory() || !pcmName.endsWith("p")) continue;
-                        File[] subs = pcm.listFiles();
-                        if (subs == null) continue;
-                        for (File sub : subs) {
-                            File status = new File(sub, "status");
-                            if (status.exists() && status.canRead()) {
-                                String path = status.getAbsolutePath();
-                                allFound.add(path);
-                                if (PREFERRED_ALSA_PCM_NODES.contains(pcmName)) {
-                                    preferred.add(path);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        List<String> selected = !preferred.isEmpty() ? preferred : allFound;
-        mAlsaPlaybackPaths = selected.toArray(new String[0]);
-        Log.i(TAG, "Cached " + mAlsaPlaybackPaths.length + " ALSA playback status paths (filtered from " + allFound.size() + " total).");
-    }
-
-    private static boolean containsRunningAscii(byte[] buf, int len) {
-        int limit = len - RUNNING_ASCII.length;
-        for (int i = 0; i <= limit; i++) {
-            if (buf[i] == 'R') {
-                boolean match = true;
-                for (int j = 1; j < RUNNING_ASCII.length; j++) {
-                    if (buf[i + j] != RUNNING_ASCII[j]) {
-                        match = false;
-                        break;
-                    }
-                }
-                if (match) return true;
-            }
-        }
-        return false;
-    }
-
     /**
      * Zero-allocation, sub-millisecond hardware ALSA playback status check with Move-to-Front caching.
      */
@@ -822,27 +765,7 @@ public class MumlaService extends HumlaService implements
         if (SystemClock.elapsedRealtime() < mLastLocalSoundEndTime) {
             return false;
         }
-        String[] paths = mAlsaPlaybackPaths;
-        if (paths == null || paths.length == 0) {
-            return false;
-        }
-        synchronized (mAlsaReadBuf) {
-            for (int i = 0; i < paths.length; i++) {
-                String path = paths[i];
-                try (FileInputStream fis = new FileInputStream(path)) {
-                    int n = fis.read(mAlsaReadBuf);
-                    if (n >= RUNNING_ASCII.length && mAlsaReadBuf[0] != 'c' && containsRunningAscii(mAlsaReadBuf, n)) {
-                        if (i > 0) {
-                            paths[i] = paths[0];
-                            paths[0] = path;
-                        }
-                        return true;
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        return false;
+        return mAlsaProbe.isPlaybackRunning();
     }
 
     /**
