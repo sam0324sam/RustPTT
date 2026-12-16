@@ -6,7 +6,7 @@
 
 目標是把原本面向一般觸控手機的語音聊天 App，轉化成一台**「開機自動連線、放口袋盲操不誤觸、具商業無線電通話紀律、AI 即時降噪與零 GC 語音引擎、可遠端追蹤 GPS 軌跡與健康遙測，且可 OTA 自動更新」**的專業對講機系統。
 
-> 📥 **v2.0.0 正式版 APK 下載**：前往 [Releases (`dev-latest`)](https://github.com/sam0324sam/mumla/releases/tag/dev-latest) 下載 `mumla-latest-debug.apk`（內含 CI 驗證與 `SHA256` 校驗值）。
+> 📥 **v2.0.0 正式版 APK 下載**：前往 [Releases (Latest)](https://github.com/sam0324sam/mumla/releases/latest) 下載對應版本 APK（如 `RustPTT-v2.0.0-debug.apk`，含完整更新日誌與 `SHA256` 校驗值）；日常開發版位於 [Pre-release (`dev-latest`)](https://github.com/sam0324sam/mumla/releases/tag/dev-latest)（`RustPTT-latest-debug.apk`）。
 
 ---
 
@@ -140,7 +140,8 @@
 ### 方式一：GitHub Actions 雲端自動編譯與驗證（推薦）
 每次推送至 `master` 或開啟 Pull Request，[.github/workflows/build-apk.yml](.github/workflows/build-apk.yml) 會先執行完整 `verify` 關卡（`mumla-hub` Python 測試、`:libraries:humla:test`、`:app:testFossDebugUnitTest`、`:app:lintFossDebug`），全數通過後自動建置 `:app:assembleFossDebug` 並原子化發布至：
 * Actions Artifact：`mumla-debug-apk`
-* Pre-release：[dev-latest](https://github.com/sam0324sam/mumla/releases/tag/dev-latest)（`mumla-latest-debug.apk`，附 `SHA256`）
+* 正式版本 Release（推送 `v*` Tag）：[Releases (Latest)](https://github.com/sam0324sam/mumla/releases/latest)（`RustPTT-<tag>-debug.apk`，含自動變更日誌與 `SHA256`）
+* 每日 OTA Pre-release（推送 `master`）：[dev-latest](https://github.com/sam0324sam/mumla/releases/tag/dev-latest)（`RustPTT-latest-debug.apk`，附最近變更與 `SHA256`）
 
 *(若需讓雲端編譯與本機開發維持相同的 debug 簽名以無痛覆蓋安裝，可將本機 `~/.android/debug.keystore` 轉為 Base64 存入 Repository Secret `DEBUG_KEYSTORE_BASE64`。)*
 

@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - master
+    tags:
+      - 'v*'
   pull_request:
     branches:
       - master
@@ -16,7 +18,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref_type != 'tag' }}
 
 permissions:
   contents: read
@@ -176,7 +178,41 @@ jobs:
           path: dist/*.apk
           retention-days: 30
 
-      - name: Publish rolling dev-latest release (atomic)
+      - name: Publish versioned Release (on v* tag)
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK_FILE=$(find dist -maxdepth 1 -type f -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "No APK found in dist/"
+            exit 1
+          fi
+          TAG_NAME="${GITHUB_REF_NAME}"
+          ASSET_NAME="RustPTT-${TAG_NAME}-debug.apk"
+          cp "$APK_FILE" "dist/${ASSET_NAME}"
+          APK_SHA256=$(sha256sum "dist/${ASSET_NAME}" | awk '{print $1}')
+          PREV_TAG=$(git describe --tags --abbrev=0 --match "v*" "${GITHUB_SHA}^" 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            CHANGELOG=$(git log "${PREV_TAG}..${GITHUB_SHA}" --pretty=format:"- %s (\`%h\`)" | head -n 40)
+          else
+            CHANGELOG=$(git log -n 20 --pretty=format:"- %s (\`%h\`)" "${GITHUB_SHA}")
+          fi
+          NOTES=$(printf "### What's Changed\n%s\n\n### Verification\n- Commit: \`%s\`\n- APK: \`%s\`\n- SHA256: \`%s\`" "$CHANGELOG" "${GITHUB_SHA::7}" "$ASSET_NAME" "$APK_SHA256")
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "dist/${ASSET_NAME}" --clobber
+            gh release edit "$TAG_NAME" \
+              --title "RustPTT ${TAG_NAME}" \
+              --notes "$NOTES" \
+              --latest
+          else
+            gh release create "$TAG_NAME" "dist/${ASSET_NAME}" \
+              --title "RustPTT ${TAG_NAME}" \
+              --notes "$NOTES" \
+              --latest
+          fi
+
+      - name: Publish rolling dev-latest pre-release (atomic on master)
         if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -186,22 +222,23 @@ jobs:
             echo "No APK found in dist/"
             exit 1
           fi
-          cp "$APK_FILE" dist/mumla-latest-debug.apk
-          APK_SHA256=$(sha256sum dist/mumla-latest-debug.apk | awk '{print $1}')
-          COMMIT_MSG=$(git log -1 --pretty=%B | head -n 1)
-          NOTES=$(printf "Auto-built from \`%s\`: %s\nSHA256: \`%s\`" "${GITHUB_SHA::7}" "$COMMIT_MSG" "$APK_SHA256")
+          ASSET_NAME="RustPTT-latest-debug.apk"
+          cp "$APK_FILE" "dist/${ASSET_NAME}"
+          APK_SHA256=$(sha256sum "dist/${ASSET_NAME}" | awk '{print $1}')
+          RECENT_CHANGES=$(git log -n 10 --pretty=format:"- %s (\`%h\`)" "${GITHUB_SHA}")
+          NOTES=$(printf "Auto-built from \`master\` (\`%s\`)\n\n### Recent Changes\n%s\n\n### Verification\n- APK: \`%s\`\n- SHA256: \`%s\`" "${GITHUB_SHA::7}" "$RECENT_CHANGES" "$ASSET_NAME" "$APK_SHA256")
           # Atomically update dev-latest without deleting the release (prevents OTA 404/502 window)
           git tag -f dev-latest "$GITHUB_SHA"
           git push -f origin refs/tags/dev-latest
           if gh release view dev-latest >/dev/null 2>&1; then
-            gh release upload dev-latest dist/mumla-latest-debug.apk --clobber
+            gh release upload dev-latest "dist/${ASSET_NAME}" --clobber
             gh release edit dev-latest \
               --title "Dev Latest (${GITHUB_SHA::7})" \
               --notes "$NOTES" \
-              --latest
+              --prerelease
           else
-            gh release create dev-latest dist/mumla-latest-debug.apk \
+            gh release create dev-latest "dist/${ASSET_NAME}" \
               --title "Dev Latest (${GITHUB_SHA::7})" \
               --notes "$NOTES" \
-              --latest
+              --prerelease
           fi

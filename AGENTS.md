@@ -43,7 +43,8 @@ When the user runs an AI agent (such as Antigravity CLI `agy`) from **Android Te
 ### 3. Wait for GitHub Actions Cloud Build & Download APK
 The workflow `.github/workflows/build-apk.yml` automatically builds `:app:assembleFossDebug` on every push to `master` and publishes:
 - Artifact name: `mumla-debug-apk`
-- Rolling pre-release tag: `dev-latest` (asset: `mumla-latest-debug.apk`)
+- Rolling pre-release tag: `dev-latest` (asset: `RustPTT-latest-debug.apk`)
+- Versioned release tags (`v*`): `RustPTT-<tag>-debug.apk` with changelog notes
 
 Wait for the latest run to finish and download the APK:
 ```bash
@@ -55,7 +56,7 @@ gh run watch "$RUN_ID" --exit-status
 rm -rf /tmp/mumla-apk && mkdir -p /tmp/mumla-apk
 gh run download "$RUN_ID" --name mumla-debug-apk --dir /tmp/mumla-apk
 ```
-*(Fallback: `gh release download dev-latest -p "mumla-latest-debug.apk" -D /tmp/mumla-apk --clobber`)*
+*(Fallback: `gh release download dev-latest -p "RustPTT-latest-debug.apk" -D /tmp/mumla-apk --clobber`)*
 
 ### 4. Install onto the Walkie-Talkie & Verify
 1. Install over the existing app (preserving user data and server config):
