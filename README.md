@@ -1,4 +1,4 @@
-# RustPTT `v2.0.0` — 基於 Mumla 重構的 Rust 核心 PoC 對講機
+# RustPTT `v2.1.0` — 基於 Mumla 重構的 Rust 核心 PoC 對講機
 
 > **RustPTT** 是一個基於開源 Android Mumble 客戶端 [Mumla](https://gitlab.com/quite/mumla)（與 [sam0324sam/humla](https://github.com/sam0324sam/humla)）深度重構的獨立衍生專案，依 **GPLv3** 授權開源發布（保留原專案版權聲明與來源致謝）。
 
@@ -6,19 +6,20 @@
 
 目標是把原本面向一般觸控手機的語音聊天 App，轉化成一台**「開機自動連線、放口袋盲操不誤觸、具商業無線電通話紀律、AI 即時降噪與零 GC 語音引擎、可遠端追蹤 GPS 軌跡與健康遙測，且可 OTA 自動更新」**的專業對講機系統。
 
-> 📥 **v2.0.0 正式版 APK 下載**：前往 [Releases (Latest)](https://github.com/sam0324sam/RustPTT/releases/latest) 下載對應版本 APK（如 `RustPTT-v2.0.0.apk`，含完整更新日誌與 `SHA256` 校驗值）；日常開發版位於 [Pre-release (`dev-latest`)](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)（`RustPTT-latest-debug.apk`）。
+> 📥 **v2.1.0 正式版 APK 下載**：前往 [Releases (Latest)](https://github.com/sam0324sam/RustPTT/releases/latest) 下載對應版本 APK（如 `RustPTT-v2.1.0.apk`，含完整更新日誌與 `SHA256` 校驗值）；日常開發版位於 [Pre-release (`dev-latest`)](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)（`RustPTT-latest-debug.apk`）。
 
 ---
 
-## v2.0.0 Rust 核心化效能與瘦身一覽
+## v2.1.0 Rust 核心化效能與瘦身一覽
 
-將 OCB-AES128 加密、PKCS#12/X.509 憑證、Opus/Speex 編解碼、**48 kHz RNNoise AI 降噪**（`nnnoiseless`）整合為單一原生函式庫 `libmumla_native.so`，搭配語音熱路徑零 GC 與 `protobuf-javalite` 輕量化：
+將 OCB-AES128 加密、PKCS#12/X.509 憑證、Opus/Speex 編解碼、**48 kHz 雙向 RNNoise AI 降噪＋清晰化 DSP**、**`RxMixerEngine` 多人混音與自適應 Jitter Buffer**、**原生 `UdpSocket` 收發引擎** 與 **雙向 `AAudio` 低延遲音訊 HAL（`perfMode=12`）** 整合為單一原生函式庫 `libmumla_native.so`，達成端到端零 GC 語音熱路徑與待機零輪詢省電：
 
-| 優化項目 | v1.x（改 Rust 前基線） | **v2.0.0（Rust 核心＋零 GC）** | 優化幅度 |
+| 優化項目 | v1.x（改 Rust 前基線） | **v2.1.0（全語音 Rust + AAudio）** | 優化幅度 |
 | :--- | :--- | :--- | :--- |
-| **OCB-AES128 加密效能（128 B 語音幀）** | Java JCA 實作（`27.60 ms` / 1萬次） | Rust fast-JNI 8-block（`7.02 ms` / 1萬次） | **快 `3.93 倍`**（x86_64 JVM 基準） |
-| **OCB-AES128 加密效能（512 B 負載）** | Java JCA 實作（`41.16 ms` / 1萬次） | Rust fast-JNI 8-block（`6.68 ms` / 1萬次） | **快 `6.16 倍`**（x86_64 JVM 基準） |
-| **語音降噪引擎** | 傳統頻譜減法（Speex / 系統硬體 NS） | **純 Rust RNNoise (`nnnoiseless 0.5.2`) 48 kHz AI 降噪** | **融合單次 JNI、10 ms 延遲、無 C++/ONNX 依賴** |
+| **OCB-AES128 加密效能（128 B / 512 B）** | Java JCA（`27.60 ms` / `41.16 ms`） | Rust fast-JNI 8-block（`7.09 ms` / `5.39 ms`） | **快 `1.7x–5.9x`（最高 `6.9x`）** |
+| **音訊 HAL 與 UDP 熱路徑** | Java `AudioRecord`/`AudioTrack` + `DatagramSocket` | **雙向 Rust `AAudio (LOW_LATENCY)` 直連 `RustUdpEngine` + `RxMixerEngine`** | **消除每 10/20 ms JNI 拷貝與 Java 音訊執行緒** |
+| **語音降噪與雙向清晰化** | 傳統頻譜減法（Speex / 系統硬體 NS） | **TX (`80Hz HPF + RNNoise + VAD 噪音門 + 2.9kHz EQ + AGC`) + RX (`100Hz HPF + RNNoise + 2.8kHz EQ + AGC`)** | **抗風噪＋小喇叭人聲穿透力大幅提升** |
+| **接收抖動延遲與待機功耗** | 固定 `70 ms` Jitter + 每 `250 ms` 空轉喚醒 + 長駐 `WakeLock` | **自適應 Jitter (`20ms` 起跳) + 純 `Condvar` 待機 (`0 次/小時`) + `Opus DTX` + 按需 `WakeLock`** | **延遲降 `50ms+`、待機深層休眠** |
 | **語音熱路徑 GC 分配** | JavaCPP `Pointer`＋每包 `DatagramPacket`/`ByteBuffer`/`Result` | **TX 融合管線＋UDP 緩衝池＋原地 Varint/混音** | **通話期間核心熱路徑零 GC 分配** |
 | **實機 Native Heap（Anysecu G393）** | `38,284 KB`（熱機連線） | **`31,444 KB`**（`Java Heap 6,624 KB`） | **省下約 `6.8 MB` 原生記憶體** |
 | **APK 總體積（含雙 ABI `.so`）** | `10.06 MiB`（`10,544,310 B`） | **`6.45 MiB`（`6,765,773 B`）** | **縮減 `35.8%`（`-3.60 MiB`）** |

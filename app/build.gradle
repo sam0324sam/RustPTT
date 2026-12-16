@@ -80,7 +80,7 @@ android {
         applicationId "se.lublin.mumla"
         // Auto-incrementing versionCode per git commit for seamless OTA upgrades
         versionCode 3070300 + gitCommitCount
-        versionName "2.0.0"
+        versionName "2.1.0"
 
         // Target real ARM walkie-talkies (armeabi-v7a) and modern ARM64 phones; strip ~4MB x86/x86_64 emulator libs
         ndk {
@@ -91,7 +91,7 @@ android {
         resourceConfigurations += ['zh-rTW', 'en']
 
         buildConfigField "long", "TIMESTAMP", gitCommitTimestampMs + "L"
-        buildConfigField "String", "VERSIONTAG", "\"2.0.0\""
+        buildConfigField "String", "VERSIONTAG", "\"2.1.0\""
         buildConfigField "String", "GIT_SHA", "\"" + gitSha + "\""
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
