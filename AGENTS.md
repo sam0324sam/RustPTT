@@ -44,7 +44,7 @@ When the user runs an AI agent (such as Antigravity CLI `agy`) from **Android Te
 The workflow `.github/workflows/build-apk.yml` automatically builds `:app:assembleFossDebug` on every push to `master` and publishes:
 - Artifact name: `mumla-debug-apk`
 - Rolling pre-release tag: `dev-latest` (asset: `RustPTT-latest-debug.apk`)
-- Versioned release tags (`v*`): `RustPTT-<tag>-debug.apk` with changelog notes
+- Versioned release tags (`v*`): `RustPTT-<tag>.apk` (Release build, no `-debug` suffix) with changelog notes
 
 Wait for the latest run to finish and download the APK:
 ```bash

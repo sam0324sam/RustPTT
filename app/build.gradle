@@ -128,6 +128,9 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (android.hasProperty("signingConfigs") && signingConfigs.hasProperty("release")) {
                 signingConfig = signingConfigs.release
+            } else if (android.hasProperty("signingConfigs") && signingConfigs.hasProperty("debug")) {
+                // Keep OTA / adb install -r signature compatibility with existing walkie-talkies
+                signingConfig = signingConfigs.debug
             }
         }
         debug {

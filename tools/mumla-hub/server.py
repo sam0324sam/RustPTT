@@ -50,7 +50,7 @@ LOG_VIEW_PASSWORD = os.environ.get("LOG_VIEW_PASSWORD", "").strip()
 ALLOW_SHARED_VIEW_TOKEN = os.environ.get("ALLOW_SHARED_VIEW_TOKEN", "false").strip().lower() in ("1", "true", "yes")
 TRUST_PROXY_HEADERS = os.environ.get("TRUST_PROXY_HEADERS", "false").strip().lower() in ("1", "true", "yes")
 
-GITHUB_REPO = os.environ.get("GITHUB_REPO", "sam0324sam/mumla").strip()
+GITHUB_REPO = os.environ.get("GITHUB_REPO", "sam0324sam/RustPTT").strip()
 RELEASE_TAG = os.environ.get("RELEASE_TAG", "dev-latest").strip()
 GITHUB_READ_TOKEN = os.environ.get("GITHUB_READ_TOKEN", "").strip()
 CACHE_TTL_SEC = int(os.environ.get("CACHE_TTL_SEC", "120"))

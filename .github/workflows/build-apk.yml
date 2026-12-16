@@ -1,4 +1,4 @@
-name: Build & Verify Debug APK
+name: Build & Release RustPTT APK
 
 on:
   push:
@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       gradle_task:
-        description: "Gradle task to run (default: :app:assembleFossDebug)"
+        description: "Gradle task to run (default: :app:assembleFossRelease)"
         required: false
-        default: ":app:assembleFossDebug"
+        default: ":app:assembleFossRelease"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -155,12 +155,18 @@ jobs:
             keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -E "Valid from|SHA1:" || true
           fi
 
-      - name: Build Debug APK
+      - name: Build APK
         env:
           ANDROID_USER_HOME: /home/runner/.android
         run: |
           chmod +x ./gradlew
-          TASK="${{ github.event.inputs.gradle_task || ':app:assembleFossDebug' }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TASK="${{ github.event.inputs.gradle_task }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            TASK=":app:assembleFossRelease"
+          else
+            TASK=":app:assembleFossDebug"
+          fi
           ./gradlew $TASK -Dorg.gradle.java.home="$JAVA_HOME" --stacktrace
 
       - name: Collect APK artifacts
@@ -189,7 +195,7 @@ jobs:
             exit 1
           fi
           TAG_NAME="${GITHUB_REF_NAME}"
-          ASSET_NAME="RustPTT-${TAG_NAME}-debug.apk"
+          ASSET_NAME="RustPTT-${TAG_NAME}.apk"
           cp "$APK_FILE" "dist/${ASSET_NAME}"
           APK_SHA256=$(sha256sum "dist/${ASSET_NAME}" | awk '{print $1}')
           PREV_TAG=$(git describe --tags --abbrev=0 --match "v*" "${GITHUB_SHA}^" 2>/dev/null || true)
