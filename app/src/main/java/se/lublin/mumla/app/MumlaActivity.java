@@ -62,7 +62,6 @@ import androidx.fragment.app.FragmentTransaction;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import org.jetbrains.annotations.NotNull;
-import org.spongycastle.util.encoders.Hex;
 
 import java.io.File;
 import java.net.MalformedURLException;
@@ -323,17 +322,16 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 try {
                     MessageDigest digest1 = MessageDigest.getInstance("SHA-1");
                     MessageDigest digest2 = MessageDigest.getInstance("SHA-256");
-                    String hexDigest1 = new String(Hex.encode(digest1.digest(x509.getEncoded())))
-                            .replaceAll("(..)", "$1:");
-                    String hexDigest2 = new String(Hex.encode(digest2.digest(x509.getEncoded())))
-                            .replaceAll("(..)", "$1:");
+                    byte[] certEncoded = x509.getEncoded();
+                    String hexDigest1 = formatColonHex(digest1.digest(certEncoded));
+                    String hexDigest2 = formatColonHex(digest2.digest(certEncoded));
 
                     textView.setText(getString(R.string.certificate_info,
                             x509.getSubjectDN().getName(),
                             x509.getNotBefore().toString(),
                             x509.getNotAfter().toString(),
-                            hexDigest1.substring(0, hexDigest1.length() - 1),
-                            hexDigest2.substring(0, hexDigest2.length() - 1)));
+                            hexDigest1,
+                            hexDigest2));
                 } catch (NoSuchAlgorithmException e) {
                     Log.w(TAG, "Digest algorithm unavailable", e);
                     textView.setText(x509.toString());
@@ -1146,5 +1144,20 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 connectToServer(server);
                 break;
         }
+    }
+
+    private static String formatColonHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 3);
+        for (int i = 0; i < bytes.length; i++) {
+            if (i > 0) {
+                sb.append(':');
+            }
+            int b = bytes[i] & 0xFF;
+            if (b < 0x10) {
+                sb.append('0');
+            }
+            sb.append(Integer.toHexString(b));
+        }
+        return sb.toString();
     }
 }

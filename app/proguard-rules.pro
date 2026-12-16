@@ -1,13 +1,14 @@
 # R8 / ProGuard rules for Mumla Walkie-Talkie Edition
-# Ensures JNI (JavaCPP), Protobuf, SpongyCastle, Android Fragments/Preferences, and reflection stay intact.
+# Ensures JNI (JavaCPP & Rust), Protobuf, Android Fragments/Preferences, and reflection stay intact.
 
 -dontobfuscate
 -optimizations !code/simplification/arithmetic,!code/simplification/cast,!field/*,!class/merging/*
 
-# 1. JavaCPP & Native Audio Codecs (Opus / Speex JNI bindings & Platform annotations)
+# 1. JavaCPP, Native Audio Codecs & Rust JNI bindings
 -keep class com.googlecode.javacpp.** { *; }
 -keep class se.lublin.humla.audio.javacpp.** { *; }
 -keep class se.lublin.humla.net.OcbAes128Native { *; }
+-keep class se.lublin.humla.net.Pkcs12CertNative { *; }
 -keep @com.googlecode.javacpp.annotation.Platform class * { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
@@ -19,11 +20,7 @@
 -keep class se.lublin.humla.protobuf.** { *; }
 -keep class com.google.protobuf.** { *; }
 
-# 3. SpongyCastle / BouncyCastle (TLS & PKCS12 certificates loaded via Security Provider reflection)
--keep class org.spongycastle.** { *; }
--dontwarn org.spongycastle.**
-
-# 4. MiniDNS (SRV DNS resolution)
+# 3. MiniDNS (SRV DNS resolution)
 -keep class org.minidns.** { *; }
 -dontwarn org.minidns.**
 

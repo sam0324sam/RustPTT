@@ -24,3 +24,4 @@ rust/*/target/
 rust/*/.rust-anything/
 rust/*/rust/audit.jsonl
 app/src/main/jniLibs/*/libocb_aes128_rs.so
+app/src/main/jniLibs/*/libmumla_native.so

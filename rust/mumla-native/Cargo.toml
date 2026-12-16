@@ -1,0 +1,42 @@
+[package]
+name = "mumla-native"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+description = "Unified Android & JVM JNI shared library (OCB-AES128 + X.509/PKCS#12) for Mumla"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+mumla-cert = { path = "../mumla-cert" }
+ocb-aes128-rs = { path = "../ocb-aes128-rs", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"
+
+[profile.release.package."*"]
+opt-level = "z"
+
+[profile.release.package.ocb-aes128-rs]
+opt-level = 3
+
+[profile.release.package.aes]
+opt-level = 3
+
+[profile.release.package.cipher]
+opt-level = 3
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[lints.rust]
+unused_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+
+[workspace]

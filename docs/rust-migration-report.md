@@ -100,17 +100,52 @@
 
 ---
 
-## 5. Phase 2 / Phase 3 後續優化路線圖（針對 391 MB RAM 與 APK 瘦身）
+## 4.5 Phase 3 完成實況（移除 `humla-spongycastle` 與統一 `libmumla_native.so`）
 
-目前 Phase 1 由於同時保留了 `rust-anything` JSON/wire 符號與既有 `JavaCPP`、`SpongyCastle` 相依，APK 淨增 `321.5 KiB`。真正決定 **391 MB RAM 存活率** 與 **MB 等級瘦身** 的主要來源在 Phase 2 與 Phase 3：
+### 架構與實作設計
+1. **純安全 Rust 憑證引擎** — [`rust/mumla-cert/`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/rust/mumla-cert/Cargo.toml)（`#![forbid(unsafe_code)]`）：
+   - [`src/asn1.rs`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/rust/mumla-cert/src/asn1.rs)：支援 **DER 與 BER（含 SpongyCastle `BEROutputStream` / `BEROctetString` 不定長編碼）**，含巢狀深度上限（32 層）與尺寸保護（4 MiB）。
+   - [`src/x509.rs`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/rust/mumla-cert/src/x509.rs)：X.509 v3 DER 憑證建置器（RFC 5280 `UTCTime` / `GeneralizedTime`、`sha256WithRSAEncryption`）。
+   - [`src/pkcs12.rs`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/rust/mumla-cert/src/pkcs12.rs)：完整 RFC 7292 PKCS#12 解碼/編碼器，同時相容：
+     - **舊版 SpongyCastle `.p12`**：BER 不定長格式、`pbeWithSHAAnd3-KeyTripleDES-CBC` / `2-KeyTripleDES`、`pbeWithSHAAnd40BitRC2-CBC` / `128BitRC2`、SHA-1/256/384/512 `MacData` 與 `wrongPKCS12Zero` 空密碼慣例。
+     - **Mumble 桌面端 `.p12`**：未加密 `KeyBag`（`1.2.840.113549.1.12.10.1.1`）與 `localKeyId` 葉憑證排序。
+     - **現代 PBES2 格式**：以 **PBKDF2-HMAC-SHA256 + AES-256-CBC** 加密 `pkcs8ShroudedKeyBag` / `EncryptedData` 並附帶 HMAC-SHA256 `MacData`。
+2. **統一單一原生程式庫** — [`rust/mumla-native/`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/rust/mumla-native/Cargo.toml)（`libmumla_native.so`）：
+   - 將 `ocb-aes128-rs` 保持純淨以持續通過 `rust-anything gate`（19/19、348/348 案例完全一致、`1.6x`），並由 `mumla-native` 將 OCB-AES128 fast-JNI 與 [`Pkcs12CertNative`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/src/main/java/se/lublin/humla/net/Pkcs12CertNative.java) 彙整進單一 `libmumla_native.so`（`OcbAes128Native` 與 `Pkcs12CertNative` 共用一次 `System.loadLibrary("mumla_native")`）。
+3. **徹底抽離 SpongyCastle Java 依賴**：
+   - 新增 [`Pkcs12CertStore.java`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/src/main/java/se/lublin/humla/net/Pkcs12CertStore.java)，改寫 [`HumlaCertificateGenerator.java`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/src/main/java/se/lublin/humla/net/HumlaCertificateGenerator.java)、[`HumlaSSLSocketFactory.java`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/src/main/java/se/lublin/humla/net/HumlaSSLSocketFactory.java)（新增 `SingleCertX509KeyManager` 支援 RSA/EC/DSA/Ed25519 TLS 1.2 握手）、[`HumlaConnection.java`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/src/main/java/se/lublin/humla/net/HumlaConnection.java)、[`MumlaActivity.java`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/app/src/main/java/se/lublin/mumla/app/MumlaActivity.java)（`formatColonHex`）與 [`CertificateImportActivity.java`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/app/src/main/java/se/lublin/mumla/preference/CertificateImportActivity.java)。
+   - 從 [`libraries/humla/build.gradle`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/build.gradle)、[`app/proguard-rules.pro`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/app/proguard-rules.pro) 與 [`.github/workflows/build-apk.yml`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/.github/workflows/build-apk.yml) 移除全部 `humla-spongycastle` JAR、`com.madgag.spongycastle:core:1.51.0.0` 及 `-keep class org.spongycastle.**`。
+
+### Phase 3 實測瘦身與驗證比較表
+
+| 指標項目 | Baseline (`master`) | Phase 1（僅 OCB） | **Phase 3（移除 SpongyCastle + `libmumla_native.so`）** | 相較 Baseline 變化 |
+| --- | ---: | ---: | ---: | ---: |
+| **`mumla-foss-debug.apk` 總大小** | `10,544,310 B` (`10.056 MiB`) | `10,873,524 B` (`10.370 MiB`) | **`9,311,641 B` (`8.880 MiB`)** | **`-1,232,669 B` (`-1.18 MiB` / `-11.7%`)** |
+| **DEX 檔案結構與原始大小** | `classes.dex` + `classes2.dex` (`10.64 MB` 壓縮級相近) | `10,980,312 B` 原始 (`classes.dex` + `classes2.dex`) | **單一 `classes.dex` (`7,585,984 B` 原始)** | **消除 multi-dex，`classes2.dex` 歸零（較 Phase 1 `-30.9%` / `-3.24 MiB`）** |
+| **DEX 壓縮大小** | ~`4.79 MB` | `4,938,223 B` | **`3,414,855 B`** | **較 Phase 1 `-1,523,368 B` (`-1.45 MiB` / `-30.8%`)** |
+| **Rust `.so`（`arm64-v8a`，16KB 對齊）** | `—` | `598,632 B` → `306,977 B` 壓縮 | **`510,456 B` → `283,063 B` 壓縮** | 含 PKCS#12/X.509 反更精簡 |
+| **Rust `.so`（`armeabi-v7a`）** | `—` | `392,968 B` → `256,338 B` 壓縮 | **`383,776 B` → `255,680 B` 壓縮** | 單一 `.so` 全包 |
+
+- **全自動驗證（全數於最後編輯後重跑通過）**：
+  - `rust/mumla-cert`：`cargo fmt --check`、`clippy -D warnings`、`cargo test` **4/4** 通過。
+  - `rust/ocb-aes128-rs`：`rust-anything gate` **19/19 通過**（348/348 一致）。
+  - `rust/mumla-native`：`clippy -D warnings`、Host + Android `arm64-v8a`（`0x4000` 對齊）/`armeabi-v7a` 交叉編譯與 `llvm-nm` 8 個 JNI 符號驗證通過。
+  - `tools/mumla-hub`：**11/11 OK**；`:libraries:humla:test --rerun-tasks`：**35/35 Debug + 35/35 Release 通過**（[`Pkcs12CertStoreTest`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/src/test/java/se/lublin/humla/test/Pkcs12CertStoreTest.java) 5 項含真實遺留 SpongyCastle `.p12` 黃金測試檔比對、JDK `KeyStore("PKCS12")` 互通、未加密 `KeyBag`、錯密碼 `WrongPasswordException`；`CryptStateTest` 11 項含基準 Debug **`1.89x` @ 128B / `5.72x` @ 512B**、Release **`1.78x` @ 128B / `5.36x` @ 512B**）；`:app:testFossDebugUnitTest --rerun-tasks`：**54/54 通過**；`:app:lintFossDebug` 與 `:app:assembleFossDebug` 通過。
+- **Anysecu G393 實體機 Phase 3 驗證（`udosmart` / Android 8.1.0 API 27 / `versionCode=3071597`）**：
+  - `adb install -r` 原地升級成功，零崩潰（`logcat -b crash -d` 為空），無 `ClassNotFoundException` / `NoClassDefFoundError` / `UnsatisfiedLinkError`。
+  - 自動完成 TLS 連線至 `106.104.117.28:64738`（含 `mumla-store.bks` 自訂信賴庫）、收訖 `IN: CryptSetup`、認證並自動進入頻道 `0`。
+  - `/proc/3566/maps` 確認已載入 `/data/app/.../lib/arm/libmumla_native.so`（`383,776 B`，舊 `libocb_aes128_rs.so` 已移除）。
+  - `dumpsys meminfo se.lublin.mumla`（PID `3566`）：`.dex mmap = 10,634 KB`（Clean `9,404 KB`，較 Phase 1 PID `2270` `11,070 KB` / `9,864 KB` 下降）、`Code = 16,220 KB`（vs `16,420 KB`）、`Java Heap = 6,544 KB`、`Native Heap = 37,088 KB`、`TOTAL PSS = 86,229 KB`（熱機連線狀態，`SwapPss = 15,105 KB`）。
+
+---
+
+## 5. Phase 2 後續路線圖（針對即時語音延遲與 JNI 精簡）
+
+Phase 3 與 APK 瘦身已由 Rust `mumla-cert` + `mumla-native` 提前完成；下一步若需繼續推進，只剩 Phase 2：
 
 ### Phase 2：移除 `JavaCPP 0.7` 與整合原生音訊管線（降延遲 / 降記憶體碎片）
-- 檢索顯示 `com.googlecode.javacpp` 僅使用於 [`libraries/humla`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/build.gradle#L45) 內的 5 個檔案（`AudioOutputSpeech.java`、`OpusEncoder.java`、`PreprocessingEncoder.java`、`Opus.java`、`Speex.java`）。
-- 可分步將 `PacketBuffer`（抖動緩衝與封包重排序）與 Opus/Speex C 編解碼器的 JNI 封裝統一整合進單一 Rust `.so`（或先以獨立 Rust crate 經 `rust-anything` 驗證後合併為單一 `cdylib`），直接淘汰舊版 `javacpp:0.7`、`Pointer` 反射層與重複載入的標準函式庫，同時減少兩組 `.so` 之間的 JNI 來回穿梭。
-
-### Phase 3：以 Rust 取代 `humla-spongycastle` 並最佳化靜態資源（估計減重 2–4 MB DEX 與顯著降低冷啟動 RAM）
-- 目前 [`app/proguard-rules.pro`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/app/proguard-rules.pro#L23) 必須強制 `-keep class org.spongycastle.** { *; }`，使大量未使用的密碼學類別常駐於 `classes.dex` 與 ART 記憶體映像中；然而全倉僅 **4 個檔案** 實際引用 `spongycastle`（`MumlaActivity.java`、`CertificateImportActivity.java`、`HumlaCertificateGenerator.java`、`HumlaConnection.java`），主要用於自簽憑證生成與 PKCS#12 無密碼匯入/讀寫。
-- 若將自簽憑證產生與 PKCS#12 / X.509 處理改寫至 Rust crate（例如基於 `rcgen` / `x509-cert` / PKCS#12 解析，並視需求評估 TLS 以 `rustls` 或保留 Android API 26+ 原生 `SSLSocket`），即可完整移除 `core:1.51.0.0` 與 `humla-spongycastle` JAR 及 `-keep class org.spongycastle.**` 規則（預估可大幅縮減 `classes.dex` 約 2–4 MB 級距並降低啟動記憶體占用，確切幅度以移除後 R8 實測為準）。
+- 檢索顯示 `com.googlecode.javacpp` 僅使用於 [`libraries/humla`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/build.gradle#L39) 內的 5 個檔案（`AudioOutputSpeech.java`、`OpusEncoder.java`、`PreprocessingEncoder.java`、`Opus.java`、`Speex.java`）。
+- 可分步將 `PacketBuffer`（抖動緩衝與封包重排序）與 Opus/Speex C 編解碼器的 JNI 封裝直接納入 `libmumla_native.so`，淘汰舊版 `javacpp:0.7`、`Pointer` 反射層與額外載入兩顆 `libjniopus.so` / `libjnispeex.so` 的記憶體重複開銷。
 - 額外可評估項目：`res/` 內的音效（`res/raw/*.wav`）轉碼為 OGG/Opus，以及將完整版 `protobuf-java:3.11.4` 切換為 `protobuf-javalite` 或交由 Rust `prost` 處理核心封包。
 
 ---
@@ -124,7 +159,7 @@ adb devices -l
 adb install -r app/build/outputs/apk/foss/debug/mumla-foss-debug.apk
 adb logcat -c
 adb shell monkey -p se.lublin.mumla -c android.intent.category.LAUNCHER 1
-adb logcat -d -t 500 | grep -iE "mumla|humla|ocb_aes128|AndroidRuntime|FATAL"
+adb logcat -d -t 500 | grep -iE "mumla|humla|mumla_native|Pkcs12Cert|AndroidRuntime|FATAL"
 adb shell dumpsys meminfo se.lublin.mumla
 ```
 

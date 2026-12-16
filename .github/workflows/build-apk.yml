@@ -54,22 +54,17 @@ jobs:
       - name: Install rust-anything CLI
         run: npm install -g rust-anything
 
-      - name: Build host Rust library and run rust-anything gate
+      - name: Run Rust lint, tests, release build, and rust-anything gate
         run: |
+          cargo clippy --manifest-path rust/mumla-cert/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path rust/mumla-cert/Cargo.toml
+          cargo clippy --manifest-path rust/mumla-native/Cargo.toml --all-targets -- -D warnings
+          cargo build --release --manifest-path rust/mumla-native/Cargo.toml
           cargo build --release --manifest-path rust/ocb-aes128-rs/Cargo.toml
           rust-anything gate rust/ocb-aes128-rs
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-
-      - name: Build humla-spongycastle jar
-        run: |
-          if [ -d libraries/humla/libs/humla-spongycastle ]; then
-            pushd libraries/humla/libs/humla-spongycastle
-            chmod +x ../../gradlew
-            ../../gradlew jar -Dorg.gradle.java.home="$JAVA_HOME"
-            popd
-          fi
 
       - name: Run Android unit tests and lint
         run: |
@@ -115,9 +110,19 @@ jobs:
             echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.3.13750724" >> "$GITHUB_ENV"
           fi
 
-      - name: Build Android Rust native libraries
+      - name: Build Android Rust unified native library
         run: |
-          rust-anything build rust/ocb-aes128-rs --profile android --abi armeabi-v7a --abi arm64-v8a --api 26 --jni-libs app/src/main/jniLibs
+          NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android26-clang" \
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+            cargo build --release --manifest-path rust/mumla-native/Cargo.toml --target aarch64-linux-android
+          CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi26-clang" \
+            cargo build --release --manifest-path rust/mumla-native/Cargo.toml --target armv7-linux-androideabi
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
+          cp rust/mumla-native/target/aarch64-linux-android/release/libmumla_native.so app/src/main/jniLibs/arm64-v8a/libmumla_native.so
+          cp rust/mumla-native/target/armv7-linux-androideabi/release/libmumla_native.so app/src/main/jniLibs/armeabi-v7a/libmumla_native.so
+          "$NDK_BIN/llvm-nm" -D --defined-only app/src/main/jniLibs/arm64-v8a/libmumla_native.so | grep -E "OcbAes128Native|Pkcs12CertNative"
+          "$NDK_BIN/llvm-nm" -D --defined-only app/src/main/jniLibs/armeabi-v7a/libmumla_native.so | grep -E "OcbAes128Native|Pkcs12CertNative"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -139,15 +144,6 @@ jobs:
           fi
           if [ -f "$HOME/.android/debug.keystore" ]; then
             keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -E "Valid from|SHA1:" || true
-          fi
-
-      - name: Build humla-spongycastle jar
-        run: |
-          if [ -d libraries/humla/libs/humla-spongycastle ]; then
-            pushd libraries/humla/libs/humla-spongycastle
-            chmod +x ../../gradlew
-            ../../gradlew jar -Dorg.gradle.java.home="$JAVA_HOME"
-            popd
           fi
 
       - name: Build Debug APK

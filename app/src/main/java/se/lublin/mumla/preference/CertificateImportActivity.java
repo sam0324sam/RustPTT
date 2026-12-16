@@ -32,18 +32,12 @@ import androidx.appcompat.app.AlertDialog;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
-import org.spongycastle.jce.provider.BouncyCastleProvider;
-
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.security.KeyStore;
-import java.security.KeyStoreException;
-import java.security.NoSuchAlgorithmException;
-import java.security.cert.CertificateException;
 import java.util.UUID;
 
+import se.lublin.humla.net.Pkcs12CertStore;
 import se.lublin.mumla.R;
 import se.lublin.mumla.app.BaseClarityActivity;
 import se.lublin.mumla.app.UiBackgroundExecutor;
@@ -161,17 +155,13 @@ public class CertificateImportActivity extends BaseClarityActivity {
     private void storeKeystore(final char[] password, final String fileName, final byte[] rawBytes) {
         final Context appContext = getApplicationContext();
         UiBackgroundExecutor.execute(() -> {
-            KeyStore keyStore;
-            try (ByteArrayInputStream bais = new ByteArrayInputStream(rawBytes)) {
-                keyStore = KeyStore.getInstance("PKCS12", new BouncyCastleProvider());
-                keyStore.load(bais, password);
-            } catch (CertificateException | IOException e) {
-                // SpongyCastle throws IOException (e.g. "PKCS12 key store mac invalid - wrong password or corrupted file")
-                // or CertificateException when a password is required or incorrect.
-                if (e instanceof CertificateException || isPasswordError(e)) {
-                    UiBackgroundExecutor.postMain(() -> promptPasswordAndRetry(fileName, rawBytes));
-                    return;
-                }
+            Pkcs12CertStore.DecodedIdentity identity;
+            try {
+                identity = Pkcs12CertStore.decode(rawBytes, new String(password));
+            } catch (Pkcs12CertStore.WrongPasswordException e) {
+                UiBackgroundExecutor.postMain(() -> promptPasswordAndRetry(fileName, rawBytes));
+                return;
+            } catch (IOException e) {
                 Log.w(TAG, "Failed to parse PKCS12 certificate", e);
                 TelemetryStore.getInstance(appContext).recordEvent("UI-504", 1, 2);
                 UiBackgroundExecutor.postMain(() -> {
@@ -181,22 +171,13 @@ public class CertificateImportActivity extends BaseClarityActivity {
                     }
                 });
                 return;
-            } catch (KeyStoreException | NoSuchAlgorithmException e) {
-                Log.w(TAG, "KeyStore error while importing certificate", e);
-                TelemetryStore.getInstance(appContext).recordEvent("UI-504", 1, 3);
-                UiBackgroundExecutor.postMain(() -> {
-                    if (!isFinishing() && !isDestroyed()) {
-                        Toast.makeText(this, R.string.invalid_certificate, Toast.LENGTH_LONG).show();
-                        finish();
-                    }
-                });
-                return;
             }
 
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] normalizedP12;
             try {
-                keyStore.store(output, new char[0]);
-            } catch (KeyStoreException | IOException | NoSuchAlgorithmException | CertificateException e) {
+                normalizedP12 = Pkcs12CertStore.encode(
+                        identity.privateKey, identity.certificateChain, "Humla Key", "");
+            } catch (IOException e) {
                 Log.w(TAG, "Failed to serialize certificate without password", e);
                 TelemetryStore.getInstance(appContext).recordEvent("UI-504", 1, 4);
                 UiBackgroundExecutor.postMain(() -> {
@@ -210,7 +191,7 @@ public class CertificateImportActivity extends BaseClarityActivity {
 
             MumlaDatabase database = new MumlaSQLiteDatabase(appContext);
             try {
-                database.addCertificate(fileName, output.toByteArray());
+                database.addCertificate(fileName, normalizedP12);
             } finally {
                 database.close();
             }
@@ -223,15 +204,6 @@ public class CertificateImportActivity extends BaseClarityActivity {
                 }
             });
         });
-    }
-
-    private static boolean isPasswordError(Throwable e) {
-        String msg = e.getMessage();
-        if (msg == null) {
-            return false;
-        }
-        String lower = msg.toLowerCase();
-        return lower.contains("mac") || lower.contains("password") || lower.contains("decrypt");
     }
 
     private void promptPasswordAndRetry(final String fileName, final byte[] rawBytes) {
