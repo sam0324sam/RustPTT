@@ -1,0 +1,423 @@
+//! Unified native RX voice engine: manages per-session JitterBuffer + OpusDecoder +
+//! fade-in/out + multi-speaker mixing completely in Rust.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use crate::{
+    JITTER_BUFFER_GET_AVAILABLE_COUNT, JITTER_BUFFER_OK, JITTER_BUFFER_SET_MARGIN, JitterBuffer,
+    OpusDecoder, mix_float_to_short, packet_get_nb_frames, packet_get_samples_per_frame,
+    parse_mumble_varint,
+};
+
+const SAMPLE_RATE: i32 = 48_000;
+const FRAME_SIZE: usize = 480;
+const MAX_OPUS_DECODE_SAMPLES: usize = FRAME_SIZE * 12; // 5760 (120 ms max Opus packet)
+const JITTER_MARGIN_FRAMES: i32 = 7;
+const MAX_SESSIONS: usize = 64;
+const MAX_CONSEC_MISS: i32 = 35; // 350 ms Wi-Fi/4G jitter tolerance
+
+pub const TALK_STATE_TALKING: u8 = 0;
+pub const TALK_STATE_SHOUTING: u8 = 1;
+pub const TALK_STATE_WHISPERING: u8 = 2;
+pub const TALK_STATE_PASSIVE: u8 = 0xFF;
+
+struct RxSession {
+    jitter: JitterBuffer,
+    decoder: OpusDecoder,
+    buffer: Vec<f32>,
+    buffer_filled: usize,
+    last_consume: usize,
+    out_scratch: Vec<f32>,
+    get_scratch: [u8; 4096],
+    fade_in: [f32; FRAME_SIZE],
+    fade_out: [f32; FRAME_SIZE],
+    miss_count: i32,
+    last_alive: bool,
+    uc_flags: u8,
+    avg_avail: f32,
+    last_reported_talk_state: Option<u8>,
+}
+
+impl RxSession {
+    fn new(requested_samples: usize) -> Result<Self, i32> {
+        let mut jitter = JitterBuffer::new(FRAME_SIZE as i32).ok_or(-1)?;
+        jitter.ctl_set_int(JITTER_BUFFER_SET_MARGIN, JITTER_MARGIN_FRAMES * FRAME_SIZE as i32);
+        let decoder = OpusDecoder::new(SAMPLE_RATE, 1)?;
+
+        let mut fade_in = [0.0f32; FRAME_SIZE];
+        let mut fade_out = [0.0f32; FRAME_SIZE];
+        let mul = std::f32::consts::PI / (2.0 * FRAME_SIZE as f32);
+        for i in 0..FRAME_SIZE {
+            let s = (i as f32 * mul).sin();
+            fade_in[i] = s;
+            fade_out[FRAME_SIZE - i - 1] = s;
+        }
+
+        Ok(Self {
+            jitter,
+            decoder,
+            buffer: vec![0.0f32; requested_samples.max(MAX_OPUS_DECODE_SAMPLES) * 2],
+            buffer_filled: 0,
+            last_consume: 0,
+            out_scratch: vec![0.0f32; MAX_OPUS_DECODE_SAMPLES],
+            get_scratch: [0u8; 4096],
+            fade_in,
+            fade_out,
+            miss_count: 0,
+            last_alive: true,
+            uc_flags: 0,
+            avg_avail: 0.0,
+            last_reported_talk_state: None,
+        })
+    }
+
+    fn push_packet(&mut self, flags: u8, seq: i32, payload: &[u8]) {
+        if payload.is_empty() || payload.len() > 4096 {
+            return;
+        }
+        let Some((header, hdr_len)) = parse_mumble_varint(payload) else {
+            return;
+        };
+        let audio_len = (header & ((1 << 13) - 1)) as usize;
+        let audio_slice = payload.get(hdr_len..hdr_len + audio_len);
+        let samples = match audio_slice {
+            Some(pkt) if !pkt.is_empty() => {
+                let nb_frames = packet_get_nb_frames(pkt);
+                let spf = packet_get_samples_per_frame(pkt, SAMPLE_RATE);
+                if nb_frames > 0 && spf > 0 {
+                    nb_frames.saturating_mul(spf)
+                } else {
+                    FRAME_SIZE as i32
+                }
+            }
+            _ => FRAME_SIZE as i32,
+        };
+        let seq_u32 = seq.max(0) as u32;
+        let span_u32 = samples.max(FRAME_SIZE as i32) as u32;
+        self.jitter.put(
+            payload,
+            seq_u32.wrapping_mul(FRAME_SIZE as u32),
+            span_u32,
+            (seq_u32 & 0xFFFF) as u16,
+            u32::from(flags),
+        );
+    }
+
+    /// Produces `requested_samples` of float PCM in `self.buffer[..requested_samples]`.
+    /// Returns `(emit_this_tick, new_talk_state_if_changed)`.
+    fn step_decode(
+        &mut self,
+        requested_samples: usize,
+        missing_frames_out: &mut u64,
+        decode_avg_us: &mut u64,
+    ) -> (bool, Option<u8>) {
+        if self.buffer_filled > self.last_consume {
+            let rem = self.buffer_filled - self.last_consume;
+            self.buffer.copy_within(self.last_consume..self.buffer_filled, 0);
+            self.buffer_filled = rem;
+        } else {
+            self.buffer_filled = 0;
+        }
+        self.last_consume = requested_samples;
+
+        if self.buffer_filled >= requested_samples {
+            return (self.last_alive, None);
+        }
+
+        let mut next_alive = self.last_alive;
+        while self.buffer_filled < requested_samples {
+            let mut decoded_samples = FRAME_SIZE;
+            if self.buffer.len() < self.buffer_filled + MAX_OPUS_DECODE_SAMPLES {
+                self.buffer.resize(self.buffer_filled + MAX_OPUS_DECODE_SAMPLES, 0.0);
+            }
+
+            if !self.last_alive {
+                self.out_scratch[..FRAME_SIZE].fill(0.0);
+            } else {
+                let ts = self.jitter.pointer_timestamp();
+                let avail_packets = self
+                    .jitter
+                    .ctl_get_int(JITTER_BUFFER_GET_AVAILABLE_COUNT)
+                    .unwrap_or(0)
+                    .max(0) as f32;
+
+                if ts == 0 && avail_packets < self.avg_avail.ceil() {
+                    self.miss_count += 1;
+                    if self.miss_count < 20 {
+                        self.buffer[self.buffer_filled..self.buffer_filled + FRAME_SIZE].fill(0.0);
+                        self.buffer_filled += FRAME_SIZE;
+                        continue;
+                    }
+                }
+
+                let outcome = self.jitter.get(&mut self.get_scratch, FRAME_SIZE as i32);
+                let mut pkt_slice: Option<(usize, usize, bool)> = None;
+                if outcome.status == JITTER_BUFFER_OK {
+                    let pkt_len = outcome.len as usize;
+                    if pkt_len <= self.get_scratch.len() {
+                        self.miss_count = 0;
+                        self.uc_flags = (outcome.user_data & 0xFF) as u8;
+                        if let Some((header, hdr_len)) = parse_mumble_varint(&self.get_scratch[..pkt_len]) {
+                            let size = (header & ((1 << 13) - 1)) as usize;
+                            let has_term = (header & (1 << 13)) != 0;
+                            if hdr_len + size <= pkt_len {
+                                pkt_slice = Some((hdr_len, hdr_len + size, has_term));
+                            }
+                        }
+                        if avail_packets >= self.avg_avail {
+                            self.avg_avail = avail_packets;
+                        } else {
+                            self.avg_avail *= 0.99;
+                        }
+                    }
+                } else {
+                    self.jitter.update_delay();
+                    *missing_frames_out = missing_frames_out.saturating_add(1);
+                    self.miss_count += 1;
+                    if self.miss_count > MAX_CONSEC_MISS {
+                        next_alive = false;
+                    }
+                }
+
+                let start = Instant::now();
+                if let Some((off, end, has_term)) = pkt_slice {
+                    let opus_pkt = if off < end { Some(&self.get_scratch[off..end]) } else { None };
+                    match self.decoder.decode_float(opus_pkt, &mut self.out_scratch, MAX_OPUS_DECODE_SAMPLES, false) {
+                        Ok(n) if n > 0 => decoded_samples = n,
+                        _ => {
+                            self.out_scratch[..FRAME_SIZE].fill(0.0);
+                            decoded_samples = FRAME_SIZE;
+                        }
+                    }
+                    self.jitter.update_delay();
+                    if has_term {
+                        next_alive = false;
+                    }
+                } else {
+                    match self.decoder.decode_float(None, &mut self.out_scratch, FRAME_SIZE, false) {
+                        Ok(n) if n > 0 => decoded_samples = n,
+                        _ => {
+                            self.out_scratch[..FRAME_SIZE].fill(0.0);
+                            decoded_samples = FRAME_SIZE;
+                        }
+                    }
+                }
+                let elapsed_us = start.elapsed().as_micros() as u64;
+                *decode_avg_us = if *decode_avg_us == 0 {
+                    elapsed_us
+                } else {
+                    (*decode_avg_us * 7 + elapsed_us) / 8
+                };
+
+                if !next_alive {
+                    for (s, &f) in self.out_scratch[..FRAME_SIZE].iter_mut().zip(self.fade_out.iter()) {
+                        *s *= f;
+                    }
+                } else if ts == 0 {
+                    for (s, &f) in self.out_scratch[..FRAME_SIZE].iter_mut().zip(self.fade_in.iter()) {
+                        *s *= f;
+                    }
+                }
+
+                let ticks = (decoded_samples / FRAME_SIZE).max(1);
+                for _ in 0..ticks {
+                    self.jitter.tick();
+                }
+            }
+
+            self.buffer[self.buffer_filled..self.buffer_filled + decoded_samples]
+                .copy_from_slice(&self.out_scratch[..decoded_samples]);
+            self.buffer_filled += decoded_samples;
+        }
+
+        let talk_state = if !next_alive {
+            TALK_STATE_PASSIVE
+        } else {
+            match self.uc_flags {
+                0 => TALK_STATE_TALKING,
+                1 => TALK_STATE_SHOUTING,
+                _ => TALK_STATE_WHISPERING,
+            }
+        };
+        let changed = if self.last_reported_talk_state != Some(talk_state) {
+            self.last_reported_talk_state = Some(talk_state);
+            Some(talk_state)
+        } else {
+            None
+        };
+
+        let emit = self.last_alive;
+        self.last_alive = next_alive;
+        (emit, changed)
+    }
+}
+
+/// Manages all active RX speaker jitter buffers, Opus decoders, and mixing in native Rust.
+pub struct RxMixerEngine {
+    requested_samples: usize,
+    sessions: HashMap<i32, RxSession>,
+    mix_accum: Vec<f32>,
+    jitter_missing_frames: u64,
+    decode_avg_us: u64,
+}
+
+impl RxMixerEngine {
+    pub fn new(requested_samples: usize) -> Self {
+        let req = requested_samples.max(FRAME_SIZE);
+        Self {
+            requested_samples: req,
+            sessions: HashMap::with_capacity(8),
+            mix_accum: vec![0.0f32; req],
+            jitter_missing_frames: 0,
+            decode_avg_us: 0,
+        }
+    }
+
+    pub fn push_packet(&mut self, session_id: i32, flags: u8, seq: i32, payload: &[u8]) {
+        if !self.sessions.contains_key(&session_id) {
+            if self.sessions.len() >= MAX_SESSIONS {
+                return;
+            }
+            if let Ok(sess) = RxSession::new(self.requested_samples) {
+                self.sessions.insert(session_id, sess);
+            } else {
+                return;
+            }
+        }
+        if let Some(sess) = self.sessions.get_mut(&session_id) {
+            sess.push_packet(flags, seq, payload);
+        }
+    }
+
+    /// Decodes active speakers and mixes into `out_pcm` (`len == requested_samples`).
+    /// Returns `true` if audio was written, `false` if no active speakers.
+    pub fn mix_next_frame(&mut self, out_pcm: &mut [i16], talk_events: &mut Vec<(i32, u8)>) -> bool {
+        talk_events.clear();
+        if self.sessions.is_empty() || out_pcm.len() < self.requested_samples {
+            return false;
+        }
+
+        let req = self.requested_samples;
+        let mut dead_ids: Vec<i32> = Vec::new();
+        let mut active_ids: Vec<i32> = Vec::with_capacity(self.sessions.len());
+
+        for (&sid, sess) in self.sessions.iter_mut() {
+            let (emit, changed) = sess.step_decode(
+                req,
+                &mut self.jitter_missing_frames,
+                &mut self.decode_avg_us,
+            );
+            if let Some(st) = changed {
+                talk_events.push((sid, st));
+            }
+            if emit {
+                active_ids.push(sid);
+            } else {
+                dead_ids.push(sid);
+            }
+        }
+
+        if active_ids.is_empty() {
+            for sid in dead_ids {
+                self.sessions.remove(&sid);
+            }
+            return false;
+        }
+
+        if active_ids.len() == 1 {
+            let sid = active_ids[0];
+            if let Some(sess) = self.sessions.get(&sid) {
+                let slice = &sess.buffer[..req];
+                mix_float_to_short(&[slice], &mut out_pcm[..req], &mut self.mix_accum);
+            }
+        } else {
+            if self.mix_accum.len() < req {
+                self.mix_accum.resize(req, 0.0);
+            } else {
+                self.mix_accum[..req].fill(0.0);
+            }
+            for &sid in &active_ids {
+                if let Some(sess) = self.sessions.get(&sid) {
+                    for (acc, &sample) in self.mix_accum[..req].iter_mut().zip(sess.buffer[..req].iter()) {
+                        *acc += sample;
+                    }
+                }
+            }
+            for (dst, &sample) in out_pcm[..req].iter_mut().zip(self.mix_accum[..req].iter()) {
+                let clamped = sample.clamp(-1.0, 1.0);
+                *dst = (clamped * f32::from(i16::MAX)) as i16;
+            }
+        }
+
+        for sid in dead_ids {
+            self.sessions.remove(&sid);
+        }
+        true
+    }
+
+    pub fn active_session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
+    pub fn jitter_missing_frames(&self) -> u64 {
+        self.jitter_missing_frames
+    }
+
+    pub fn decode_avg_us(&self) -> u64 {
+        self.decode_avg_us
+    }
+
+    pub fn clear(&mut self) {
+        self.sessions.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{OPUS_APPLICATION_VOIP, OpusEncoder};
+
+    fn make_mumble_opus_packet(pkt: &[u8], terminator: bool) -> Vec<u8> {
+        let mut header = pkt.len() as u64;
+        if terminator {
+            header |= 1 << 13;
+        }
+        let mut out = Vec::with_capacity(2 + pkt.len());
+        if header < 0x80 {
+            out.push(header as u8);
+        } else {
+            out.push(((header >> 8) as u8 & 0x3F) | 0x80);
+            out.push((header & 0xFF) as u8);
+        }
+        out.extend_from_slice(pkt);
+        out
+    }
+
+    #[test]
+    fn rx_mixer_decodes_and_emits_talk_state_until_terminator() {
+        let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
+        let pcm_in: Vec<i16> = (0..960)
+            .map(|i| ((2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 48_000.0).sin() * 10_000.0) as i16)
+            .collect();
+        let mut opus_buf = [0u8; 512];
+        let len = enc.encode(&pcm_in, 960, &mut opus_buf).unwrap();
+        let pkt = make_mumble_opus_packet(&opus_buf[..len], false);
+        let term_pkt = make_mumble_opus_packet(&opus_buf[..len], true);
+
+        let mut mixer = RxMixerEngine::new(960);
+        mixer.push_packet(7, 0, 0, &pkt);
+        mixer.push_packet(7, 0, 2, &term_pkt);
+
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        assert!(mixer.mix_next_frame(&mut out, &mut events));
+        assert!(events.contains(&(7, TALK_STATE_TALKING)));
+        assert!(out.iter().any(|&s| s != 0));
+
+        // Second packet carries terminator, so session transitions to PASSIVE and drains
+        let _ = mixer.mix_next_frame(&mut out, &mut events);
+        assert!(!mixer.mix_next_frame(&mut out, &mut events));
+        assert_eq!(mixer.active_session_count(), 0);
+    }
+}

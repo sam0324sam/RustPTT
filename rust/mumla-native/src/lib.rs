@@ -2,6 +2,7 @@
 
 pub mod jni_audio;
 pub mod jni_cert;
+pub mod udp_engine;
 
 // Re-export the OCB-AES128 fast-JNI entry points from `ocb_aes128_rs` so a single shared library
 // exports both `OcbAes128Native` and `Pkcs12CertNative` without duplicating symbols.

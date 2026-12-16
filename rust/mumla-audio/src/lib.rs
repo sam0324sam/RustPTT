@@ -1,7 +1,12 @@
 //! Safe RAII Rust bindings over the statically linked vendored Opus and Speex C libraries.
 
+pub mod rx_mixer;
+pub mod tx_dsp;
+
 use std::ffi::{c_char, c_float, c_int};
 use std::ptr::NonNull;
+
+use tx_dsp::{HighPassFilter80Hz, VoiceAgcLimiter};
 
 pub const OPUS_OK: i32 = 0;
 pub const OPUS_BAD_ARG: i32 = -1;
@@ -857,7 +862,9 @@ pub fn mix_float_to_short(sources: &[&[f32]], out: &mut [i16], accum: &mut Vec<f
 /// Eliminates double JNI array round-trips per 10 ms capture frame.
 pub struct VoiceTxPipeline {
     encoder: OpusEncoder,
+    hpf: Option<HighPassFilter80Hz>,
     denoiser: Option<RnnoiseDenoiser>,
+    agc: Option<VoiceAgcLimiter>,
     frame_size: usize,
     frames_per_packet: usize,
     accum: Vec<i16>,
@@ -890,15 +897,16 @@ impl VoiceTxPipeline {
         let _ = encoder.ctl_set_int(OPUS_SET_INBAND_FEC_REQUEST, 1);
         let _ = encoder.ctl_set_int(OPUS_SET_PACKET_LOSS_PERC_REQUEST, 5);
 
-        let denoiser = if enable_rnnoise && sample_rate == 48_000 && channels == 1 && frame_size == RNNOISE_FRAME_SIZE {
-            Some(RnnoiseDenoiser::new())
-        } else {
-            None
-        };
+        let use_ai_dsp = enable_rnnoise && sample_rate == 48_000 && channels == 1 && frame_size == RNNOISE_FRAME_SIZE;
+        let hpf = use_ai_dsp.then(|| HighPassFilter80Hz::new(sample_rate as f32));
+        let denoiser = use_ai_dsp.then(RnnoiseDenoiser::new);
+        let agc = use_ai_dsp.then(VoiceAgcLimiter::new);
 
         Ok(Self {
             encoder,
+            hpf,
             denoiser,
+            agc,
             frame_size,
             frames_per_packet,
             accum: vec![0i16; packet_samples],
@@ -928,8 +936,15 @@ impl VoiceTxPipeline {
         let dst = &mut self.accum[dst_offset..dst_offset + self.frame_size];
         dst.copy_from_slice(&input[..self.frame_size]);
 
+        if let Some(ref mut hpf) = self.hpf {
+            hpf.process_in_place(dst);
+        }
+        let mut vad_prob = 1.0f32;
         if let Some(ref mut dn) = self.denoiser {
-            let _ = dn.process_in_place(dst)?;
+            vad_prob = dn.process_in_place(dst)?;
+        }
+        if let Some(ref mut agc) = self.agc {
+            agc.process_in_place(dst, vad_prob);
         }
 
         self.buffered_frames += 1;
