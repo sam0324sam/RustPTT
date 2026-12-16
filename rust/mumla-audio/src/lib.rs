@@ -1061,7 +1061,10 @@ impl VoiceTxPipeline {
     ) -> Result<usize, i32> {
         let before = self.buffered_frames;
         if before == 0 {
-            return Ok(0);
+            let seq = (*frame_counter).max(0);
+            *frame_counter = frame_counter.saturating_add(1);
+            return build_mumble_opus_udp_packet(target_id, seq, &[], true, out_udp_packet)
+                .ok_or(OPUS_BAD_ARG);
         }
         let mut opus_buf = [0u8; 960];
         let enc_len = self.flush_and_encode(&mut opus_buf)?;

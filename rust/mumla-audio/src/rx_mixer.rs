@@ -18,7 +18,7 @@ const MIN_JITTER_MARGIN_FRAMES: i32 = 2; // 20 ms ultra-low baseline jitter marg
 const MAX_JITTER_MARGIN_FRAMES: i32 = 10; // 100 ms adaptive cap on noisy networks
 const CLEAN_STREAK_TO_RELAX_MARGIN: u32 = 50; // 500 ms clean reception before stepping down
 const MAX_SESSIONS: usize = 64;
-const MAX_CONSEC_MISS: i32 = 35; // 350 ms Wi-Fi/4G jitter tolerance
+const MAX_CONSEC_MISS: i32 = 60; // 600 ms mobile/Wi-Fi jitter tolerance before timeout PASSIVE
 const LATE_PACKET_SUPPRESS_MS: u128 = 300; // Ignore out-of-order tail packets after terminator
 
 const TONE_START_LOW_HZ: f32 = 900.0;

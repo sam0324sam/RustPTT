@@ -515,35 +515,38 @@ mod android_impl {
                 let udp_handle = ctx.shared.udp_handle.load(Ordering::Acquire);
                 let start = std::time::Instant::now();
                 let mut fc = ctx.shared.frame_counter.load(Ordering::Relaxed);
-                let enc_res = if let Ok(mut pipe) = ctx.shared.pipeline.try_lock() {
-                    pipe.encode_mumble_udp_packet(
+                if let Ok(mut pipe) = ctx.shared.pipeline.try_lock() {
+                    if !ctx.shared.transmitting.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let enc_res = pipe.encode_mumble_udp_packet(
                         &ctx.pcm_accum,
                         boost,
                         target,
                         &mut fc,
                         &mut ctx.udp_scratch,
-                    )
+                    );
+                    ctx.shared.frame_counter.store(fc, Ordering::Relaxed);
+                    if let Ok(udp_len) = enc_res
+                        && udp_len > 0
+                    {
+                        let elapsed_us = i64::try_from(start.elapsed().as_micros()).unwrap_or(i64::MAX);
+                        let prev = ctx.shared.encode_avg_us.load(Ordering::Relaxed);
+                        let ema = if prev == 0 { elapsed_us } else { (prev * 7 + elapsed_us) / 8 };
+                        ctx.shared.encode_avg_us.store(ema, Ordering::Relaxed);
+                        if udp_handle > 0 {
+                            let _ = crate::udp_engine::send_voice_packet(
+                                udp_handle,
+                                &ctx.udp_scratch[..udp_len],
+                            );
+                        } else if let Ok(mut q) = ctx.shared.fallback_packets.try_lock()
+                            && q.len() < 32
+                        {
+                            q.push_back(ctx.udp_scratch[..udp_len].to_vec());
+                        }
+                    }
                 } else {
                     continue;
-                };
-                ctx.shared.frame_counter.store(fc, Ordering::Relaxed);
-                if let Ok(udp_len) = enc_res
-                    && udp_len > 0
-                {
-                    let elapsed_us = i64::try_from(start.elapsed().as_micros()).unwrap_or(i64::MAX);
-                    let prev = ctx.shared.encode_avg_us.load(Ordering::Relaxed);
-                    let ema = if prev == 0 { elapsed_us } else { (prev * 7 + elapsed_us) / 8 };
-                    ctx.shared.encode_avg_us.store(ema, Ordering::Relaxed);
-                    if udp_handle > 0 {
-                        let _ = crate::udp_engine::send_voice_packet(
-                            udp_handle,
-                            &ctx.udp_scratch[..udp_len],
-                        );
-                    } else if let Ok(mut q) = ctx.shared.fallback_packets.try_lock()
-                        && q.len() < 32
-                    {
-                        q.push_back(ctx.udp_scratch[..udp_len].to_vec());
-                    }
                 }
             }
         }
@@ -694,22 +697,23 @@ mod android_impl {
             let mut udp_scratch = [0u8; 1024];
             let target = self.shared.target_id.load(Ordering::Relaxed);
             let udp_handle = self.shared.udp_handle.load(Ordering::Acquire);
-            let mut fc = self.shared.frame_counter.load(Ordering::Relaxed);
-            let flushed = if let Ok(mut pipe) = self.shared.pipeline.lock() {
-                pipe.flush_mumble_udp_packet(target, &mut fc, &mut udp_scratch)
-            } else {
-                return;
-            };
-            self.shared.frame_counter.store(fc, Ordering::Relaxed);
-            if let Ok(udp_len) = flushed
-                && udp_len > 0
-            {
-                if udp_handle > 0 {
-                    let _ = crate::udp_engine::send_voice_packet(udp_handle, &udp_scratch[..udp_len]);
-                } else if let Ok(mut q) = self.shared.fallback_packets.lock()
-                    && q.len() < 32
+            if let Ok(mut pipe) = self.shared.pipeline.lock() {
+                let mut fc = self.shared.frame_counter.load(Ordering::Relaxed);
+                let flushed = pipe.flush_mumble_udp_packet(target, &mut fc, &mut udp_scratch);
+                self.shared.frame_counter.store(fc, Ordering::Relaxed);
+                if let Ok(udp_len) = flushed
+                    && udp_len > 0
                 {
-                    q.push_back(udp_scratch[..udp_len].to_vec());
+                    if udp_handle > 0 {
+                        let _ = crate::udp_engine::send_voice_packet(
+                            udp_handle,
+                            &udp_scratch[..udp_len],
+                        );
+                    } else if let Ok(mut q) = self.shared.fallback_packets.lock()
+                        && q.len() < 32
+                    {
+                        q.push_back(udp_scratch[..udp_len].to_vec());
+                    }
                 }
             }
         }
@@ -738,8 +742,9 @@ mod android_impl {
         }
 
         pub(crate) fn stop(&self) {
-            self.shared.transmitting.store(false, Ordering::Release);
-            self.flush_tail();
+            if self.shared.transmitting.swap(false, Ordering::AcqRel) {
+                self.flush_tail();
+            }
             let Some(api) = aaudio_api() else {
                 return;
             };

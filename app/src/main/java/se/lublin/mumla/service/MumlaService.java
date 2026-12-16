@@ -147,8 +147,8 @@ public class MumlaService extends HumlaService implements
 
     // Time-Out Timer (TOT 60s)
     private static final long TOT_TIMEOUT_MS = 60000;
-    // Guard so the transmitter's own 100ms 900->1200Hz permit tone does not leak into the mic
-    private static final long PERMIT_TONE_MIC_GUARD_MS = 110L;
+    // Guard so the transmitter's own 100ms 900->1200Hz permit tone finishes cleanly before AAudio TX starts
+    private static final long PERMIT_TONE_MIC_GUARD_MS = 145L;
     private boolean mPendingPermitTx = false;
     private final Set<Integer> mActiveRemoteSpeakers = new HashSet<>();
     private final Runnable mTotRunnable = new Runnable() {
