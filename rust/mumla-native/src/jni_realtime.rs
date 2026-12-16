@@ -247,6 +247,23 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerNotif
     }));
 }
 
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerSetTonesEnabled`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerSetTonesEnabled<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    enabled: jboolean,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Some(slot) = get_rx_mixer_slot(handle)
+            && let Ok(mut engine) = slot.engine.lock()
+        {
+            engine.set_rx_tones_enabled(enabled != 0);
+        }
+    }));
+}
+
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerClear`; nothing else defines it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerClear<'local>(

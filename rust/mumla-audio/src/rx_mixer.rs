@@ -1,7 +1,7 @@
 //! Unified native RX voice engine: manages per-session JitterBuffer + OpusDecoder +
 //! fade-in/out + multi-speaker mixing completely in Rust.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use crate::{
@@ -19,6 +19,142 @@ const MAX_JITTER_MARGIN_FRAMES: i32 = 10; // 100 ms adaptive cap on noisy networ
 const CLEAN_STREAK_TO_RELAX_MARGIN: u32 = 50; // 500 ms clean reception before stepping down
 const MAX_SESSIONS: usize = 64;
 const MAX_CONSEC_MISS: i32 = 35; // 350 ms Wi-Fi/4G jitter tolerance
+
+const RX_START_TONE_HZ: f32 = 1050.0;
+const RX_START_TONE_MS: usize = 35;
+const RX_START_TONE_AMP: f32 = 0.11;
+const RX_END_TONE_HZ: f32 = 650.0;
+const RX_END_TONE_MS: usize = 40;
+const RX_END_TONE_AMP: f32 = 0.12;
+const RX_TONE_RAMP_SAMPLES: usize = 240; // 5 ms raised-cosine fade in/out at 48 kHz
+const MAX_QUEUED_TONES: usize = 4;
+
+struct ToneSegment {
+    freq_hz: f32,
+    amp: f32,
+    total_samples: usize,
+    pos_samples: usize,
+}
+
+impl ToneSegment {
+    fn new(freq_hz: f32, duration_ms: usize, amp: f32) -> Self {
+        Self {
+            freq_hz,
+            amp,
+            total_samples: (SAMPLE_RATE as usize * duration_ms) / 1000,
+            pos_samples: 0,
+        }
+    }
+
+    #[inline]
+    fn next_sample(&mut self) -> f32 {
+        let n = self.pos_samples;
+        if n >= self.total_samples {
+            return 0.0;
+        }
+        let ramp = RX_TONE_RAMP_SAMPLES.min(self.total_samples / 2).max(1);
+        let env = if n < ramp {
+            0.5 * (1.0 - (std::f32::consts::PI * n as f32 / ramp as f32).cos())
+        } else if n >= self.total_samples - ramp {
+            let rem = self.total_samples - 1 - n;
+            0.5 * (1.0 - (std::f32::consts::PI * rem as f32 / ramp as f32).cos())
+        } else {
+            1.0
+        };
+        let phase = 2.0 * std::f32::consts::PI * self.freq_hz * (n as f32) / (SAMPLE_RATE as f32);
+        self.pos_samples += 1;
+        phase.sin() * self.amp * env
+    }
+
+    #[inline]
+    fn is_finished(&self) -> bool {
+        self.pos_samples >= self.total_samples
+    }
+}
+
+/// Synthesizes clean 48 kHz incoming start/end signaling tones directly into the
+/// post-DSP RX PCM output stream so RNNoise/AGC never distort or squash them.
+struct RxToneGenerator {
+    enabled: bool,
+    queue: VecDeque<ToneSegment>,
+}
+
+impl RxToneGenerator {
+    fn new() -> Self {
+        Self {
+            enabled: true,
+            queue: VecDeque::with_capacity(MAX_QUEUED_TONES),
+        }
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.queue.clear();
+        }
+    }
+
+    fn enqueue_start(&mut self) {
+        if !self.enabled || self.queue.len() >= MAX_QUEUED_TONES {
+            return;
+        }
+        self.queue.push_back(ToneSegment::new(
+            RX_START_TONE_HZ,
+            RX_START_TONE_MS,
+            RX_START_TONE_AMP,
+        ));
+    }
+
+    fn enqueue_end(&mut self) {
+        if !self.enabled || self.queue.len() >= MAX_QUEUED_TONES {
+            return;
+        }
+        self.queue.push_back(ToneSegment::new(
+            RX_END_TONE_HZ,
+            RX_END_TONE_MS,
+            RX_END_TONE_AMP,
+        ));
+    }
+
+    #[inline]
+    fn has_pending(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.queue.clear();
+    }
+
+    fn mix_into(&mut self, out_pcm: &mut [i16]) {
+        if self.queue.is_empty() {
+            return;
+        }
+        for sample in out_pcm.iter_mut() {
+            while let Some(front) = self.queue.front() {
+                if front.is_finished() {
+                    self.queue.pop_front();
+                } else {
+                    break;
+                }
+            }
+            let Some(seg) = self.queue.front_mut() else {
+                break;
+            };
+            let tone = seg.next_sample() * f32::from(i16::MAX);
+            let mixed = (f32::from(*sample) + tone)
+                .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
+                .round() as i16;
+            *sample = mixed;
+        }
+        while let Some(front) = self.queue.front() {
+            if front.is_finished() {
+                self.queue.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+}
 
 pub const TALK_STATE_TALKING: u8 = 0;
 pub const TALK_STATE_SHOUTING: u8 = 1;
@@ -345,8 +481,10 @@ impl RxPostProcessor {
 pub struct RxMixerEngine {
     requested_samples: usize,
     sessions: HashMap<i32, RxSession>,
+    active_speakers: HashSet<i32>,
     mix_accum: Vec<f32>,
     post_proc: RxPostProcessor,
+    tone_gen: RxToneGenerator,
     jitter_missing_frames: u64,
     decode_avg_us: u64,
 }
@@ -357,8 +495,10 @@ impl RxMixerEngine {
         Self {
             requested_samples: req,
             sessions: HashMap::with_capacity(8),
+            active_speakers: HashSet::with_capacity(8),
             mix_accum: vec![0.0f32; req],
             post_proc: RxPostProcessor::new(),
+            tone_gen: RxToneGenerator::new(),
             jitter_missing_frames: 0,
             decode_avg_us: 0,
         }
@@ -366,6 +506,10 @@ impl RxMixerEngine {
 
     pub fn set_rx_denoise_enabled(&mut self, enabled: bool) {
         self.post_proc.denoise_enabled = enabled;
+    }
+
+    pub fn set_rx_tones_enabled(&mut self, enabled: bool) {
+        self.tone_gen.set_enabled(enabled);
     }
 
     pub fn min_active_margin_frames(&self) -> i32 {
@@ -393,14 +537,22 @@ impl RxMixerEngine {
     }
 
     /// Decodes active speakers and mixes into `out_pcm` (`len == requested_samples`).
-    /// Returns `true` if audio was written, `false` if no active speakers.
+    /// Returns `true` if audio (voice or pending signaling tone) was written, `false` if idle.
     pub fn mix_next_frame(&mut self, out_pcm: &mut [i16], talk_events: &mut Vec<(i32, u8)>) -> bool {
         talk_events.clear();
-        if self.sessions.is_empty() || out_pcm.len() < self.requested_samples {
+        if out_pcm.len() < self.requested_samples {
+            return false;
+        }
+        let req = self.requested_samples;
+        if self.sessions.is_empty() {
+            if self.tone_gen.has_pending() {
+                out_pcm[..req].fill(0);
+                self.tone_gen.mix_into(&mut out_pcm[..req]);
+                return true;
+            }
             return false;
         }
 
-        let req = self.requested_samples;
         let mut dead_ids: Vec<i32> = Vec::new();
         let mut active_ids: Vec<i32> = Vec::with_capacity(self.sessions.len());
 
@@ -412,6 +564,18 @@ impl RxMixerEngine {
             );
             if let Some(st) = changed {
                 talk_events.push((sid, st));
+                if st == TALK_STATE_PASSIVE {
+                    let removed = self.active_speakers.remove(&sid);
+                    if removed && self.active_speakers.is_empty() {
+                        self.tone_gen.enqueue_end();
+                    }
+                } else {
+                    let was_empty = self.active_speakers.is_empty();
+                    self.active_speakers.insert(sid);
+                    if was_empty {
+                        self.tone_gen.enqueue_start();
+                    }
+                }
             }
             if emit {
                 active_ids.push(sid);
@@ -423,6 +587,11 @@ impl RxMixerEngine {
         if active_ids.is_empty() {
             for sid in dead_ids {
                 self.sessions.remove(&sid);
+            }
+            if self.tone_gen.has_pending() {
+                out_pcm[..req].fill(0);
+                self.tone_gen.mix_into(&mut out_pcm[..req]);
+                return true;
             }
             return false;
         }
@@ -453,6 +622,8 @@ impl RxMixerEngine {
         }
 
         self.post_proc.process_in_place(&mut out_pcm[..req]);
+        // Mix incoming start/end signaling tones AFTER RxPostProcessor so RNNoise/AGC never squash them.
+        self.tone_gen.mix_into(&mut out_pcm[..req]);
 
         for sid in dead_ids {
             self.sessions.remove(&sid);
@@ -474,6 +645,8 @@ impl RxMixerEngine {
 
     pub fn clear(&mut self) {
         self.sessions.clear();
+        self.active_speakers.clear();
+        self.tone_gen.clear();
     }
 }
 
@@ -519,9 +692,35 @@ mod tests {
         assert!(events.contains(&(7, TALK_STATE_TALKING)));
         assert!(out.iter().any(|&s| s != 0));
 
-        // Second packet carries terminator, so session transitions to PASSIVE and drains
-        let _ = mixer.mix_next_frame(&mut out, &mut events);
-        assert!(!mixer.mix_next_frame(&mut out, &mut events));
+        // Second packet carries terminator: emits last voice frame + first 20 ms of roger beep.
+        assert!(mixer.mix_next_frame(&mut out, &mut events));
+        assert!(events.contains(&(7, TALK_STATE_PASSIVE)));
+        // Third & fourth calls drain remaining start+end tone tail (720 + 1920 samples across 20 ms chunks).
+        assert!(mixer.mix_next_frame(&mut out, &mut events));
         assert_eq!(mixer.active_session_count(), 0);
+        assert!(out.iter().any(|&s| s != 0));
+        assert!(mixer.mix_next_frame(&mut out, &mut events));
+        // Once all queued tones drain, mixer returns false (idle).
+        assert!(!mixer.mix_next_frame(&mut out, &mut events));
+    }
+
+    #[test]
+    fn rx_tone_generator_can_be_disabled() {
+        let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
+        let pcm_in = [0i16; 960];
+        let mut opus_buf = [0u8; 512];
+        let len = enc.encode(&pcm_in, 960, &mut opus_buf).unwrap();
+        let term_pkt = make_mumble_opus_packet(&opus_buf[..len], true);
+
+        let mut mixer = RxMixerEngine::new(960);
+        mixer.set_rx_tones_enabled(false);
+        mixer.push_packet(9, 0, 0, &term_pkt);
+
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        assert!(mixer.mix_next_frame(&mut out, &mut events));
+        assert!(events.contains(&(9, TALK_STATE_PASSIVE)));
+        // With tones disabled, no trailing roger beep frames are emitted after terminator.
+        assert!(!mixer.mix_next_frame(&mut out, &mut events));
     }
 }

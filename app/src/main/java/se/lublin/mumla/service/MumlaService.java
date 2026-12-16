@@ -359,8 +359,8 @@ public class MumlaService extends HumlaService implements
                         user.getChannel().getId() == currentChannel.getId()) {
                     if (user.getTalkState() != TalkState.PASSIVE) {
                         // Someone else is speaking in our channel -> yield floor immediately!
-                        boolean firstRemoteSpeaker = mActiveRemoteSpeakers.add(user.getSession())
-                                && mActiveRemoteSpeakers.size() == 1;
+                        // Incoming start/end signaling tones are synthesized directly in Rust RxMixerEngine.
+                        mActiveRemoteSpeakers.add(user.getSession());
                         if (isTalking() || mPendingPermitTx) {
                             Log.w(TAG, "Floor conflict detected! Yielding floor to remote user: " + user.getName());
                             TelemetryStore telemetry = TelemetryStore.getInstance(MumlaService.this);
@@ -371,17 +371,11 @@ public class MumlaService extends HumlaService implements
                                 mPttSoundManager.playBusyTone();
                             }
                             showFloorBusyToast("搶MIC失敗，頻道已被佔用");
-                        } else if (firstRemoteSpeaker && mPTTSoundEnabled && mPttSoundManager != null) {
-                            mPttSoundManager.playIncomingStartTone();
                         }
                     } else {
-                        // Remote speaker stopped speaking -> record floor release cooldown & play clean local roger beep
+                        // Remote speaker stopped speaking -> record floor release cooldown; Rust RxMixerEngine plays the roger beep.
                         mLastIncomingVoiceEndTime = SystemClock.elapsedRealtime();
-                        boolean wasActive = mActiveRemoteSpeakers.remove(user.getSession());
-                        if (wasActive && mActiveRemoteSpeakers.isEmpty() && !isTalking()
-                                && mPTTSoundEnabled && mPttSoundManager != null) {
-                            mPttSoundManager.playReleaseTone();
-                        }
+                        mActiveRemoteSpeakers.remove(user.getSession());
                     }
                 }
             }
