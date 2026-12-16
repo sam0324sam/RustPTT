@@ -1,5 +1,6 @@
 //! Unified production JNI entry points for Mumla (`libmumla_native.so`).
 
+pub mod jni_audio;
 pub mod jni_cert;
 
 // Re-export the OCB-AES128 fast-JNI entry points from `ocb_aes128_rs` so a single shared library

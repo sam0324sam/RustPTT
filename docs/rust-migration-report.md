@@ -139,14 +139,44 @@
 
 ---
 
-## 5. Phase 2 後續路線圖（針對即時語音延遲與 JNI 精簡）
+## 5. Phase 2 完成實況（移除 `JavaCPP 0.7` 與整合 Opus/Speex 音訊管線）
 
-Phase 3 與 APK 瘦身已由 Rust `mumla-cert` + `mumla-native` 提前完成；下一步若需繼續推進，只剩 Phase 2：
+### 架構與實作設計
+1. **Rust 音訊與 C 靜態封裝引擎** — [`rust/mumla-audio/`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/rust/mumla-audio/Cargo.toml)：
+   - [`build.rs`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/rust/mumla-audio/build.rs) 透過 `cc` crate 直接以 `-DFIXED_POINT`、`-fvisibility=hidden`、`-ffunction-sections`、`-fdata-sections` 及空白 `OPUS_EXPORT=` / `EXPORT=` 編譯既有 vendored Opus 與 Speex C 原始碼（包含 `repacketizer.c`）及 ABI 安全的非可變參數 [`csrc/audio_shim.c`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/rust/mumla-audio/csrc/audio_shim.c)，消除跨 ABI（ARMv7 / ARM64 / Windows x64）結構與可變參數風險，並將所有內部 C 符號隱藏於靜態庫內不外洩。
+   - [`src/lib.rs`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/rust/mumla-audio/src/lib.rs) 提供安全 RAII `Send` 包裝（`OpusEncoder`、`OpusDecoder`、`JitterBuffer`、`SpeexPreprocessor`、`SpeexResampler`、`SpeexDecoder` 及封包檢查函式），維持與 `Android.mk` `-DFIXED_POINT` 完全一致的 DSP 行為（Opus VoIP 編碼、Speex `-30 dB` 降噪/去殘響、3x 重取樣、適應性 JitterBuffer 與 PLC）。
+2. **統一 Fast-JNI 音訊橋接** — [`jni_audio.rs`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/rust/mumla-native/src/jni_audio.rs) 與 [`NativeAudio.java`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/src/main/java/se/lublin/humla/audio/NativeAudio.java)：
+   - 以執行緒安全的 `HandleTable<T>`（`OnceLock<RwLock<Vec<Option<Arc<Mutex<T>>>>>>`，取得 instance lock 即刻釋放全域讀鎖，多發言串流互不阻塞）管理原生控制碼。
+   - 正常語音幀採用堆疊暫存緩衝，在 Java 端以 `NativeAudio.jitterBufferPut` / `NativeAudio.jitterBufferGet` 單次 JNI 往返取代舊版 JavaCPP 的 `Pointer` 反射層、`IntPointer` 及 `AudioOutputSpeech` 每物件兩塊 `ByteBuffer.allocateDirect(4096)` 配置；解碼端針對帶陣列的 `ByteBuffer` 採零複製偏移存取。
+3. **全面汰除 JavaCPP 0.7 與舊預編譯 `.so`**：
+   - 重構 [`OpusEncoder.java`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/src/main/java/se/lublin/humla/audio/encoder/OpusEncoder.java)、[`PreprocessingEncoder.java`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/src/main/java/se/lublin/humla/audio/encoder/PreprocessingEncoder.java)、[`ResamplingEncoder.java`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/src/main/java/se/lublin/humla/audio/encoder/ResamplingEncoder.java) 與 [`AudioOutputSpeech.java`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/src/main/java/se/lublin/humla/audio/AudioOutputSpeech.java)。
+   - 刪除 `libraries/humla/src/main/java/se/lublin/humla/audio/javacpp/{Opus,Speex}.java` 及全部 4 個 ABI 共 8 顆舊預編譯 `libjniopus.so` / `libjnispeex.so`。
+   - 從 [`libraries/humla/build.gradle`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/build.gradle) 移除 `com.googlecode.javacpp:javacpp:0.7`，更新 [`app/proguard-rules.pro`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/app/proguard-rules.pro) 移除 JavaCPP keep 規則並新增 `-keep class se.lublin.humla.audio.NativeAudio { *; }`，並更新 [`.github/workflows/build-apk.yml`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/.github/workflows/build-apk.yml) 加入 `mumla-audio` 驗證與 NDK C+Rust `CC_*`/`AR_*` 交叉編譯及 `--gc-sections`。
 
-### Phase 2：移除 `JavaCPP 0.7` 與整合原生音訊管線（降延遲 / 降記憶體碎片）
-- 檢索顯示 `com.googlecode.javacpp` 僅使用於 [`libraries/humla`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/build.gradle#L39) 內的 5 個檔案（`AudioOutputSpeech.java`、`OpusEncoder.java`、`PreprocessingEncoder.java`、`Opus.java`、`Speex.java`）。
-- 可分步將 `PacketBuffer`（抖動緩衝與封包重排序）與 Opus/Speex C 編解碼器的 JNI 封裝直接納入 `libmumla_native.so`，淘汰舊版 `javacpp:0.7`、`Pointer` 反射層與額外載入兩顆 `libjniopus.so` / `libjnispeex.so` 的記憶體重複開銷。
-- 額外可評估項目：`res/` 內的音效（`res/raw/*.wav`）轉碼為 OGG/Opus，以及將完整版 `protobuf-java:3.11.4` 切換為 `protobuf-javalite` 或交由 Rust `prost` 處理核心封包。
+### 全四階段演進與 Phase 2 實測總比較表
+
+| 指標項目 | Baseline (`master`) | Phase 1（僅 OCB） | Phase 3（移除 SpongyCastle） | **Phase 2（移除 JavaCPP + 全統一 `libmumla_native.so`）** | 相較 Baseline 變化 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **`mumla-foss-debug.apk` 總大小** | `10,544,310 B` (`10.056 MiB`) | `10,873,524 B` (`10.370 MiB`) | `9,311,641 B` (`8.880 MiB`) | **`8,967,122 B` (`8.552 MiB`)** | **`-1,577,188 B` (`-1.50 MiB` / `-14.96%`)** |
+| **DEX 檔案與原始大小** | `classes.dex` + `classes2.dex` | `10,980,312 B`（2 個 DEX） | `7,585,984 B`（單一 DEX） | **`7,372,288 B`（單一 `classes.dex`）** | **較 Phase 1 `-3,608,024 B`（`-32.9%`）** |
+| **DEX 壓縮大小** | ~`4.79 MB` | `4,938,223 B` | `3,414,855 B` | **`3,313,011 B`** | **較 Phase 1 `-1,625,212 B`（`-32.9%`）** |
+| **APK 內 `.so` 數量** | 4（2/ABI） | 6（3/ABI） | 6（3/ABI） | **2（每個 ABI 僅 1 顆）** | **每個 ABI 減去 `libjniopus.so` + `libjnispeex.so`** |
+| **`arm64-v8a` 原生合計（壓縮後）** | `537,924 B`（2 顆） | `844,901 B`（3 顆） | `820,987 B`（3 顆） | **`618,700 B`（1 顆，原始 `1,036,600 B`，16KB 對齊）** | **較 Phase 3 `-202,287 B` 壓縮體積** |
+| **`armeabi-v7a` 原生合計（壓縮後）** | `344,306 B`（2 顆） | `600,644 B`（3 顆） | `599,986 B`（3 顆） | **`570,695 B`（1 顆，原始 `876,688 B`）** | **較 Phase 3 `-29,291 B` 壓縮體積** |
+
+- **全自動驗證（最後一次編輯後全數通過）**：
+  - `rust/mumla-audio`：`cargo clippy --all-targets -- -D warnings`（0 警告）、`cargo test` **5/5**（Opus VoIP 編解碼與 PLC、JitterBuffer 重排序、Speex Preprocessor `-DFIXED_POINT` 參數配置、16k→48k Resampler、Speex UWB Decoder PLC）。
+  - `rust/mumla-cert`：`clippy -D warnings` 0 警告、`cargo test` **4/4**；`rust/ocb-aes128-rs`：`rust-anything gate` **19/19 通過**（348/348 完全一致）。
+  - `rust/mumla-native`：`clippy -D warnings` 0 警告、`cargo build --release` 通過；NDK 27 交叉編譯後以 `llvm-nm -D --defined-only` 驗證雙 ABI 皆僅匯出 JNI 符號（含 32 個 `NativeAudio`、4 個 `OcbAes128Native`、4 個 `Pkcs12CertNative` 與 3 個 `OcbAes128RsNative`，無外洩 `opus_*` / `speex_*` 符號），`arm64-v8a` 全數 `PT_LOAD` 段維持 `16384`（`0x4000`）對齊。
+  - `tools/mumla-hub`：**11/11** OK（`6.399s`）；`:libraries:humla:test`：**39/39 Debug + 39/39 Release** 通過（含新增 [`NativeAudioTest`](file:///C:/Users/Sam/orca/workspaces/mumla/rust/libraries/humla/src/test/java/se/lublin/humla/test/NativeAudioTest.java) 4 項真實 `mumla_native` 測試）；`:app:testFossDebugUnitTest`：**54/54** 通過；`:app:lintFossDebug` 與 `:app:assembleFossDebug` 通過。
+- **Anysecu G393 實體機 Phase 2 驗證（`udosmart` / Android 8.1.0 API 27 / `versionCode=3071598` / PID `963`）**：
+  - `adb install -r` 原地升級成功，零崩潰（`adb logcat -b crash -d` 為空），無 `UnsatisfiedLinkError` / `NativeAudioException`。
+  - 自動完成 TLS 連線至 `106.104.117.28:64738`（含 `mumla-store.bks`）、`IN: CryptSetup`、`IN: CodecVersion`、`IN: ServerSync`，初始化 48 kHz `AudioInput`（Hardware NoiseSuppressor）與 `AudioOutput`，自動進入頻道 `0`。
+  - `/data/app/se.lublin.mumla-.../lib/arm/` 目錄內僅存單一 `libmumla_native.so`（`876,688 B`），`run-as se.lublin.mumla cat /proc/963/maps` 驗證程序空間僅載入 `libmumla_native.so`（`8e6de000-8e7b7000`，徹底移除 `libjniopus.so` 與 `libjnispeex.so`）。
+  - `dumpsys meminfo se.lublin.mumla`（PID `963`）：`.so mmap = 7,217 KB`、`.dex mmap = 10,898 KB`、`Code = 16,072 KB`（較 Phase 3 `16,220 KB` `-148 KB`）、`Java Heap = 6,840 KB`、`Native Heap = 38,284 KB`、`TOTAL PSS = 87,738 KB`（`SwapPss = 15,196 KB`）；待對講機實機 PTT TX/RX 語音通話實測品質與延遲體感。
+
+### 後續可選延伸優化（Phase 4 候選）
+- `res/raw/*.wav` 提示音效轉碼為 OGG/Opus，或評估將完整版 `protobuf-java:3.11.4` 切換為 `protobuf-javalite` / Rust `prost`。
 
 ---
 

@@ -1,20 +1,17 @@
 # R8 / ProGuard rules for Mumla Walkie-Talkie Edition
-# Ensures JNI (JavaCPP & Rust), Protobuf, Android Fragments/Preferences, and reflection stay intact.
+# Ensures Rust JNI (OCB-AES128, X.509/PKCS#12, Opus/Speex audio), Protobuf, and Android components stay intact.
 
 -dontobfuscate
 -optimizations !code/simplification/arithmetic,!code/simplification/cast,!field/*,!class/merging/*
 
-# 1. JavaCPP, Native Audio Codecs & Rust JNI bindings
--keep class com.googlecode.javacpp.** { *; }
--keep class se.lublin.humla.audio.javacpp.** { *; }
+# 1. Unified Rust/Native JNI bindings (libmumla_native.so)
+-keep class se.lublin.humla.audio.NativeAudio { *; }
 -keep class se.lublin.humla.net.OcbAes128Native { *; }
 -keep class se.lublin.humla.net.Pkcs12CertNative { *; }
--keep @com.googlecode.javacpp.annotation.Platform class * { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }
 -keepattributes *Annotation*,RuntimeVisibleAnnotations,Signature,InnerClasses,EnclosingMethod
--dontwarn org.apache.maven.**
 
 # 2. Protocol Buffers (Mumble protocol messages)
 -keep class se.lublin.humla.protobuf.** { *; }
