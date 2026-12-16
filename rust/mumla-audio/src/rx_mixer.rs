@@ -314,11 +314,24 @@ impl RxPostProcessor {
         }
         self.hpf_100hz.process_in_place(pcm);
         let mut vad_prob = 1.0f32;
-        if self.denoise_enabled
-            && pcm.len().is_multiple_of(RNNOISE_FRAME_SIZE)
-            && let Ok(v) = self.denoiser.process_in_place(pcm)
-        {
-            vad_prob = v;
+        let pcm_len = pcm.len();
+        if self.denoise_enabled && pcm_len.is_multiple_of(RNNOISE_FRAME_SIZE) {
+            let mut dry_buf = [0i16; 960];
+            let has_dry = pcm_len <= dry_buf.len();
+            if has_dry {
+                dry_buf[..pcm_len].copy_from_slice(pcm);
+            }
+            if let Ok(v) = self.denoiser.process_in_place(pcm) {
+                vad_prob = v;
+                // 65% denoised / 35% dry blend prevents double-RNNoise watery artifacts when
+                // receiving audio from teammates already transmitting with RustPTT RNNoise.
+                if has_dry {
+                    for (wet, &dry) in pcm.iter_mut().zip(dry_buf[..pcm_len].iter()) {
+                        let blended = f32::from(*wet) * 0.65 + f32::from(dry) * 0.35;
+                        *wet = blended.clamp(f32::from(i16::MIN), f32::from(i16::MAX)).round() as i16;
+                    }
+                }
+            }
         }
         self.presence_eq.process_in_place(pcm);
         self.agc.process_in_place(pcm, vad_prob);

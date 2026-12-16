@@ -92,6 +92,70 @@ impl HighPassFilter80Hz {
     }
 }
 
+/// Adaptive wind-noise guard: monitors 80–150 Hz low-band rumble vs speech-band energy
+/// and smoothly crossfades in a 150 Hz high-pass filter only during wind blasts.
+pub struct AdaptiveWindGuard {
+    hpf_150hz: BiquadFilter,
+    wind_blend: f32,
+}
+
+impl AdaptiveWindGuard {
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            hpf_150hz: BiquadFilter::high_pass(sample_rate, 150.0),
+            wind_blend: 0.0,
+        }
+    }
+
+    pub fn wind_blend(&self) -> f32 {
+        self.wind_blend
+    }
+
+    pub fn process_in_place(&mut self, samples: &mut [i16]) {
+        if samples.is_empty() {
+            return;
+        }
+        let mut low_sq = 0.0f32;
+        let mut high_sq = 0.0f32;
+        let mut filtered_buf = [0.0f32; 480];
+        let use_stack = samples.len() <= filtered_buf.len();
+
+        if use_stack {
+            for (i, &s) in samples.iter().enumerate() {
+                let raw = f32::from(s);
+                let hi = self.hpf_150hz.process_sample(raw);
+                let lo = raw - hi;
+                low_sq += lo * lo;
+                high_sq += hi * hi;
+                filtered_buf[i] = hi;
+            }
+            let n = samples.len() as f32;
+            let low_rms = (low_sq / n).sqrt();
+            let high_rms = (high_sq / n).sqrt();
+            let windy = low_rms > 650.0 && low_rms > high_rms * 1.65;
+            let target = if windy { 1.0 } else { 0.0 };
+            let alpha = if target > self.wind_blend { 0.35 } else { 0.08 };
+            self.wind_blend += alpha * (target - self.wind_blend);
+
+            if self.wind_blend > 0.02 {
+                let w = self.wind_blend;
+                let dry_w = 1.0 - w;
+                for (i, s) in samples.iter_mut().enumerate() {
+                    let out = f32::from(*s) * dry_w + filtered_buf[i] * w;
+                    *s = out.clamp(f32::from(i16::MIN), f32::from(i16::MAX)).round() as i16;
+                }
+            }
+        } else {
+            for s in samples.iter_mut() {
+                let hi = self.hpf_150hz.process_sample(f32::from(*s));
+                if self.wind_blend > 0.5 {
+                    *s = hi.clamp(f32::from(i16::MIN), f32::from(i16::MAX)).round() as i16;
+                }
+            }
+        }
+    }
+}
+
 /// VAD-gated smooth noise gate: attenuates residual breath/wind tail during non-speech
 /// frames without hard-clipping syllable onsets.
 pub struct VadSoftNoiseGate {
@@ -299,5 +363,21 @@ mod tests {
         let mut onset = synth_sine(480, 48_000.0, 500.0, 4_000.0);
         gate.process_in_place(&mut onset, 0.9);
         assert!(gate.current_gain() > 0.50, "expected fast gate attack on speech, got {}", gate.current_gain());
+    }
+
+    #[test]
+    fn adaptive_wind_guard_engages_on_100hz_blast_and_relaxes_on_speech() {
+        let mut guard = AdaptiveWindGuard::new(48_000.0);
+        for _ in 0..8 {
+            let mut wind = synth_sine(480, 48_000.0, 100.0, 5_000.0);
+            guard.process_in_place(&mut wind);
+        }
+        assert!(guard.wind_blend() > 0.70, "expected wind guard engaged, blend={}", guard.wind_blend());
+
+        for _ in 0..35 {
+            let mut speech = synth_sine(480, 48_000.0, 600.0, 5_000.0);
+            guard.process_in_place(&mut speech);
+        }
+        assert!(guard.wind_blend() < 0.15, "expected wind guard relaxed on speech, blend={}", guard.wind_blend());
     }
 }

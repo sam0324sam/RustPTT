@@ -6,7 +6,7 @@ pub mod tx_dsp;
 use std::ffi::{c_char, c_float, c_int};
 use std::ptr::NonNull;
 
-use tx_dsp::{BiquadFilter, HighPassFilter80Hz, VadSoftNoiseGate, VoiceAgcLimiter};
+use tx_dsp::{AdaptiveWindGuard, BiquadFilter, HighPassFilter80Hz, VadSoftNoiseGate, VoiceAgcLimiter};
 
 pub const OPUS_OK: i32 = 0;
 pub const OPUS_BAD_ARG: i32 = -1;
@@ -864,6 +864,7 @@ pub fn mix_float_to_short(sources: &[&[f32]], out: &mut [i16], accum: &mut Vec<f
 pub struct VoiceTxPipeline {
     encoder: OpusEncoder,
     hpf: Option<HighPassFilter80Hz>,
+    wind_guard: Option<AdaptiveWindGuard>,
     denoiser: Option<RnnoiseDenoiser>,
     noise_gate: Option<VadSoftNoiseGate>,
     presence_eq: Option<BiquadFilter>,
@@ -896,13 +897,14 @@ impl VoiceTxPipeline {
         let _ = encoder.ctl_set_int(OPUS_SET_VBR_REQUEST, 0);
         let _ = encoder.ctl_set_int(OPUS_SET_SIGNAL_REQUEST, OPUS_SIGNAL_VOICE);
         let _ = encoder.ctl_set_int(OPUS_SET_BITRATE_REQUEST, bitrate);
-        let _ = encoder.ctl_set_int(OPUS_SET_COMPLEXITY_REQUEST, 4);
+        let _ = encoder.ctl_set_int(OPUS_SET_COMPLEXITY_REQUEST, 6);
         let _ = encoder.ctl_set_int(OPUS_SET_INBAND_FEC_REQUEST, 1);
         let _ = encoder.ctl_set_int(OPUS_SET_PACKET_LOSS_PERC_REQUEST, 5);
         let _ = encoder.ctl_set_int(OPUS_SET_DTX_REQUEST, 1);
 
         let use_ai_dsp = enable_rnnoise && sample_rate == 48_000 && channels == 1 && frame_size == RNNOISE_FRAME_SIZE;
         let hpf = use_ai_dsp.then(|| HighPassFilter80Hz::new(sample_rate as f32));
+        let wind_guard = use_ai_dsp.then(|| AdaptiveWindGuard::new(sample_rate as f32));
         let denoiser = use_ai_dsp.then(RnnoiseDenoiser::new);
         let noise_gate = use_ai_dsp.then(VadSoftNoiseGate::new);
         let presence_eq = use_ai_dsp.then(|| BiquadFilter::peaking_eq(sample_rate as f32, 2_900.0, 1.1, 2.5));
@@ -911,6 +913,7 @@ impl VoiceTxPipeline {
         Ok(Self {
             encoder,
             hpf,
+            wind_guard,
             denoiser,
             noise_gate,
             presence_eq,
@@ -946,6 +949,9 @@ impl VoiceTxPipeline {
 
         if let Some(ref mut hpf) = self.hpf {
             hpf.process_in_place(dst);
+        }
+        if let Some(ref mut wg) = self.wind_guard {
+            wg.process_in_place(dst);
         }
         let mut vad_prob = 1.0f32;
         if let Some(ref mut dn) = self.denoiser {
