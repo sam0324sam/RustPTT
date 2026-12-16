@@ -42,6 +42,7 @@ import android.widget.AdapterView;
 import android.widget.EditText;
 import android.widget.ListView;
 import android.widget.TextView;
+import android.view.ViewGroup;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
@@ -53,6 +54,7 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.widget.Toolbar;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.view.GravityCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.fragment.app.DialogFragment;
 import androidx.fragment.app.Fragment;
@@ -138,6 +140,8 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
     private ActionBarDrawerToggle mDrawerToggle;
     private DrawerLayout mDrawerLayout;
+    private ListView mDrawerList;
+    private ViewGroup mMainContentContainer;
     private DrawerAdapter mDrawerAdapter;
 
     private static final int PERMISSIONS_REQUEST_RECORD_AUDIO = 1;
@@ -457,7 +461,8 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         AppUpdaterManager.scheduleStartupTasks(this);
 
         mDrawerLayout = findViewById(R.id.drawer_layout);
-        ListView mDrawerList = findViewById(R.id.left_drawer);
+        mMainContentContainer = (ViewGroup) mDrawerLayout.getChildAt(0);
+        mDrawerList = findViewById(R.id.left_drawer);
 
         View headerView = getLayoutInflater().inflate(R.layout.list_drawer_headerlogo, mDrawerList, false);
         mDrawerList.addHeaderView(headerView, null, false);
@@ -468,12 +473,22 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         mDrawerToggle = new ActionBarDrawerToggle(this, mDrawerLayout, toolbar, R.string.drawer_open, R.string.drawer_close) {
             @Override
             public void onDrawerClosed(View drawerView) {
+                if (mMainContentContainer != null) {
+                    mMainContentContainer.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+                }
+                View contentFrame = findViewById(R.id.content_frame);
+                if (contentFrame != null) {
+                    contentFrame.requestFocus();
+                }
                 supportInvalidateOptionsMenu();
             }
 
             @Override
             public void onDrawerStateChanged(int newState) {
                 super.onDrawerStateChanged(newState);
+                if (mDrawerLayout != null && mDrawerLayout.isDrawerOpen(GravityCompat.START)) {
+                    focusFirstDrawerItem();
+                }
                 // Prevent push to talk from getting stuck on when the drawer is opened.
                 IMumlaService service = getService();
                 if (service != null && service.isConnected() && !mSettings.isPushToTalkToggle()) {
@@ -490,6 +505,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             @Override
             public void onDrawerOpened(View drawerView) {
                 supportInvalidateOptionsMenu();
+                focusFirstDrawerItem();
             }
         };
 
@@ -748,7 +764,49 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 return true;
             }
         }
+        if (mDrawerLayout != null && mDrawerLayout.isDrawerOpen(GravityCompat.START)) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT && event.getAction() == KeyEvent.ACTION_DOWN) {
+                mDrawerLayout.closeDrawer(GravityCompat.START);
+                return true;
+            }
+            if ((code == KeyEvent.KEYCODE_DPAD_UP
+                    || code == KeyEvent.KEYCODE_DPAD_DOWN
+                    || code == KeyEvent.KEYCODE_DPAD_CENTER
+                    || code == KeyEvent.KEYCODE_ENTER)
+                    && mDrawerList != null
+                    && !mDrawerList.hasFocus()) {
+                focusFirstDrawerItem();
+            }
+        }
         return super.dispatchKeyEvent(event);
+    }
+
+    private void focusFirstDrawerItem() {
+        if (mMainContentContainer != null) {
+            mMainContentContainer.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        }
+        if (mDrawerList == null) {
+            return;
+        }
+        mDrawerList.post(() -> {
+            if (mDrawerList == null || mDrawerLayout == null
+                    || !mDrawerLayout.isDrawerOpen(GravityCompat.START)) {
+                return;
+            }
+            mDrawerList.setFocusable(true);
+            mDrawerList.setFocusableInTouchMode(true);
+            mDrawerList.requestFocusFromTouch();
+            android.widget.ListAdapter adapter = mDrawerList.getAdapter();
+            if (adapter != null) {
+                for (int i = 0; i < adapter.getCount(); i++) {
+                    if (adapter.isEnabled(i)) {
+                        mDrawerList.setSelection(i);
+                        break;
+                    }
+                }
+            }
+        });
     }
 
     @Override
