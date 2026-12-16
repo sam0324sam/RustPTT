@@ -92,23 +92,29 @@ impl HighPassFilter80Hz {
     }
 }
 
-/// Adaptive wind-noise guard: monitors 80–150 Hz low-band rumble vs speech-band energy
-/// and smoothly crossfades in a 150 Hz high-pass filter only during wind blasts.
+/// Adaptive wind-noise guard: monitors low-band wind rumble vs >180 Hz speech-band energy
+/// and smoothly crossfades in a 180 Hz high-pass filter only during wind blasts.
 pub struct AdaptiveWindGuard {
-    hpf_150hz: BiquadFilter,
+    hpf_180hz: BiquadFilter,
     wind_blend: f32,
+    last_high_rms: f32,
 }
 
 impl AdaptiveWindGuard {
     pub fn new(sample_rate: f32) -> Self {
         Self {
-            hpf_150hz: BiquadFilter::high_pass(sample_rate, 150.0),
+            hpf_180hz: BiquadFilter::high_pass(sample_rate, 180.0),
             wind_blend: 0.0,
+            last_high_rms: 0.0,
         }
     }
 
     pub fn wind_blend(&self) -> f32 {
         self.wind_blend
+    }
+
+    pub fn last_high_rms(&self) -> f32 {
+        self.last_high_rms
     }
 
     pub fn process_in_place(&mut self, samples: &mut [i16]) {
@@ -123,7 +129,7 @@ impl AdaptiveWindGuard {
         if use_stack {
             for (i, &s) in samples.iter().enumerate() {
                 let raw = f32::from(s);
-                let hi = self.hpf_150hz.process_sample(raw);
+                let hi = self.hpf_180hz.process_sample(raw);
                 let lo = raw - hi;
                 low_sq += lo * lo;
                 high_sq += hi * hi;
@@ -132,7 +138,8 @@ impl AdaptiveWindGuard {
             let n = samples.len() as f32;
             let low_rms = (low_sq / n).sqrt();
             let high_rms = (high_sq / n).sqrt();
-            let windy = low_rms > 650.0 && low_rms > high_rms * 1.65;
+            self.last_high_rms = high_rms;
+            let windy = low_rms > 650.0 && low_rms > high_rms * 1.45;
             let target = if windy { 1.0 } else { 0.0 };
             let alpha = if target > self.wind_blend { 0.35 } else { 0.08 };
             self.wind_blend += alpha * (target - self.wind_blend);
@@ -147,7 +154,7 @@ impl AdaptiveWindGuard {
             }
         } else {
             for s in samples.iter_mut() {
-                let hi = self.hpf_150hz.process_sample(f32::from(*s));
+                let hi = self.hpf_180hz.process_sample(f32::from(*s));
                 if self.wind_blend > 0.5 {
                     *s = hi.clamp(f32::from(i16::MIN), f32::from(i16::MAX)).round() as i16;
                 }
@@ -156,8 +163,8 @@ impl AdaptiveWindGuard {
     }
 }
 
-/// VAD-gated smooth noise gate: attenuates residual breath/wind tail during non-speech
-/// frames without hard-clipping syllable onsets.
+/// VAD + speech-band energy gated smooth noise gate: attenuates idle residual hiss
+/// without cutting off speech when strong wind suppresses neural VAD probability.
 pub struct VadSoftNoiseGate {
     gain: f32,
     floor_gain: f32,
@@ -173,7 +180,7 @@ impl VadSoftNoiseGate {
     pub fn new() -> Self {
         Self {
             gain: 1.0,
-            floor_gain: 0.126, // ~ -18 dB
+            floor_gain: 0.35, // ~ -9 dB gentle floor so voice tails never vanish
         }
     }
 
@@ -182,17 +189,26 @@ impl VadSoftNoiseGate {
     }
 
     pub fn process_in_place(&mut self, samples: &mut [i16], vad_prob: f32) {
+        self.process_in_place_with_energy(samples, vad_prob, 0.0);
+    }
+
+    pub fn process_in_place_with_energy(
+        &mut self,
+        samples: &mut [i16],
+        vad_prob: f32,
+        speech_band_rms: f32,
+    ) {
         if samples.is_empty() {
             return;
         }
-        let target = if vad_prob >= 0.30 {
+        let target = if vad_prob >= 0.22 || speech_band_rms >= 320.0 {
             1.0
-        } else if vad_prob < 0.20 {
+        } else if vad_prob < 0.14 {
             self.floor_gain
         } else {
             self.gain
         };
-        let alpha = if target > self.gain { 0.45 } else { 0.08 };
+        let alpha = if target > self.gain { 0.50 } else { 0.08 };
         let start_gain = self.gain;
         self.gain += alpha * (target - self.gain);
         let end_gain = self.gain;
@@ -358,11 +374,18 @@ mod tests {
             let mut silence = synth_sine(480, 48_000.0, 500.0, 1_000.0);
             gate.process_in_place(&mut silence, 0.05);
         }
-        assert!(gate.current_gain() < 0.25, "expected gate closed on low VAD, got {}", gate.current_gain());
+        assert!(gate.current_gain() < 0.45, "expected gate closed on low VAD, got {}", gate.current_gain());
 
         let mut onset = synth_sine(480, 48_000.0, 500.0, 4_000.0);
         gate.process_in_place(&mut onset, 0.9);
-        assert!(gate.current_gain() > 0.50, "expected fast gate attack on speech, got {}", gate.current_gain());
+        assert!(gate.current_gain() > 0.65, "expected fast gate attack on speech, got {}", gate.current_gain());
+
+        // Even if neural VAD fails (0.05) during loud wind, strong speech-band energy keeps gate open!
+        for _ in 0..10 {
+            let mut windy_speech = synth_sine(480, 48_000.0, 800.0, 2_000.0);
+            gate.process_in_place_with_energy(&mut windy_speech, 0.05, 800.0);
+        }
+        assert!(gate.current_gain() > 0.90, "expected gate open when speech_band_rms is high, got {}", gate.current_gain());
     }
 
     #[test]

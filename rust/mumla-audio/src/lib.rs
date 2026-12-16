@@ -900,7 +900,8 @@ impl VoiceTxPipeline {
         let _ = encoder.ctl_set_int(OPUS_SET_COMPLEXITY_REQUEST, 6);
         let _ = encoder.ctl_set_int(OPUS_SET_INBAND_FEC_REQUEST, 1);
         let _ = encoder.ctl_set_int(OPUS_SET_PACKET_LOSS_PERC_REQUEST, 5);
-        let _ = encoder.ctl_set_int(OPUS_SET_DTX_REQUEST, 1);
+        // Keep DTX disabled during active PTT hold so strong wind never triggers Opus frame drops.
+        let _ = encoder.ctl_set_int(OPUS_SET_DTX_REQUEST, 0);
 
         let use_ai_dsp = enable_rnnoise && sample_rate == 48_000 && channels == 1 && frame_size == RNNOISE_FRAME_SIZE;
         let hpf = use_ai_dsp.then(|| HighPassFilter80Hz::new(sample_rate as f32));
@@ -950,21 +951,44 @@ impl VoiceTxPipeline {
         if let Some(ref mut hpf) = self.hpf {
             hpf.process_in_place(dst);
         }
+        let mut wind_blend = 0.0f32;
+        let mut speech_rms = 0.0f32;
         if let Some(ref mut wg) = self.wind_guard {
             wg.process_in_place(dst);
+            wind_blend = wg.wind_blend();
+            speech_rms = wg.last_high_rms();
+        }
+        let dst_len = dst.len();
+        let mut dry_hpf = [0i16; RNNOISE_FRAME_SIZE];
+        let has_dry = wind_blend > 0.30 && dst_len <= dry_hpf.len();
+        if has_dry {
+            dry_hpf[..dst_len].copy_from_slice(dst);
         }
         let mut vad_prob = 1.0f32;
         if let Some(ref mut dn) = self.denoiser {
             vad_prob = dn.process_in_place(dst)?;
+            // During strong wind blasts, blend 25% of >180Hz HPF speech back in so RNNoise
+            // cannot over-suppress vocal formants into silence.
+            if has_dry {
+                for (wet, &dry) in dst.iter_mut().zip(dry_hpf[..dst_len].iter()) {
+                    let mixed = f32::from(*wet) * 0.75 + f32::from(dry) * 0.25;
+                    *wet = mixed.clamp(f32::from(i16::MIN), f32::from(i16::MAX)).round() as i16;
+                }
+            }
         }
+        let effective_vad = if wind_blend > 0.30 && speech_rms >= 320.0 {
+            vad_prob.max(0.55)
+        } else {
+            vad_prob
+        };
         if let Some(ref mut gate) = self.noise_gate {
-            gate.process_in_place(dst, vad_prob);
+            gate.process_in_place_with_energy(dst, effective_vad, speech_rms);
         }
         if let Some(ref mut eq) = self.presence_eq {
             eq.process_in_place(dst);
         }
         if let Some(ref mut agc) = self.agc {
-            agc.process_in_place(dst, vad_prob);
+            agc.process_in_place(dst, effective_vad);
         }
 
         self.buffered_frames += 1;
