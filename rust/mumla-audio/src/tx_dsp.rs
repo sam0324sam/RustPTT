@@ -1,9 +1,12 @@
-//! Pure-Rust TX voice conditioning DSP:
-//! - 80 Hz 2nd-order Butterworth High-Pass Filter (wind/handling rumble & DC removal)
+//! Pure-Rust TX & RX voice conditioning DSP:
+//! - 2nd-order Butterworth High-Pass Filter (80 Hz TX wind/rumble; 100 Hz RX small-speaker protection)
+//! - 2nd-order Biquad Peaking EQ (~2.8–2.9 kHz presence boost for consonant intelligibility)
+//! - VAD-gated Soft Noise Gate (-18 dB attenuation during non-speech residual noise)
 //! - VAD-gated smooth RMS Auto-Gain Control + soft-knee peak limiter (prevents pumping & clipping)
 
-/// 2nd-order Butterworth high-pass filter (Direct Form II Transposed) tuned for 80 Hz @ 48 kHz.
-pub struct HighPassFilter80Hz {
+/// Generic Direct Form II Transposed 2nd-order Biquad filter.
+#[derive(Clone, Debug)]
+pub struct BiquadFilter {
     b0: f32,
     b1: f32,
     b2: f32,
@@ -13,11 +16,11 @@ pub struct HighPassFilter80Hz {
     z2: f32,
 }
 
-impl HighPassFilter80Hz {
-    pub fn new(sample_rate: f32) -> Self {
-        let f0 = 80.0f32;
-        let q = std::f32::consts::FRAC_1_SQRT_2; // Butterworth Q = 0.70710678
-        let w0 = 2.0 * std::f32::consts::PI * (f0 / sample_rate.max(8_000.0));
+impl BiquadFilter {
+    /// 2nd-order Butterworth high-pass filter.
+    pub fn high_pass(sample_rate: f32, cutoff_hz: f32) -> Self {
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        let w0 = 2.0 * std::f32::consts::PI * (cutoff_hz / sample_rate.max(8_000.0));
         let cos_w0 = w0.cos();
         let sin_w0 = w0.sin();
         let alpha = sin_w0 / (2.0 * q);
@@ -29,6 +32,27 @@ impl HighPassFilter80Hz {
             b2: ((1.0 + cos_w0) * 0.5) * a0_inv,
             a1: (-2.0 * cos_w0) * a0_inv,
             a2: (1.0 - alpha) * a0_inv,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    /// 2nd-order Peaking EQ filter (Audio EQ Cookbook) for consonant presence boost.
+    pub fn peaking_eq(sample_rate: f32, center_hz: f32, q: f32, gain_db: f32) -> Self {
+        let a = 10.0f32.powf(gain_db / 40.0);
+        let w0 = 2.0 * std::f32::consts::PI * (center_hz / sample_rate.max(8_000.0));
+        let cos_w0 = w0.cos();
+        let sin_w0 = w0.sin();
+        let alpha = sin_w0 / (2.0 * q.max(0.1));
+        let a0 = 1.0 + alpha / a;
+        let a0_inv = 1.0 / a0;
+
+        Self {
+            b0: (1.0 + alpha * a) * a0_inv,
+            b1: (-2.0 * cos_w0) * a0_inv,
+            b2: (1.0 - alpha * a) * a0_inv,
+            a1: (-2.0 * cos_w0) * a0_inv,
+            a2: (1.0 - alpha / a) * a0_inv,
             z1: 0.0,
             z2: 0.0,
         }
@@ -50,6 +74,74 @@ impl HighPassFilter80Hz {
     }
 }
 
+/// 2nd-order Butterworth 80 Hz high-pass filter tuned for TX wind/handling rumble removal.
+pub struct HighPassFilter80Hz(BiquadFilter);
+
+impl HighPassFilter80Hz {
+    pub fn new(sample_rate: f32) -> Self {
+        Self(BiquadFilter::high_pass(sample_rate, 80.0))
+    }
+
+    #[inline]
+    pub fn process_sample(&mut self, x: f32) -> f32 {
+        self.0.process_sample(x)
+    }
+
+    pub fn process_in_place(&mut self, samples: &mut [i16]) {
+        self.0.process_in_place(samples);
+    }
+}
+
+/// VAD-gated smooth noise gate: attenuates residual breath/wind tail during non-speech
+/// frames without hard-clipping syllable onsets.
+pub struct VadSoftNoiseGate {
+    gain: f32,
+    floor_gain: f32,
+}
+
+impl Default for VadSoftNoiseGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VadSoftNoiseGate {
+    pub fn new() -> Self {
+        Self {
+            gain: 1.0,
+            floor_gain: 0.126, // ~ -18 dB
+        }
+    }
+
+    pub fn current_gain(&self) -> f32 {
+        self.gain
+    }
+
+    pub fn process_in_place(&mut self, samples: &mut [i16], vad_prob: f32) {
+        if samples.is_empty() {
+            return;
+        }
+        let target = if vad_prob >= 0.30 {
+            1.0
+        } else if vad_prob < 0.20 {
+            self.floor_gain
+        } else {
+            self.gain
+        };
+        let alpha = if target > self.gain { 0.45 } else { 0.08 };
+        let start_gain = self.gain;
+        self.gain += alpha * (target - self.gain);
+        let end_gain = self.gain;
+        let n = samples.len() as f32;
+        for (i, s) in samples.iter_mut().enumerate() {
+            let g = start_gain + (end_gain - start_gain) * (i as f32 / n);
+            *s = (f32::from(*s) * g)
+                .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
+                .round() as i16;
+        }
+    }
+}
+
 /// VAD-gated smooth AGC + soft peak limiter operating on 10 ms frames.
 pub struct VoiceAgcLimiter {
     gain: f32,
@@ -66,11 +158,15 @@ impl Default for VoiceAgcLimiter {
 
 impl VoiceAgcLimiter {
     pub fn new() -> Self {
+        Self::with_target(4_500.0, 0.35, 3.0)
+    }
+
+    pub fn with_target(target_rms: f32, min_gain: f32, max_gain: f32) -> Self {
         Self {
             gain: 1.0,
-            target_rms: 4_500.0,
-            min_gain: 0.35,
-            max_gain: 3.0,
+            target_rms,
+            min_gain,
+            max_gain,
         }
     }
 
@@ -177,5 +273,31 @@ mod tests {
         let mut loud = synth_sine(480, 48_000.0, 400.0, 32_000.0);
         agc.process_in_place(&mut loud, 0.95);
         assert!(loud.iter().all(|&s| s.unsigned_abs() <= 32_767));
+    }
+
+    #[test]
+    fn presence_eq_boosts_consonant_band_and_soft_gate_suppresses_noise() {
+        let mut eq = BiquadFilter::peaking_eq(48_000.0, 2_900.0, 1.1, 2.5);
+        let mut highs = synth_sine(4_800, 48_000.0, 2_900.0, 4_000.0);
+        eq.process_in_place(&mut highs);
+        let highs_rms = (highs[2400..]
+            .iter()
+            .map(|&s| f32::from(s) * f32::from(s))
+            .sum::<f32>()
+            / 2400.0)
+            .sqrt();
+        // Original sine RMS is ~2828; +2.5 dB should boost it above 3500
+        assert!(highs_rms > 3_500.0, "expected presence boost at 2.9kHz, rms={highs_rms:.1}");
+
+        let mut gate = VadSoftNoiseGate::new();
+        for _ in 0..40 {
+            let mut silence = synth_sine(480, 48_000.0, 500.0, 1_000.0);
+            gate.process_in_place(&mut silence, 0.05);
+        }
+        assert!(gate.current_gain() < 0.25, "expected gate closed on low VAD, got {}", gate.current_gain());
+
+        let mut onset = synth_sine(480, 48_000.0, 500.0, 4_000.0);
+        gate.process_in_place(&mut onset, 0.9);
+        assert!(gate.current_gain() > 0.50, "expected fast gate attack on speech, got {}", gate.current_gain());
     }
 }

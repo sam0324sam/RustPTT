@@ -354,6 +354,7 @@ name = "mumla-native"
 version = "0.1.0"
 dependencies = [
  "jni",
+ "libc",
  "mumla-audio",
  "mumla-cert",
  "ocb-aes128-rs",

@@ -6,14 +6,17 @@ use std::time::Instant;
 
 use crate::{
     JITTER_BUFFER_GET_AVAILABLE_COUNT, JITTER_BUFFER_OK, JITTER_BUFFER_SET_MARGIN, JitterBuffer,
-    OpusDecoder, mix_float_to_short, packet_get_nb_frames, packet_get_samples_per_frame,
-    parse_mumble_varint,
+    OpusDecoder, RNNOISE_FRAME_SIZE, RnnoiseDenoiser, mix_float_to_short, packet_get_nb_frames,
+    packet_get_samples_per_frame, parse_mumble_varint,
+    tx_dsp::{BiquadFilter, VoiceAgcLimiter},
 };
 
 const SAMPLE_RATE: i32 = 48_000;
 const FRAME_SIZE: usize = 480;
 const MAX_OPUS_DECODE_SAMPLES: usize = FRAME_SIZE * 12; // 5760 (120 ms max Opus packet)
-const JITTER_MARGIN_FRAMES: i32 = 7;
+const MIN_JITTER_MARGIN_FRAMES: i32 = 2; // 20 ms ultra-low baseline jitter margin
+const MAX_JITTER_MARGIN_FRAMES: i32 = 10; // 100 ms adaptive cap on noisy networks
+const CLEAN_STREAK_TO_RELAX_MARGIN: u32 = 50; // 500 ms clean reception before stepping down
 const MAX_SESSIONS: usize = 64;
 const MAX_CONSEC_MISS: i32 = 35; // 350 ms Wi-Fi/4G jitter tolerance
 
@@ -33,6 +36,8 @@ struct RxSession {
     fade_in: [f32; FRAME_SIZE],
     fade_out: [f32; FRAME_SIZE],
     miss_count: i32,
+    current_margin_frames: i32,
+    clean_frame_streak: u32,
     last_alive: bool,
     uc_flags: u8,
     avg_avail: f32,
@@ -42,7 +47,10 @@ struct RxSession {
 impl RxSession {
     fn new(requested_samples: usize) -> Result<Self, i32> {
         let mut jitter = JitterBuffer::new(FRAME_SIZE as i32).ok_or(-1)?;
-        jitter.ctl_set_int(JITTER_BUFFER_SET_MARGIN, JITTER_MARGIN_FRAMES * FRAME_SIZE as i32);
+        jitter.ctl_set_int(
+            JITTER_BUFFER_SET_MARGIN,
+            MIN_JITTER_MARGIN_FRAMES * FRAME_SIZE as i32,
+        );
         let decoder = OpusDecoder::new(SAMPLE_RATE, 1)?;
 
         let mut fade_in = [0.0f32; FRAME_SIZE];
@@ -65,6 +73,8 @@ impl RxSession {
             fade_in,
             fade_out,
             miss_count: 0,
+            current_margin_frames: MIN_JITTER_MARGIN_FRAMES,
+            clean_frame_streak: 0,
             last_alive: true,
             uc_flags: 0,
             avg_avail: 0.0,
@@ -153,10 +163,22 @@ impl RxSession {
 
                 let outcome = self.jitter.get(&mut self.get_scratch, FRAME_SIZE as i32);
                 let mut pkt_slice: Option<(usize, usize, bool)> = None;
+                let mut use_fec = false;
                 if outcome.status == JITTER_BUFFER_OK {
                     let pkt_len = outcome.len as usize;
                     if pkt_len <= self.get_scratch.len() {
                         self.miss_count = 0;
+                        self.clean_frame_streak = self.clean_frame_streak.saturating_add(1);
+                        if self.clean_frame_streak >= CLEAN_STREAK_TO_RELAX_MARGIN
+                            && self.current_margin_frames > MIN_JITTER_MARGIN_FRAMES
+                        {
+                            self.clean_frame_streak = 0;
+                            self.current_margin_frames -= 1;
+                            self.jitter.ctl_set_int(
+                                JITTER_BUFFER_SET_MARGIN,
+                                self.current_margin_frames * FRAME_SIZE as i32,
+                            );
+                        }
                         self.uc_flags = (outcome.user_data & 0xFF) as u8;
                         if let Some((header, hdr_len)) = parse_mumble_varint(&self.get_scratch[..pkt_len]) {
                             let size = (header & ((1 << 13) - 1)) as usize;
@@ -175,6 +197,18 @@ impl RxSession {
                     self.jitter.update_delay();
                     *missing_frames_out = missing_frames_out.saturating_add(1);
                     self.miss_count += 1;
+                    self.clean_frame_streak = 0;
+                    if self.current_margin_frames < MAX_JITTER_MARGIN_FRAMES {
+                        self.current_margin_frames =
+                            (self.current_margin_frames + 2).min(MAX_JITTER_MARGIN_FRAMES);
+                        self.jitter.ctl_set_int(
+                            JITTER_BUFFER_SET_MARGIN,
+                            self.current_margin_frames * FRAME_SIZE as i32,
+                        );
+                    }
+                    if avail_packets >= 1.0 {
+                        use_fec = true;
+                    }
                     if self.miss_count > MAX_CONSEC_MISS {
                         next_alive = false;
                     }
@@ -195,7 +229,7 @@ impl RxSession {
                         next_alive = false;
                     }
                 } else {
-                    match self.decoder.decode_float(None, &mut self.out_scratch, FRAME_SIZE, false) {
+                    match self.decoder.decode_float(None, &mut self.out_scratch, FRAME_SIZE, use_fec) {
                         Ok(n) if n > 0 => decoded_samples = n,
                         _ => {
                             self.out_scratch[..FRAME_SIZE].fill(0.0);
@@ -253,11 +287,50 @@ impl RxSession {
     }
 }
 
+/// Post-mix RX clarity & noise reduction chain:
+/// 100 Hz speaker-protection HPF -> optional 48 kHz RNNoise -> 2.8 kHz presence EQ -> RX AGC/limiter.
+struct RxPostProcessor {
+    hpf_100hz: BiquadFilter,
+    denoiser: RnnoiseDenoiser,
+    presence_eq: BiquadFilter,
+    agc: VoiceAgcLimiter,
+    denoise_enabled: bool,
+}
+
+impl RxPostProcessor {
+    fn new() -> Self {
+        Self {
+            hpf_100hz: BiquadFilter::high_pass(SAMPLE_RATE as f32, 100.0),
+            denoiser: RnnoiseDenoiser::new(),
+            presence_eq: BiquadFilter::peaking_eq(SAMPLE_RATE as f32, 2_800.0, 1.1, 2.0),
+            agc: VoiceAgcLimiter::with_target(5_200.0, 0.40, 2.8),
+            denoise_enabled: true,
+        }
+    }
+
+    fn process_in_place(&mut self, pcm: &mut [i16]) {
+        if pcm.is_empty() {
+            return;
+        }
+        self.hpf_100hz.process_in_place(pcm);
+        let mut vad_prob = 1.0f32;
+        if self.denoise_enabled
+            && pcm.len().is_multiple_of(RNNOISE_FRAME_SIZE)
+            && let Ok(v) = self.denoiser.process_in_place(pcm)
+        {
+            vad_prob = v;
+        }
+        self.presence_eq.process_in_place(pcm);
+        self.agc.process_in_place(pcm, vad_prob);
+    }
+}
+
 /// Manages all active RX speaker jitter buffers, Opus decoders, and mixing in native Rust.
 pub struct RxMixerEngine {
     requested_samples: usize,
     sessions: HashMap<i32, RxSession>,
     mix_accum: Vec<f32>,
+    post_proc: RxPostProcessor,
     jitter_missing_frames: u64,
     decode_avg_us: u64,
 }
@@ -269,9 +342,22 @@ impl RxMixerEngine {
             requested_samples: req,
             sessions: HashMap::with_capacity(8),
             mix_accum: vec![0.0f32; req],
+            post_proc: RxPostProcessor::new(),
             jitter_missing_frames: 0,
             decode_avg_us: 0,
         }
+    }
+
+    pub fn set_rx_denoise_enabled(&mut self, enabled: bool) {
+        self.post_proc.denoise_enabled = enabled;
+    }
+
+    pub fn min_active_margin_frames(&self) -> i32 {
+        self.sessions
+            .values()
+            .map(|s| s.current_margin_frames)
+            .min()
+            .unwrap_or(MIN_JITTER_MARGIN_FRAMES)
     }
 
     pub fn push_packet(&mut self, session_id: i32, flags: u8, seq: i32, payload: &[u8]) {
@@ -349,6 +435,8 @@ impl RxMixerEngine {
                 *dst = (clamped * f32::from(i16::MAX)) as i16;
             }
         }
+
+        self.post_proc.process_in_place(&mut out_pcm[..req]);
 
         for sid in dead_ids {
             self.sessions.remove(&sid);

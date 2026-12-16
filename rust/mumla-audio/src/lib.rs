@@ -6,7 +6,7 @@ pub mod tx_dsp;
 use std::ffi::{c_char, c_float, c_int};
 use std::ptr::NonNull;
 
-use tx_dsp::{HighPassFilter80Hz, VoiceAgcLimiter};
+use tx_dsp::{BiquadFilter, HighPassFilter80Hz, VadSoftNoiseGate, VoiceAgcLimiter};
 
 pub const OPUS_OK: i32 = 0;
 pub const OPUS_BAD_ARG: i32 = -1;
@@ -18,6 +18,7 @@ pub const OPUS_SET_VBR_REQUEST: i32 = 4006;
 pub const OPUS_SET_COMPLEXITY_REQUEST: i32 = 4010;
 pub const OPUS_SET_INBAND_FEC_REQUEST: i32 = 4012;
 pub const OPUS_SET_PACKET_LOSS_PERC_REQUEST: i32 = 4014;
+pub const OPUS_SET_DTX_REQUEST: i32 = 4016;
 pub const OPUS_SET_SIGNAL_REQUEST: i32 = 4024;
 pub const OPUS_SIGNAL_VOICE: i32 = 3001;
 
@@ -864,6 +865,8 @@ pub struct VoiceTxPipeline {
     encoder: OpusEncoder,
     hpf: Option<HighPassFilter80Hz>,
     denoiser: Option<RnnoiseDenoiser>,
+    noise_gate: Option<VadSoftNoiseGate>,
+    presence_eq: Option<BiquadFilter>,
     agc: Option<VoiceAgcLimiter>,
     frame_size: usize,
     frames_per_packet: usize,
@@ -896,16 +899,21 @@ impl VoiceTxPipeline {
         let _ = encoder.ctl_set_int(OPUS_SET_COMPLEXITY_REQUEST, 4);
         let _ = encoder.ctl_set_int(OPUS_SET_INBAND_FEC_REQUEST, 1);
         let _ = encoder.ctl_set_int(OPUS_SET_PACKET_LOSS_PERC_REQUEST, 5);
+        let _ = encoder.ctl_set_int(OPUS_SET_DTX_REQUEST, 1);
 
         let use_ai_dsp = enable_rnnoise && sample_rate == 48_000 && channels == 1 && frame_size == RNNOISE_FRAME_SIZE;
         let hpf = use_ai_dsp.then(|| HighPassFilter80Hz::new(sample_rate as f32));
         let denoiser = use_ai_dsp.then(RnnoiseDenoiser::new);
+        let noise_gate = use_ai_dsp.then(VadSoftNoiseGate::new);
+        let presence_eq = use_ai_dsp.then(|| BiquadFilter::peaking_eq(sample_rate as f32, 2_900.0, 1.1, 2.5));
         let agc = use_ai_dsp.then(VoiceAgcLimiter::new);
 
         Ok(Self {
             encoder,
             hpf,
             denoiser,
+            noise_gate,
+            presence_eq,
             agc,
             frame_size,
             frames_per_packet,
@@ -942,6 +950,12 @@ impl VoiceTxPipeline {
         let mut vad_prob = 1.0f32;
         if let Some(ref mut dn) = self.denoiser {
             vad_prob = dn.process_in_place(dst)?;
+        }
+        if let Some(ref mut gate) = self.noise_gate {
+            gate.process_in_place(dst, vad_prob);
+        }
+        if let Some(ref mut eq) = self.presence_eq {
+            eq.process_in_place(dst);
         }
         if let Some(ref mut agc) = self.agc {
             agc.process_in_place(dst, vad_prob);

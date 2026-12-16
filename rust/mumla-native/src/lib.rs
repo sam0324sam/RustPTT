@@ -1,5 +1,6 @@
 //! Unified production JNI entry points for Mumla (`libmumla_native.so`).
 
+pub mod aaudio_engine;
 pub mod jni_audio;
 pub mod jni_cert;
 pub mod udp_engine;

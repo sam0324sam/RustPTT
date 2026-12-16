@@ -91,10 +91,12 @@ static RNNOISE_DENOISERS: HandleTable<RnnoiseDenoiser> = HandleTable::new();
 static TX_PIPELINES: HandleTable<VoiceTxPipeline> = HandleTable::new();
 
 pub(crate) struct RxMixerSlot {
-    engine: Mutex<RxMixerEngine>,
-    wake_lock: Mutex<bool>,
-    wake_cv: Condvar,
+    pub(crate) engine: Mutex<RxMixerEngine>,
+    pub(crate) wake_lock: Mutex<bool>,
+    pub(crate) wake_cv: Condvar,
 }
+
+static AAUDIO_OUTPUTS: HandleTable<crate::aaudio_engine::AaudioOutputEngine> = HandleTable::new();
 
 static RX_MIXERS: OnceLock<RwLock<Vec<Option<Arc<RxMixerSlot>>>>> = OnceLock::new();
 
@@ -1604,10 +1606,17 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerWaitF
             *pending = false;
             return 1;
         }
-        let ms = u64::try_from(timeout_ms.max(1)).unwrap_or(100);
-        let (mut guard, _) = match slot.wake_cv.wait_timeout(pending, Duration::from_millis(ms)) {
-            Ok(res) => res,
-            Err(poisoned) => poisoned.into_inner(),
+        let mut guard = if timeout_ms <= 0 {
+            match slot.wake_cv.wait(pending) {
+                Ok(res) => res,
+                Err(poisoned) => poisoned.into_inner(),
+            }
+        } else {
+            let ms = u64::try_from(timeout_ms).unwrap_or(100);
+            match slot.wake_cv.wait_timeout(pending, Duration::from_millis(ms)) {
+                Ok((res, _)) => res,
+                Err(poisoned) => poisoned.into_inner().0,
+            }
         };
         let woke = *guard;
         *guard = false;
@@ -1662,5 +1671,126 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerDestr
         {
             *slot = None;
         }
+    }));
+}
+
+// =========================================================================
+// Native AAudio Low-Latency Output (Android API 26+)
+// =========================================================================
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioOutputCreate`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioOutputCreate<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    rx_handle: jlong,
+    usage: jint,
+) -> jlong {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(slot) = get_rx_mixer_slot(rx_handle) else {
+            return 0;
+        };
+        let Some(engine) = crate::aaudio_engine::AaudioOutputEngine::create(slot, usage) else {
+            return 0;
+        };
+        AAUDIO_OUTPUTS.insert(engine)
+    }))
+    .unwrap_or(0)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioOutputStart`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioOutputStart<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jboolean {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        u8::from(AAUDIO_OUTPUTS.with(handle, |e| e.start()).unwrap_or(false))
+    }))
+    .unwrap_or(0)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioOutputStop`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioOutputStop<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = AAUDIO_OUTPUTS.with(handle, |e| e.stop());
+    }));
+}
+
+/// Polls talk events & stats from the AAudio output callback.
+/// Return value:
+/// - `>= 0`: stream active, count of talk events written to `out_talk_events`
+/// - `-1`: stream became idle (`-1 - eventCount` if events also fired)
+/// - `i32::MIN`: fatal error / disconnected (caller should reopen or fallback to AudioTrack)
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioOutputPollEvents`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioOutputPollEvents<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    timeout_ms: jlong,
+    out_talk_events: JIntArray<'local>,
+    out_stats: JLongArray<'local>,
+) -> jint {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some((events, active, disconnected, stats)) =
+            AAUDIO_OUTPUTS.with(handle, |e| e.poll_events(timeout_ms))
+        else {
+            return jint::MIN;
+        };
+        if !out_stats.is_null() && env.set_long_array_region(&out_stats, 0, &stats).is_err() {
+            let _ = env.exception_clear();
+        }
+        let mut emitted = 0usize;
+        if !events.is_empty() && !out_talk_events.is_null() {
+            let max_ints = env
+                .get_array_length(&out_talk_events)
+                .ok()
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0);
+            let max_events = (max_ints / 2).min(events.len()).min(16);
+            if max_events > 0 {
+                let mut flat = [0i32; 32];
+                for (i, &(sid, st)) in events.iter().take(max_events).enumerate() {
+                    flat[i * 2] = sid;
+                    flat[i * 2 + 1] = i32::from(st);
+                }
+                if env
+                    .set_int_array_region(&out_talk_events, 0, &flat[..max_events * 2])
+                    .is_err()
+                {
+                    let _ = env.exception_clear();
+                } else {
+                    emitted = max_events;
+                }
+            }
+        }
+        if disconnected {
+            return jint::MIN;
+        }
+        if active {
+            jint::try_from(emitted).unwrap_or(0)
+        } else {
+            -1 - jint::try_from(emitted).unwrap_or(0)
+        }
+    }))
+    .unwrap_or(jint::MIN)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioOutputDestroy`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioOutputDestroy<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        AAUDIO_OUTPUTS.remove(handle);
     }));
 }
