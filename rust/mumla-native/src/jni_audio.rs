@@ -5,12 +5,13 @@ use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JShortArray};
-use jni::sys::{jbyte, jfloat, jint, jlong};
+use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JLongArray, JObjectArray, JShortArray};
+use jni::sys::{jboolean, jbyte, jfloat, jint, jlong};
 use mumla_audio::{
     JITTER_BUFFER_BAD_ARGUMENT, JITTER_BUFFER_OK, JitterBuffer, OPUS_BAD_ARG, OpusDecoder,
     OpusEncoder, RESAMPLER_ERR_INVALID_ARG, RnnoiseDenoiser, SpeexDecoder, SpeexPreprocessor,
-    SpeexResampler, packet_get_nb_frames, packet_get_samples_per_frame,
+    SpeexResampler, VoiceTxPipeline, mix_float_to_short, packet_get_nb_frames,
+    packet_get_samples_per_frame, parse_mumble_varint,
 };
 
 const STACK_BYTES_CAP: usize = 4096;
@@ -85,6 +86,7 @@ static PREPROCESSORS: HandleTable<SpeexPreprocessor> = HandleTable::new();
 static RESAMPLERS: HandleTable<SpeexResampler> = HandleTable::new();
 static SPEEX_DECODERS: HandleTable<SpeexDecoder> = HandleTable::new();
 static RNNOISE_DENOISERS: HandleTable<RnnoiseDenoiser> = HandleTable::new();
+static TX_PIPELINES: HandleTable<VoiceTxPipeline> = HandleTable::new();
 
 fn clear_on_exception(env: &JNIEnv) -> Option<()> {
     if !matches!(env.exception_check(), Ok(false)) {
@@ -1128,5 +1130,271 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRnnoiseDestr
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         RNNOISE_DENOISERS.remove(handle);
+    }));
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeTxPipelineCreate`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeTxPipelineCreate<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    sample_rate: jint,
+    channels: jint,
+    frame_size: jint,
+    frames_per_packet: jint,
+    bitrate: jint,
+    enable_rnnoise: jboolean,
+) -> jlong {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(frame_usize) = usize::try_from(frame_size) else {
+            return 0;
+        };
+        let Ok(fpp_usize) = usize::try_from(frames_per_packet) else {
+            return 0;
+        };
+        match VoiceTxPipeline::new(
+            sample_rate,
+            channels,
+            frame_usize,
+            fpp_usize,
+            bitrate,
+            enable_rnnoise != 0,
+        ) {
+            Ok(pipe) => TX_PIPELINES.insert(pipe),
+            Err(_) => 0,
+        }
+    }))
+    .unwrap_or(0)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeTxPipelineEncode`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeTxPipelineEncode<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    pcm: JShortArray<'local>,
+    frame_size: jint,
+    out_data: JByteArray<'local>,
+    max_data_bytes: jint,
+) -> jint {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(frame_usize) = usize::try_from(frame_size) else {
+            return OPUS_BAD_ARG;
+        };
+        let Ok(max_out_usize) = usize::try_from(max_data_bytes) else {
+            return OPUS_BAD_ARG;
+        };
+        if frame_usize == 0 || max_out_usize == 0 || pcm.is_null() || out_data.is_null() {
+            return OPUS_BAD_ARG;
+        }
+        with_short_scratch(frame_usize, |in_buf| {
+            if read_short_prefix(&env, &pcm, frame_usize, in_buf).is_none() {
+                return OPUS_BAD_ARG;
+            }
+            with_byte_scratch(max_out_usize, |pkt_buf| {
+                let res = TX_PIPELINES.with(handle, |pipe| pipe.push_and_encode(in_buf, pkt_buf));
+                match res {
+                    Some(Ok(0)) => 0,
+                    Some(Ok(written)) => {
+                        if write_byte_region(&env, &out_data, 0, &pkt_buf[..written]).is_none() {
+                            return OPUS_BAD_ARG;
+                        }
+                        jint::try_from(written).unwrap_or(OPUS_BAD_ARG)
+                    }
+                    Some(Err(err)) => err,
+                    None => OPUS_BAD_ARG,
+                }
+            })
+        })
+    }))
+    .unwrap_or(OPUS_BAD_ARG)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeTxPipelineFlush`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeTxPipelineFlush<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    out_data: JByteArray<'local>,
+    max_data_bytes: jint,
+) -> jint {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(max_out_usize) = usize::try_from(max_data_bytes) else {
+            return OPUS_BAD_ARG;
+        };
+        if max_out_usize == 0 || out_data.is_null() {
+            return OPUS_BAD_ARG;
+        }
+        with_byte_scratch(max_out_usize, |pkt_buf| {
+            let res = TX_PIPELINES.with(handle, |pipe| pipe.flush_and_encode(pkt_buf));
+            match res {
+                Some(Ok(0)) => 0,
+                Some(Ok(written)) => {
+                    if write_byte_region(&env, &out_data, 0, &pkt_buf[..written]).is_none() {
+                        return OPUS_BAD_ARG;
+                    }
+                    jint::try_from(written).unwrap_or(OPUS_BAD_ARG)
+                }
+                Some(Err(err)) => err,
+                None => OPUS_BAD_ARG,
+            }
+        })
+    }))
+    .unwrap_or(OPUS_BAD_ARG)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeTxPipelineCtlGetInt`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeTxPipelineCtlGetInt<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    request: jint,
+) -> jint {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match TX_PIPELINES.with(handle, |pipe| pipe.ctl_get_int(request)) {
+            Some(Ok(val)) => val,
+            Some(Err(err)) => err,
+            None => OPUS_BAD_ARG,
+        }
+    }))
+    .unwrap_or(OPUS_BAD_ARG)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeTxPipelineDestroy`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeTxPipelineDestroy<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        TX_PIPELINES.remove(handle);
+    }));
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeParseUdpVoiceHeader`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeParseUdpVoiceHeader<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    data: JByteArray<'local>,
+    len: jint,
+    out_meta: JLongArray<'local>,
+) -> jboolean {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if data.is_null() || out_meta.is_null() || len < 3 {
+            return 0;
+        }
+        let header_slice_len = len.min(32);
+        let parsed = with_read_bytes(&env, &data, 0, header_slice_len, |bytes| {
+            let (session, u1) = parse_mumble_varint(bytes.get(1..)?)?;
+            let seq_offset = 1 + u1;
+            let (seq, u2) = parse_mumble_varint(bytes.get(seq_offset..)?)?;
+            let payload_offset = seq_offset + u2;
+            Some([session, seq, i64::try_from(payload_offset).ok()?])
+        })
+        .flatten();
+        let Some(meta) = parsed else {
+            return 0;
+        };
+        let Ok(out_len) = env.get_array_length(&out_meta) else {
+            let _ = env.exception_clear();
+            return 0;
+        };
+        if out_len < 3 {
+            return 0;
+        }
+        if env.set_long_array_region(&out_meta, 0, &meta).is_err() {
+            let _ = env.exception_clear();
+            return 0;
+        }
+        1
+    }))
+    .unwrap_or(0)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeMixFloatToShort`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeMixFloatToShort<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    sources: JObjectArray<'local>,
+    source_count: jint,
+    out_pcm: JShortArray<'local>,
+    out_offset: jint,
+    len: jint,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(count) = usize::try_from(source_count) else {
+            return;
+        };
+        let Ok(out_len) = usize::try_from(len) else {
+            return;
+        };
+        if count == 0 || out_len == 0 || sources.is_null() || out_pcm.is_null() || out_offset < 0 {
+            return;
+        }
+        let Ok(arr_count) = env.get_array_length(&sources).map(|n| usize::try_from(n).unwrap_or(0)) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        let count = count.min(arr_count);
+        if count == 0 {
+            return;
+        }
+        let Ok(pcm_len) = env.get_array_length(&out_pcm) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        if out_offset.checked_add(len).is_none_or(|end| end > pcm_len) {
+            return;
+        }
+
+        let mut source_bufs: Vec<Vec<f32>> = Vec::with_capacity(count);
+        for i in 0..count {
+            let Ok(idx) = jint::try_from(i) else {
+                break;
+            };
+            let Ok(obj) = env.get_object_array_element(&sources, idx) else {
+                let _ = env.exception_clear();
+                continue;
+            };
+            if obj.is_null() {
+                continue;
+            }
+            let float_arr = JFloatArray::from(obj);
+            let Ok(flen) = env.get_array_length(&float_arr).map(|n| usize::try_from(n).unwrap_or(0)) else {
+                let _ = env.exception_clear();
+                continue;
+            };
+            let copy_len = flen.min(out_len);
+            if copy_len == 0 {
+                continue;
+            }
+            let mut buf = vec![0.0f32; copy_len];
+            let Ok(copy_jint) = jint::try_from(copy_len) else {
+                continue;
+            };
+            let _ = copy_jint;
+            if env.get_float_array_region(&float_arr, 0, &mut buf).is_err() {
+                let _ = env.exception_clear();
+                continue;
+            }
+            source_bufs.push(buf);
+        }
+        if source_bufs.is_empty() {
+            return;
+        }
+        let slices: Vec<&[f32]> = source_bufs.iter().map(Vec::as_slice).collect();
+        with_short_scratch(out_len, |out_buf| {
+            let mut accum = Vec::new();
+            mix_float_to_short(&slices, out_buf, &mut accum);
+            if env.set_short_array_region(&out_pcm, out_offset, out_buf).is_err() {
+                let _ = env.exception_clear();
+            }
+        });
     }));
 }

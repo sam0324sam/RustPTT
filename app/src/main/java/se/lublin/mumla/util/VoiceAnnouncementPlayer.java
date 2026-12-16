@@ -16,6 +16,7 @@ import java.util.Calendar;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
+import se.lublin.humla.audio.NativeAudio;
 import se.lublin.mumla.R;
 
 /**
@@ -27,6 +28,7 @@ import se.lublin.mumla.R;
 public class VoiceAnnouncementPlayer {
     private static final String TAG = "VoiceAnnouncementPlayer";
     private static final int VOICE_SAMPLE_RATE = 16000;
+    private static final int OPUS_FRAME_SAMPLES = 320; // 20 ms @ 16 kHz
     private static final long TIME_ANNOUNCE_DEBOUNCE_MS = 3000L;
     private static final long TRACK_RELEASE_MARGIN_MS = 300L;
     private static final long LOCAL_SOUND_GUARD_MARGIN_MS = 350L;
@@ -324,40 +326,101 @@ public class VoiceAnnouncementPlayer {
     }
 
     /**
-     * Parses RIFF/WAVE chunks cleanly using chunk sizes to locate the true {@code data} chunk.
+     * Parses MOP1 (Mumla Opus Pack v1) or RIFF/WAVE chunks cleanly into 16-bit little-endian PCM.
      */
-    static void appendPcmData(byte[] rawWav, ByteArrayOutputStream out) {
-        if (rawWav == null || rawWav.length < 12) {
+    static void appendPcmData(byte[] rawData, ByteArrayOutputStream out) {
+        if (rawData == null || rawData.length < 8) {
+            return;
+        }
+        // Fast-path: MOP1 Opus frame pack ("MOP1" + u32 total_samples + [u16 frame_len + frame_bytes]*)
+        if (rawData[0] == 'M' && rawData[1] == 'O' && rawData[2] == 'P' && rawData[3] == '1') {
+            appendMop1OpusData(rawData, out);
+            return;
+        }
+        if (rawData.length < 12) {
             return;
         }
         // Verify RIFF....WAVE header
-        if (rawWav[0] == 'R' && rawWav[1] == 'I' && rawWav[2] == 'F' && rawWav[3] == 'F'
-                && rawWav[8] == 'W' && rawWav[9] == 'A' && rawWav[10] == 'V' && rawWav[11] == 'E') {
+        if (rawData[0] == 'R' && rawData[1] == 'I' && rawData[2] == 'F' && rawData[3] == 'F'
+                && rawData[8] == 'W' && rawData[9] == 'A' && rawData[10] == 'V' && rawData[11] == 'E') {
             int offset = 12;
-            while (offset + 8 <= rawWav.length) {
-                int chunkSize = (rawWav[offset + 4] & 0xFF)
-                        | ((rawWav[offset + 5] & 0xFF) << 8)
-                        | ((rawWav[offset + 6] & 0xFF) << 16)
-                        | ((rawWav[offset + 7] & 0xFF) << 24);
+            while (offset + 8 <= rawData.length) {
+                int chunkSize = (rawData[offset + 4] & 0xFF)
+                        | ((rawData[offset + 5] & 0xFF) << 8)
+                        | ((rawData[offset + 6] & 0xFF) << 16)
+                        | ((rawData[offset + 7] & 0xFF) << 24);
                 if (chunkSize < 0) {
                     break;
                 }
                 int dataStart = offset + 8;
-                if (rawWav[offset] == 'd' && rawWav[offset + 1] == 'a'
-                        && rawWav[offset + 2] == 't' && rawWav[offset + 3] == 'a') {
-                    int len = Math.min(chunkSize, rawWav.length - dataStart);
+                if (rawData[offset] == 'd' && rawData[offset + 1] == 'a'
+                        && rawData[offset + 2] == 't' && rawData[offset + 3] == 'a') {
+                    int len = Math.min(chunkSize, rawData.length - dataStart);
                     if (len > 0) {
-                        out.write(rawWav, dataStart, len);
+                        out.write(rawData, dataStart, len);
                     }
                     return;
                 }
                 // RIFF chunks are word-aligned (odd chunk sizes have 1 pad byte)
                 long nextOffset = (long) dataStart + chunkSize + (chunkSize & 1);
-                if (nextOffset <= offset || nextOffset > rawWav.length) {
+                if (nextOffset <= offset || nextOffset > rawData.length) {
                     break;
                 }
                 offset = (int) nextOffset;
             }
+        }
+    }
+
+    private static void appendMop1OpusData(byte[] rawData, ByteArrayOutputStream out) {
+        long totalSamples = (rawData[4] & 0xFFL)
+                | ((rawData[5] & 0xFFL) << 8)
+                | ((rawData[6] & 0xFFL) << 16)
+                | ((rawData[7] & 0xFFL) << 24);
+        if (totalSamples <= 0) {
+            return;
+        }
+        int[] err = new int[1];
+        long decoderHandle;
+        try {
+            decoderHandle = NativeAudio.opusDecoderCreate(VOICE_SAMPLE_RATE, 1, err);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to create OpusDecoder for MOP1 voice clip", e);
+            return;
+        }
+        if (decoderHandle == 0L || err[0] < 0) {
+            if (decoderHandle != 0L) {
+                NativeAudio.opusDecoderDestroy(decoderHandle);
+            }
+            return;
+        }
+        try {
+            short[] pcmFrame = new short[OPUS_FRAME_SAMPLES];
+            byte[] pcmBytes = new byte[OPUS_FRAME_SAMPLES * 2];
+            int offset = 8;
+            long remaining = totalSamples;
+            while (remaining > 0 && offset + 2 <= rawData.length) {
+                int frameLen = (rawData[offset] & 0xFF) | ((rawData[offset + 1] & 0xFF) << 8);
+                offset += 2;
+                if (frameLen <= 0 || offset + frameLen > rawData.length) {
+                    break;
+                }
+                int decoded = NativeAudio.opusDecodeShort(
+                        decoderHandle, rawData, offset, frameLen, pcmFrame, OPUS_FRAME_SAMPLES, 0);
+                offset += frameLen;
+                if (decoded <= 0) {
+                    break;
+                }
+                int emitSamples = (int) Math.min(decoded, remaining);
+                for (int i = 0; i < emitSamples; i++) {
+                    short s = pcmFrame[i];
+                    pcmBytes[i * 2] = (byte) (s & 0xFF);
+                    pcmBytes[i * 2 + 1] = (byte) ((s >>> 8) & 0xFF);
+                }
+                out.write(pcmBytes, 0, emitSamples * 2);
+                remaining -= emitSamples;
+            }
+        } finally {
+            NativeAudio.opusDecoderDestroy(decoderHandle);
         }
     }
 }

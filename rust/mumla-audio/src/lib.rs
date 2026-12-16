@@ -751,6 +751,210 @@ impl RnnoiseDenoiser {
     }
 }
 
+/// Decodes a Mumble varint from `data`, returning `(value, bytes_consumed)`.
+/// Matches `se.lublin.humla.net.PacketBuffer.readLong()` bit-for-bit.
+pub fn parse_mumble_varint(data: &[u8]) -> Option<(i64, usize)> {
+    parse_mumble_varint_inner(data, false)
+}
+
+fn parse_mumble_varint_inner(data: &[u8], in_invert: bool) -> Option<(i64, usize)> {
+    let v = *data.first()?;
+    if (v & 0x80) == 0x00 {
+        return Some((i64::from(v & 0x7F), 1));
+    }
+    if (v & 0xC0) == 0x80 {
+        let b1 = *data.get(1)?;
+        return Some(((i64::from(v & 0x3F) << 8) | i64::from(b1), 2));
+    }
+    if (v & 0xF0) == 0xF0 {
+        let tmp = v & 0xFC;
+        return match tmp {
+            0xF0 => {
+                let bytes = data.get(1..5)?;
+                let val = (i64::from(bytes[0]) << 24)
+                    | (i64::from(bytes[1]) << 16)
+                    | (i64::from(bytes[2]) << 8)
+                    | i64::from(bytes[3]);
+                Some((val, 5))
+            }
+            0xF4 => {
+                let bytes = data.get(1..9)?;
+                let val = (i64::from(bytes[0]) << 56)
+                    | (i64::from(bytes[1]) << 48)
+                    | (i64::from(bytes[2]) << 40)
+                    | (i64::from(bytes[3]) << 32)
+                    | (i64::from(bytes[4]) << 24)
+                    | (i64::from(bytes[5]) << 16)
+                    | (i64::from(bytes[6]) << 8)
+                    | i64::from(bytes[7]);
+                Some((val, 9))
+            }
+            0xF8 => {
+                if in_invert {
+                    return None;
+                }
+                let (inner, used) = parse_mumble_varint_inner(data.get(1..)?, true)?;
+                Some((!inner, 1 + used))
+            }
+            0xFC => Some((!(i64::from(v & 0x03)), 1)),
+            _ => None,
+        };
+    }
+    if (v & 0xF0) == 0xE0 {
+        let bytes = data.get(1..4)?;
+        let val = (i64::from(v & 0x0F) << 24)
+            | (i64::from(bytes[0]) << 16)
+            | (i64::from(bytes[1]) << 8)
+            | i64::from(bytes[2]);
+        return Some((val, 4));
+    }
+    if (v & 0xE0) == 0xC0 {
+        let bytes = data.get(1..3)?;
+        let val = (i64::from(v & 0x1F) << 16) | (i64::from(bytes[0]) << 8) | i64::from(bytes[1]);
+        return Some((val, 3));
+    }
+    None
+}
+
+/// Mixes normalized `[-1.0, 1.0]` float speaker streams into clipped 16-bit PCM output.
+pub fn mix_float_to_short(sources: &[&[f32]], out: &mut [i16], accum: &mut Vec<f32>) {
+    let len = out.len();
+    if len == 0 || sources.is_empty() {
+        out.fill(0);
+        return;
+    }
+    if sources.len() == 1 {
+        let src = sources[0];
+        let limit = len.min(src.len());
+        for (dst, &sample) in out[..limit].iter_mut().zip(src[..limit].iter()) {
+            let clamped = sample.clamp(-1.0, 1.0);
+            *dst = (clamped * f32::from(i16::MAX)) as i16;
+        }
+        if limit < len {
+            out[limit..].fill(0);
+        }
+        return;
+    }
+
+    if accum.len() < len {
+        accum.resize(len, 0.0);
+    } else {
+        accum[..len].fill(0.0);
+    }
+    for src in sources {
+        let limit = len.min(src.len());
+        for (acc, &sample) in accum[..limit].iter_mut().zip(src[..limit].iter()) {
+            *acc += sample;
+        }
+    }
+    for (dst, &sample) in out.iter_mut().zip(accum[..len].iter()) {
+        let clamped = sample.clamp(-1.0, 1.0);
+        *dst = (clamped * f32::from(i16::MAX)) as i16;
+    }
+}
+
+/// Unified native TX voice pipeline: optional 48 kHz RNNoise denoising + frame accumulation + Opus encoding.
+/// Eliminates double JNI array round-trips per 10 ms capture frame.
+pub struct VoiceTxPipeline {
+    encoder: OpusEncoder,
+    denoiser: Option<RnnoiseDenoiser>,
+    frame_size: usize,
+    frames_per_packet: usize,
+    accum: Vec<i16>,
+    buffered_frames: usize,
+}
+
+impl VoiceTxPipeline {
+    pub fn new(
+        sample_rate: i32,
+        channels: i32,
+        frame_size: usize,
+        frames_per_packet: usize,
+        bitrate: i32,
+        enable_rnnoise: bool,
+    ) -> Result<Self, i32> {
+        if frame_size == 0 || frames_per_packet == 0 {
+            return Err(OPUS_BAD_ARG);
+        }
+        let channels_usize = usize::try_from(channels).map_err(|_| OPUS_BAD_ARG)?;
+        let packet_samples = frame_size
+            .checked_mul(frames_per_packet)
+            .and_then(|s| s.checked_mul(channels_usize))
+            .ok_or(OPUS_BAD_ARG)?;
+
+        let mut encoder = OpusEncoder::new(sample_rate, channels, OPUS_APPLICATION_VOIP)?;
+        let _ = encoder.ctl_set_int(OPUS_SET_VBR_REQUEST, 0);
+        let _ = encoder.ctl_set_int(OPUS_SET_SIGNAL_REQUEST, OPUS_SIGNAL_VOICE);
+        let _ = encoder.ctl_set_int(OPUS_SET_BITRATE_REQUEST, bitrate);
+        let _ = encoder.ctl_set_int(OPUS_SET_COMPLEXITY_REQUEST, 4);
+        let _ = encoder.ctl_set_int(OPUS_SET_INBAND_FEC_REQUEST, 1);
+        let _ = encoder.ctl_set_int(OPUS_SET_PACKET_LOSS_PERC_REQUEST, 5);
+
+        let denoiser = if enable_rnnoise && sample_rate == 48_000 && channels == 1 && frame_size == RNNOISE_FRAME_SIZE {
+            Some(RnnoiseDenoiser::new())
+        } else {
+            None
+        };
+
+        Ok(Self {
+            encoder,
+            denoiser,
+            frame_size,
+            frames_per_packet,
+            accum: vec![0i16; packet_samples],
+            buffered_frames: 0,
+        })
+    }
+
+    pub fn ctl_set_int(&mut self, request: i32, value: i32) -> i32 {
+        self.encoder.ctl_set_int(request, value)
+    }
+
+    pub fn ctl_get_int(&mut self, request: i32) -> Result<i32, i32> {
+        self.encoder.ctl_get_int(request)
+    }
+
+    pub fn buffered_frames(&self) -> usize {
+        self.buffered_frames
+    }
+
+    /// Pushes one capture frame (`frame_size` samples). Returns `Ok(encoded_bytes)` when a packet is ready,
+    /// or `Ok(0)` while still accumulating frames.
+    pub fn push_and_encode(&mut self, input: &[i16], out_packet: &mut [u8]) -> Result<usize, i32> {
+        if input.len() < self.frame_size || self.buffered_frames >= self.frames_per_packet {
+            return Err(OPUS_BAD_ARG);
+        }
+        let dst_offset = self.buffered_frames * self.frame_size;
+        let dst = &mut self.accum[dst_offset..dst_offset + self.frame_size];
+        dst.copy_from_slice(&input[..self.frame_size]);
+
+        if let Some(ref mut dn) = self.denoiser {
+            let _ = dn.process_in_place(dst)?;
+        }
+
+        self.buffered_frames += 1;
+        if self.buffered_frames < self.frames_per_packet {
+            return Ok(0);
+        }
+
+        let total_samples = self.frame_size * self.frames_per_packet;
+        self.buffered_frames = 0;
+        self.encoder.encode(&self.accum[..total_samples], total_samples, out_packet)
+    }
+
+    /// Zero-pads any buffered frames and encodes immediately; returns `Ok(0)` if buffer is empty.
+    pub fn flush_and_encode(&mut self, out_packet: &mut [u8]) -> Result<usize, i32> {
+        if self.buffered_frames == 0 {
+            return Ok(0);
+        }
+        let filled = self.buffered_frames * self.frame_size;
+        let total_samples = self.frame_size * self.frames_per_packet;
+        self.accum[filled..total_samples].fill(0);
+        self.buffered_frames = 0;
+        self.encoder.encode(&self.accum[..total_samples], total_samples, out_packet)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -919,5 +1123,47 @@ mod tests {
                 (tone.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / 480.0).sqrt();
         }
         assert!(voiced_rms > 1_500.0, "expected voiced tone to stay audible, rms={voiced_rms:.1}");
+    }
+
+    #[test]
+    fn mumble_varint_decodes_positive_negative_and_wide_values() {
+        assert_eq!(parse_mumble_varint(&[0x00]), Some((0, 1)));
+        assert_eq!(parse_mumble_varint(&[0x7F]), Some((127, 1)));
+        assert_eq!(parse_mumble_varint(&[0x81, 0x2C]), Some((300, 2)));
+        assert_eq!(parse_mumble_varint(&[0xC1, 0x00, 0x05]), Some(((1 << 16) + 5, 3)));
+        assert_eq!(parse_mumble_varint(&[0xFD]), Some((-2, 1)));
+        assert_eq!(parse_mumble_varint(&[0xF8, 0x05]), Some((!5, 2)));
+        assert_eq!(parse_mumble_varint(&[0xF8, 0xF8, 0x01]), None);
+    }
+
+    #[test]
+    fn mixer_combines_and_clips_float_sources_to_short() {
+        let s1 = [0.5f32, -0.5, 0.8, -0.9];
+        let s2 = [0.25f32, 0.25, 0.8, -0.9];
+        let mut out = [0i16; 4];
+        let mut accum = Vec::new();
+        mix_float_to_short(&[&s1, &s2], &mut out, &mut accum);
+        assert!((out[0] - (0.75 * 32767.0) as i16).abs() <= 1);
+        assert!((out[1] - (-0.25 * 32767.0) as i16).abs() <= 1);
+        assert_eq!(out[2], i16::MAX);
+        assert_eq!(out[3], -i16::MAX);
+    }
+
+    #[test]
+    fn voice_tx_pipeline_accumulates_denoises_and_encodes() {
+        let mut pipe = VoiceTxPipeline::new(48_000, 1, 480, 2, 32_000, true).unwrap();
+        let frame = synth_sine(480, 48_000.0, 440.0, 8_000.0);
+        let mut out = [0u8; 1024];
+
+        assert_eq!(pipe.push_and_encode(&frame, &mut out).unwrap(), 0);
+        assert_eq!(pipe.buffered_frames(), 1);
+        let len = pipe.push_and_encode(&frame, &mut out).unwrap();
+        assert!(len > 2);
+        assert_eq!(pipe.buffered_frames(), 0);
+
+        assert_eq!(pipe.push_and_encode(&frame, &mut out).unwrap(), 0);
+        let flushed_len = pipe.flush_and_encode(&mut out).unwrap();
+        assert!(flushed_len > 2);
+        assert_eq!(pipe.flush_and_encode(&mut out).unwrap(), 0);
     }
 }
