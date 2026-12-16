@@ -69,9 +69,9 @@
     <string name="change_requires_reconnect">重新連線以套用新的設定。</string>
     <string name="first_run_generate_certificate">強烈建議產生憑證，部份伺服器需要憑證才能進行連線。</string>
     <string name="reconnect_dialog_message">你已連線至伺服器。確定要改為連線至這個伺服器嗎？</string>
-    <string name="mumlaConnected">Mumla 已連線</string>
-    <string name="mumlaConnecting">Mumla 正在連線中…</string>
-    <string name="mumlaDisconnected">Mumla 已離線</string>
+    <string name="mumlaConnected">RustPTT 已連線</string>
+    <string name="mumlaConnecting">RustPTT 正在連線中…</string>
+    <string name="mumlaDisconnected">RustPTT 已離線</string>
     <string name="connectionRefused">連線被拒</string>
     <string name="error_fetching_servers">無法接通伺服器\n請確認網際網路連線是否正常？</string>
     <string name="drawer_favorites">收藏</string>
@@ -131,7 +131,7 @@
     <string name="channel_edit">編輯頻道</string>
     <string name="tts_failed">無法啟動文字轉語音功能</string>
     <string name="mumble_url_parse_failed">Mumble URL 無效。</string>
-    <string name="first_run_generate_certificate_title">歡迎來到 Mumla</string>
+    <string name="first_run_generate_certificate_title">歡迎使用 RustPTT</string>
     <string name="generate">產生</string>
     <string name="invalid_password">密碼錯誤。</string>
     <string name="send_message">傳送訊息</string>

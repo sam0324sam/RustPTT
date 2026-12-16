@@ -1,10 +1,12 @@
-# Mumla PoC 對講機專用客製版 `v2.0.0`
+# RustPTT `v2.0.0` — 基於 Mumla 重構的 Rust 核心 PoC 對講機
 
-本專案基於開源 Android Mumble 客戶端 [Mumla](https://gitlab.com/quite/mumla)（搭配客製版 [sam0324sam/humla](https://github.com/sam0324sam/humla) Rust + 音訊/協定核心）深度改造，專為 **Android 實體按鍵 PoC 網路對講機**打造，並內建輕量級自架維運伺服器 **[Mumla Hub](tools/mumla-hub/README.md)**。
+> **RustPTT** 是一個基於開源 Android Mumble 客戶端 [Mumla](https://gitlab.com/quite/mumla)（與 [sam0324sam/humla](https://github.com/sam0324sam/humla)）深度重構的獨立衍生專案，依 **GPLv3** 授權開源發布（保留原專案版權聲明與來源致謝）。
+
+專為 **Android 實體按鍵 PoC 網路對講機**打造，將原版純 Java 加密、憑證與音訊層改為 **Rust 原生引擎＋AI 降噪＋通話零 GC 管線**，並內建輕量級自架維運伺服器 **[Mumla Hub](tools/mumla-hub/README.md)**。
 
 目標是把原本面向一般觸控手機的語音聊天 App，轉化成一台**「開機自動連線、放口袋盲操不誤觸、具商業無線電通話紀律、AI 即時降噪與零 GC 語音引擎、可遠端追蹤 GPS 軌跡與健康遙測，且可 OTA 自動更新」**的專業對講機系統。
 
-> 📥 **v2.0.0 正式版 / 最新版 APK 下載**：前往 [Releases (`dev-latest`)](https://github.com/sam0324sam/mumla/releases/tag/dev-latest) 下載 `mumla-latest-debug.apk`（內含 CI 驗證與 `SHA256` 校驗值）。
+> 📥 **v2.0.0 正式版 APK 下載**：前往 [Releases (`dev-latest`)](https://github.com/sam0324sam/mumla/releases/tag/dev-latest) 下載 `mumla-latest-debug.apk`（內含 CI 驗證與 `SHA256` 校驗值）。
 
 ---
 
