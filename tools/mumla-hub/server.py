@@ -51,7 +51,7 @@ ALLOW_SHARED_VIEW_TOKEN = os.environ.get("ALLOW_SHARED_VIEW_TOKEN", "false").str
 TRUST_PROXY_HEADERS = os.environ.get("TRUST_PROXY_HEADERS", "false").strip().lower() in ("1", "true", "yes")
 
 GITHUB_REPO = os.environ.get("GITHUB_REPO", "sam0324sam/RustPTT").strip()
-RELEASE_TAG = os.environ.get("RELEASE_TAG", "dev-latest").strip()
+RELEASE_TAG = os.environ.get("RELEASE_TAG", "latest").strip()
 GITHUB_READ_TOKEN = os.environ.get("GITHUB_READ_TOKEN", "").strip()
 CACHE_TTL_SEC = int(os.environ.get("CACHE_TTL_SEC", "120"))
 
@@ -422,7 +422,10 @@ def fetch_latest_release(force: bool = False) -> dict:
         if not force and _cached_release and (now - _cached_release_ts) < CACHE_TTL_SEC:
             return _cached_release
 
-        url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{RELEASE_TAG}"
+        if RELEASE_TAG.lower() == "latest":
+            url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+        else:
+            url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{RELEASE_TAG}"
         req = urllib.request.Request(url, headers=_github_headers(GITHUB_READ_TOKEN))
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8"))
