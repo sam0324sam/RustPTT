@@ -1,10 +1,28 @@
-# Mumla PoC 對講機專用客製版
+# Mumla PoC 對講機專用客製版 `v2.0.0`
 
-本專案基於開源 Android Mumble 客戶端 [Mumla](https://gitlab.com/quite/mumla)（搭配客製版 [sam0324sam/humla](https://github.com/sam0324sam/humla) 音訊/協定核心）深度改造，專為 **Android 實體按鍵 PoC 網路對講機**打造，並內建輕量級自架維運伺服器 **[Mumla Hub](tools/mumla-hub/README.md)**。
+本專案基於開源 Android Mumble 客戶端 [Mumla](https://gitlab.com/quite/mumla)（搭配客製版 [sam0324sam/humla](https://github.com/sam0324sam/humla) Rust + 音訊/協定核心）深度改造，專為 **Android 實體按鍵 PoC 網路對講機**打造，並內建輕量級自架維運伺服器 **[Mumla Hub](tools/mumla-hub/README.md)**。
 
-目標是把原本面向一般觸控手機的語音聊天 App，轉化成一台**「開機自動連線、放口袋盲操不誤觸、具商業無線電通話紀律、可遠端追蹤 GPS 軌跡與健康遙測，且可 OTA 自動更新」**的專業對講機系統。
+目標是把原本面向一般觸控手機的語音聊天 App，轉化成一台**「開機自動連線、放口袋盲操不誤觸、具商業無線電通話紀律、AI 即時降噪與零 GC 語音引擎、可遠端追蹤 GPS 軌跡與健康遙測，且可 OTA 自動更新」**的專業對講機系統。
 
-> 📥 **最新測試版 APK 直接下載**：前往 [Releases (`dev-latest`)](https://github.com/sam0324sam/mumla/releases/tag/dev-latest) 下載 `mumla-latest-debug.apk`（內含 CI 驗證與 `SHA256` 校驗值）。
+> 📥 **v2.0.0 正式版 / 最新版 APK 下載**：前往 [Releases (`dev-latest`)](https://github.com/sam0324sam/mumla/releases/tag/dev-latest) 下載 `mumla-latest-debug.apk`（內含 CI 驗證與 `SHA256` 校驗值）。
+
+---
+
+## v2.0.0 Rust 核心化效能與瘦身一覽
+
+將 OCB-AES128 加密、PKCS#12/X.509 憑證、Opus/Speex 編解碼、**48 kHz RNNoise AI 降噪**（`nnnoiseless`）整合為單一原生函式庫 `libmumla_native.so`，搭配語音熱路徑零 GC 與 `protobuf-javalite` 輕量化：
+
+| 優化項目 | v1.x（改 Rust 前基線） | **v2.0.0（Rust 核心＋零 GC）** | 優化幅度 |
+| :--- | :--- | :--- | :--- |
+| **OCB-AES128 加密效能（128 B 語音幀）** | Java JCA 實作（`27.60 ms` / 1萬次） | Rust fast-JNI 8-block（`7.02 ms` / 1萬次） | **快 `3.93 倍`**（x86_64 JVM 基準） |
+| **OCB-AES128 加密效能（512 B 負載）** | Java JCA 實作（`41.16 ms` / 1萬次） | Rust fast-JNI 8-block（`6.68 ms` / 1萬次） | **快 `6.16 倍`**（x86_64 JVM 基準） |
+| **語音降噪引擎** | 傳統頻譜減法（Speex / 系統硬體 NS） | **純 Rust RNNoise (`nnnoiseless 0.5.2`) 48 kHz AI 降噪** | **融合單次 JNI、10 ms 延遲、無 C++/ONNX 依賴** |
+| **語音熱路徑 GC 分配** | JavaCPP `Pointer`＋每包 `DatagramPacket`/`ByteBuffer`/`Result` | **TX 融合管線＋UDP 緩衝池＋原地 Varint/混音** | **通話期間核心熱路徑零 GC 分配** |
+| **實機 Native Heap（Anysecu G393）** | `38,284 KB`（熱機連線） | **`31,444 KB`**（`Java Heap 6,624 KB`） | **省下約 `6.8 MB` 原生記憶體** |
+| **APK 總體積（含雙 ABI `.so`）** | `10.06 MiB`（`10,544,310 B`） | **`6.45 MiB`（`6,765,773 B`）** | **縮減 `35.8%`（`-3.60 MiB`）** |
+| **DEX 結構與大小** | 雙 DEX（`classes.dex` + `classes2.dex`，`10.98 MB`） | **單一 `classes.dex`（`6.21 MB`）** | **消除 Multi-DEX，縮減約 `43%`** |
+| **語音提示音（94 個報時/音量/電量檔）** | 未壓縮 WAV（`2.52 MB`） | **MOP1 16 kHz Opus（`203 KB`）** | **縮減 `91.9%`** |
+| **移除肥大舊依賴** | `humla-spongycastle` + `JavaCPP 0.7` + `protobuf-java` | **純 Rust `mumla-cert` / `mumla-audio` + `protobuf-javalite`** | **單一 `libmumla_native.so` 全包** |
 
 ---
 
@@ -22,7 +40,7 @@
 | **省電與穩定度** | 麥克風長駐、熱路徑 GC 高、弱網易假連線 | **3 秒無鎖麥克風休眠 + 動態 Ping (Wi-Fi 45s / 4G 25s) + TCP Ping Watchdog + UDP 滑動視窗 fallback + 斷線常駐 FGS 保活** |
 | **可觀測性與維運** | 僅本地除錯，難追蹤現場異常 | **輕量 `TelemetryStore`（<32KB 環形緩衝）+ `HumlaCoreMetrics`** 隨心跳上報 `/api/health`，搭配自動 Crash 補傳與一鍵上傳 Log / OTA 更新 |
 | **小螢幕顯示與選單** | 面向高解析度手機，細體字糊成灰塊、選項繁雜 | **自動低解析度清晰模式（Cubic-11 像素字型 + 純黑高對比 + Adreno 軟體渲染防花屏）＋精簡防呆 PoC 設定（鎖定安全預設值）** |
-| **開機自啟與體積** | 需手動啟動、含舊編解碼與 30+ 語系 (~17.3 MB) | **開機自動啟動並自動連線**；純 Opus 核心 + 依賴瘦身 + R8 壓縮（APK 約 **10.0 MB**，含繁中字型與語音包） |
+| **開機自啟與體積** | 需手動啟動、含舊編解碼與 30+ 語系 (~17.3 MB) | **開機自動啟動並自動連線**；純 Rust 核心 + 依賴瘦身 + R8 壓縮（APK 僅 **6.45 MiB**，含繁中字型與語音包） |
 | **編譯與品質護欄** | 需本機 Android Studio / Gradle | **GitHub Actions 自動跑 61 項單元測試 + Lint 後雲端編譯發布** ＋手機 Termux/ADB 遠端除錯指引 |
 
 ---
@@ -109,7 +127,7 @@
   * **Anysecu** 系列 Android 4G PoC 網路對講機（實測驗證機型：**Anysecu G393** / `msm8909go` Android 8.1 Go，亦相容採用高通平台、具實體側邊 PTT 鍵與 `unipro.hotkey.ptt.*` / `android.intent.action.PTT.*` 廣播的 W2Plus / W7 等同架構機種）。
 * **其他相容裝置**：
   * 各類具備實體 PTT 鍵的 **Android PoC 網路對講機 / 三防手機**。
-  * 一般 **Android 5.0（API 21）以上智慧型手機**：可與對講機同頻道互通並開啟 `/map` 查看全員即時位置。
+  * 一般 **Android 8.0（API 26）以上智慧型手機**：可與對講機同頻道互通並開啟 `/map` 查看全員即時位置。
 * **網路模式**：
   * 支援 **4G/5G SIM 卡**，亦完整支援 **純 Wi-Fi（免插 SIM 卡）** 連手機熱點或場域 Wi-Fi 運作。
 

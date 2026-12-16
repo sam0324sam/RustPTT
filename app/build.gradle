@@ -61,11 +61,6 @@ android {
         buildConfig = true
     }
 
-    def gitDescribe = providers.exec {
-        // Need --always because there are no tags in gitlab ci (right?)
-        commandLine "git", "describe", "--tags", "--match", "[0-9]*.[0-9]*.[0-9]*", "--always"
-    }.standardOutput.asText.get().trim()
-
     def gitSha = providers.exec {
         commandLine "git", "rev-parse", "--short=7", "HEAD"
     }.standardOutput.asText.get().trim()
@@ -78,8 +73,6 @@ android {
         commandLine "git", "log", "-1", "--format=%ct"
     }.standardOutput.asText.get().trim().toLong() * 1000L
 
-    def baseVersionTag = gitDescribe.split("-")[0]
-
     defaultConfig {
         minSdkVersion 26
         targetSdk 36
@@ -87,7 +80,7 @@ android {
         applicationId "se.lublin.mumla"
         // Auto-incrementing versionCode per git commit for seamless OTA upgrades
         versionCode 3070300 + gitCommitCount
-        versionName "${baseVersionTag}-poc.${gitCommitCount}-${gitSha}"
+        versionName "2.0.0"
 
         // Target real ARM walkie-talkies (armeabi-v7a) and modern ARM64 phones; strip ~4MB x86/x86_64 emulator libs
         ndk {
@@ -98,7 +91,7 @@ android {
         resourceConfigurations += ['zh-rTW', 'en']
 
         buildConfigField "long", "TIMESTAMP", gitCommitTimestampMs + "L"
-        buildConfigField "String", "VERSIONTAG", "\"" + gitDescribe.split("-")[0] + "\""
+        buildConfigField "String", "VERSIONTAG", "\"2.0.0\""
         buildConfigField "String", "GIT_SHA", "\"" + gitSha + "\""
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
