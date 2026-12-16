@@ -7,6 +7,7 @@
 # 1. JavaCPP & Native Audio Codecs (Opus / Speex JNI bindings & Platform annotations)
 -keep class com.googlecode.javacpp.** { *; }
 -keep class se.lublin.humla.audio.javacpp.** { *; }
+-keep class se.lublin.humla.net.OcbAes128Native { *; }
 -keep @com.googlecode.javacpp.annotation.Platform class * { *; }
 -keepclasseswithmembernames class * {
     native <methods>;

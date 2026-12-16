@@ -1,0 +1,44 @@
+{
+  "unit": "src/main/java/se/lublin/humla/net/OcbAes128Core.java",
+  "files": 1,
+  "fingerprint": "8c3d904190410ddc",
+  "file_sha256": {
+    "src/main/java/se/lublin/humla/net/OcbAes128Core.java": "f5c32db59301fde3aade59cdbe1c2bf91054952836df6d9dbf365398306347e6"
+  },
+  "closure": 2,
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": null
+  },
+  "cases": 348,
+  "cases_hash": "e5c863f319023f28",
+  "generated": 464,
+  "dropped": 0,
+  "inapplicable": 116,
+  "explored": [],
+  "sources": true,
+  "runtime": {
+    "program": "java",
+    "version": "openjdk version \"21.0.9\" 2025-10-21 LTS"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/ocb-aes128-rs",
+      "--inputs",
+      "rust/ocb-aes128-rs/inputs.jsonl"
+    ],
+    "cwd": "../.."
+  }
+}

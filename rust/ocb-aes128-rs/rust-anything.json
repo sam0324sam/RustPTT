@@ -1,0 +1,83 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../ocb-aes128-ref",
+  "unit": "src/main/java/se/lublin/humla/net/OcbAes128Core.java",
+  "language": "java",
+  "kind": "ffi",
+  "crate_name": "ocb-aes128-rs",
+  "exports": [
+    {
+      "name": "ocbEncrypt",
+      "file": "src/main/java/se/lublin/humla/net/OcbAes128Core.java",
+      "line": 76,
+      "params": [
+        {
+          "name": "key",
+          "ts_type": "int[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "int[]"
+        },
+        {
+          "name": "nonce",
+          "ts_type": "int[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "int[]"
+        },
+        {
+          "name": "plain",
+          "ts_type": "int[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "int[]"
+        }
+      ],
+      "returns": "int[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int[]",
+      "prototype": "se.lublin.humla.net.OcbAes128Core.ocbEncrypt(int[] key, int[] nonce, int[] plain)"
+    },
+    {
+      "name": "ocbDecrypt",
+      "file": "src/main/java/se/lublin/humla/net/OcbAes128Core.java",
+      "line": 139,
+      "params": [
+        {
+          "name": "key",
+          "ts_type": "int[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "int[]"
+        },
+        {
+          "name": "nonce",
+          "ts_type": "int[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "int[]"
+        },
+        {
+          "name": "ciphertext",
+          "ts_type": "int[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "int[]"
+        }
+      ],
+      "returns": "int[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int[]",
+      "prototype": "se.lublin.humla.net.OcbAes128Core.ocbDecrypt(int[] key, int[] nonce, int[] ciphertext)"
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "allocator": "rusty_alloc"
+}

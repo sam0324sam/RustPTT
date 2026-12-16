@@ -81,7 +81,7 @@ android {
     def baseVersionTag = gitDescribe.split("-")[0]
 
     defaultConfig {
-        minSdkVersion 21
+        minSdkVersion 26
         targetSdk 36
 
         applicationId "se.lublin.mumla"
@@ -143,6 +143,11 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             versionNameSuffix "-debug"
             signingConfig = signingConfigs.debug
+        }
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
         }
     }
     lint {

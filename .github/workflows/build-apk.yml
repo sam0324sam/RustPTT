@@ -46,6 +46,19 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install rust-anything CLI
+        run: npm install -g rust-anything
+
+      - name: Build host Rust library and run rust-anything gate
+        run: |
+          cargo build --release --manifest-path rust/ocb-aes128-rs/Cargo.toml
+          rust-anything gate rust/ocb-aes128-rs
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -81,6 +94,30 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      - name: Set up Rust toolchain (Android targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-linux-androideabi,aarch64-linux-android
+
+      - name: Install rust-anything CLI
+        run: npm install -g rust-anything
+
+      - name: Ensure Android NDK is available
+        run: |
+          if [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -d "$ANDROID_NDK_LATEST_HOME" ]; then
+            echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          elif [ -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk" ] && [ -n "$(ls -A "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk" 2>/dev/null)" ]; then
+            LATEST_NDK=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk"/* | sort -V | tail -n 1)
+            echo "ANDROID_NDK_HOME=$LATEST_NDK" >> "$GITHUB_ENV"
+          else
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.3.13750724"
+            echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.3.13750724" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Android Rust native libraries
+        run: |
+          rust-anything build rust/ocb-aes128-rs --profile android --abi armeabi-v7a --abi arm64-v8a --api 26 --jni-libs app/src/main/jniLibs
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
