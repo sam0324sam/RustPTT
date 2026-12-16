@@ -147,13 +147,10 @@ public class MumlaService extends HumlaService implements
 
     // Time-Out Timer (TOT 60s)
     private static final long TOT_TIMEOUT_MS = 60000;
-    // Keep mic TX open briefly after PTT release so the 40ms roger beep is transmitted to receivers
-    private static final long PTT_RELEASE_TONE_TX_TAIL_MS = 180L;
-    private boolean mPendingReleaseStop = false;
-    private final Runnable mDelayedReleaseStopRunnable = () -> {
-        mPendingReleaseStop = false;
-        stopTalkingAndCleanup();
-    };
+    // Brief guard so the transmitter's own 100ms DMR permit tone does not leak into the mic
+    private static final long PERMIT_TONE_MIC_GUARD_MS = 100L;
+    private boolean mPendingPermitTx = false;
+    private final Set<Integer> mActiveRemoteSpeakers = new HashSet<>();
     private final Runnable mTotRunnable = new Runnable() {
         @Override
         public void run() {
@@ -167,6 +164,18 @@ public class MumlaService extends HumlaService implements
                 showFloorBusyToast("發話超時 (60s) 強制切斷");
             }
         }
+    };
+    private final Runnable mDelayedPermitTxRunnable = () -> {
+        if (!mPendingPermitTx) return;
+        mPendingPermitTx = false;
+        if (!isConnected()) return;
+        setTalkingState(true);
+        if (!mPttWatchdogHeld) {
+            mPttWatchdogHeld = true;
+            TelemetryStore.getInstance(this).startMainLooperWatchdog();
+        }
+        mUiHandler.removeCallbacks(mTotRunnable);
+        mUiHandler.postDelayed(mTotRunnable, TOT_TIMEOUT_MS);
     };
 
     private final HumlaObserver mObserver = new HumlaObserver() {
@@ -207,6 +216,7 @@ public class MumlaService extends HumlaService implements
 
         @Override
         public void onDisconnected(HumlaException e) {
+            mActiveRemoteSpeakers.clear();
             stopTalkingAndCleanup();
 
             TelemetryStore telemetry = TelemetryStore.getInstance(MumlaService.this);
@@ -349,7 +359,9 @@ public class MumlaService extends HumlaService implements
                         user.getChannel().getId() == currentChannel.getId()) {
                     if (user.getTalkState() != TalkState.PASSIVE) {
                         // Someone else is speaking in our channel -> yield floor immediately!
-                        if (isTalking()) {
+                        boolean firstRemoteSpeaker = mActiveRemoteSpeakers.add(user.getSession())
+                                && mActiveRemoteSpeakers.size() == 1;
+                        if (isTalking() || mPendingPermitTx) {
                             Log.w(TAG, "Floor conflict detected! Yielding floor to remote user: " + user.getName());
                             TelemetryStore telemetry = TelemetryStore.getInstance(MumlaService.this);
                             telemetry.incrementCounter("ptt_floor_yield_total");
@@ -359,10 +371,17 @@ public class MumlaService extends HumlaService implements
                                 mPttSoundManager.playBusyTone();
                             }
                             showFloorBusyToast("搶MIC失敗，頻道已被佔用");
+                        } else if (firstRemoteSpeaker && mPTTSoundEnabled && mPttSoundManager != null) {
+                            mPttSoundManager.playIncomingStartTone();
                         }
                     } else {
-                        // Remote speaker stopped speaking -> record floor release cooldown time
+                        // Remote speaker stopped speaking -> record floor release cooldown & play clean local roger beep
                         mLastIncomingVoiceEndTime = SystemClock.elapsedRealtime();
+                        boolean wasActive = mActiveRemoteSpeakers.remove(user.getSession());
+                        if (wasActive && mActiveRemoteSpeakers.isEmpty() && !isTalking()
+                                && mPTTSoundEnabled && mPttSoundManager != null) {
+                            mPttSoundManager.playReleaseTone();
+                        }
                     }
                 }
             }
@@ -893,80 +912,55 @@ public class MumlaService extends HumlaService implements
             return;
         }
 
-        // 3. Grant talk permit
-        if (mPendingReleaseStop) {
-            if (mUiHandler != null) {
-                mUiHandler.removeCallbacks(mDelayedReleaseStopRunnable);
-            }
-            mPendingReleaseStop = false;
-        }
-        if (!isTalking()) {
+        // 3. Grant talk permit (play local permit tone cleanly before opening mic)
+        if (!isTalking() && !mPendingPermitTx) {
             if (mVoiceAnnouncementPlayer != null) {
                 mVoiceAnnouncementPlayer.stop();
             }
             if (mPttSoundManager != null) {
                 mPttSoundManager.stopAllActiveTones();
             }
-            setTalkingState(true);
-            if (!mPttWatchdogHeld) {
-                mPttWatchdogHeld = true;
-                telemetry.startMainLooperWatchdog();
-            }
             telemetry.incrementCounter("ptt_granted_total");
             telemetry.recordLatencyMs("ptt_keydown_to_tx_ms", SystemClock.elapsedRealtime() - pttStartMs);
 
-            if (mPttSoundManager != null) {
+            if (mPTTSoundEnabled && mPttSoundManager != null && mUiHandler != null) {
                 mPttSoundManager.playPermitTone();
+                mPendingPermitTx = true;
+                mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
+                mUiHandler.postDelayed(mDelayedPermitTxRunnable, PERMIT_TONE_MIC_GUARD_MS);
+                Log.i(TAG, "PTT granted: Playing local DMR permit tone (" + PERMIT_TONE_MIC_GUARD_MS + "ms guard before TX)");
+            } else {
+                setTalkingState(true);
+                if (!mPttWatchdogHeld) {
+                    mPttWatchdogHeld = true;
+                    telemetry.startMainLooperWatchdog();
+                }
+                mUiHandler.removeCallbacks(mTotRunnable);
+                mUiHandler.postDelayed(mTotRunnable, TOT_TIMEOUT_MS);
+                Log.i(TAG, "PTT granted: Transmitting immediately (TOT 60s started)");
             }
-            mUiHandler.removeCallbacks(mTotRunnable);
-            mUiHandler.postDelayed(mTotRunnable, TOT_TIMEOUT_MS);
-            Log.i(TAG, "PTT granted: Transmitting and played DMR permit tone (TOT 60s started)");
-        } else {
-            // Re-pressed during release tail: keep transmitting seamlessly
-            if (mPttSoundManager != null) {
-                mPttSoundManager.playPermitTone();
-            }
-            mUiHandler.removeCallbacks(mTotRunnable);
-            mUiHandler.postDelayed(mTotRunnable, TOT_TIMEOUT_MS);
         }
     }
 
     @Override
     public void onTalkKeyUp() {
         Log.d(TAG, "onTalkKeyUp triggered");
-        boolean wasTalking = isTalking();
-        if (wasTalking && !mPendingReleaseStop) {
-            if (mUiHandler != null) {
-                mUiHandler.removeCallbacks(mTotRunnable);
-            }
-            if (mPttDebouncer != null) {
-                mPttDebouncer.clearPressedState();
-            }
-            if (mPttSoundManager != null) {
-                mPttSoundManager.playReleaseTone();
-            }
-            mPendingReleaseStop = true;
-            if (mUiHandler != null) {
-                mUiHandler.removeCallbacks(mDelayedReleaseStopRunnable);
-                mUiHandler.postDelayed(mDelayedReleaseStopRunnable, PTT_RELEASE_TONE_TX_TAIL_MS);
-            } else {
-                mPendingReleaseStop = false;
-                stopTalkingAndCleanup();
-            }
-            Log.i(TAG, "PTT released: Playing roger tone over TX tail (" + PTT_RELEASE_TONE_TX_TAIL_MS + "ms) before closing mic");
-        } else if (!mPendingReleaseStop) {
-            stopTalkingAndCleanup();
+        boolean wasActive = isTalking() || mPendingPermitTx;
+        stopTalkingAndCleanup();
+        if (wasActive && mPTTSoundEnabled && mPttSoundManager != null) {
+            mPttSoundManager.playReleaseTone();
         }
+        Log.i(TAG, "PTT released: TX stopped immediately and played local roger tone");
     }
 
     /**
      * Unified cleanup whenever PTT transmission ends (normal release, TOT timeout, floor yield, or disconnect).
      */
     private void stopTalkingAndCleanup() {
-        mPendingReleaseStop = false;
+        mPendingPermitTx = false;
         if (mUiHandler != null) {
             mUiHandler.removeCallbacks(mTotRunnable);
-            mUiHandler.removeCallbacks(mDelayedReleaseStopRunnable);
+            mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
         }
         if (mPttDebouncer != null) {
             mPttDebouncer.clearPressedState();

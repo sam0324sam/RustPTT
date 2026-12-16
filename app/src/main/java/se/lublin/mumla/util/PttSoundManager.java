@@ -29,7 +29,7 @@ public class PttSoundManager {
     }
 
     private enum ResidentSlot {
-        PERMIT, BUSY, RELEASE
+        PERMIT, BUSY, RELEASE, INCOMING
     }
 
     private final Handler mCleanupHandler;
@@ -39,9 +39,11 @@ public class PttSoundManager {
     private short[] mPermitSamples;
     private short[] mBusySamples;
     private short[] mReleaseSamples;
+    private short[] mIncomingSamples;
     private AudioTrack mPermitTrack;
     private AudioTrack mBusyTrack;
     private AudioTrack mReleaseTrack;
+    private AudioTrack mIncomingTrack;
 
     // Infrequent tones stored as lightweight PCM arrays and played via a single shared track
     private short[] mLockSamples;
@@ -53,6 +55,7 @@ public class PttSoundManager {
     private long mPermitGen = 0;
     private long mBusyGen = 0;
     private long mReleaseGen = 0;
+    private long mIncomingGen = 0;
     private long mAuxGen = 0;
     private boolean mReleased = false;
 
@@ -79,6 +82,7 @@ public class PttSoundManager {
             short[] permitSamples = generateDualTone(900, 50, 1200, 50, PERMIT_TONE_AMPLITUDE);
             short[] busySamples = generateChirp(320, 90, 30, 260, 120, BUSY_TONE_AMPLITUDE);
             short[] releaseSamples = generateTone(650, 40, RELEASE_TONE_AMPLITUDE);
+            short[] incomingSamples = generateTone(1050, 35, 1900);
             short[] lockSamples = generateChirp(1200, 70, 25, 800, 100, LOCK_TONE_AMPLITUDE);
             short[] unlockAckSamples = generateChirp(800, 60, 25, 1200, 90, UNLOCK_ACK_AMPLITUDE);
             short[] totWarningSamples = generateTripleBeep(1000, 80, 40, TOT_WARNING_AMPLITUDE);
@@ -90,6 +94,7 @@ public class PttSoundManager {
                 if (mPermitSamples == null) mPermitSamples = permitSamples;
                 if (mBusySamples == null) mBusySamples = busySamples;
                 if (mReleaseSamples == null) mReleaseSamples = releaseSamples;
+                if (mIncomingSamples == null) mIncomingSamples = incomingSamples;
                 if (mLockSamples == null) mLockSamples = lockSamples;
                 if (mUnlockAckSamples == null) mUnlockAckSamples = unlockAckSamples;
                 if (mTotWarningSamples == null) mTotWarningSamples = totWarningSamples;
@@ -97,6 +102,7 @@ public class PttSoundManager {
                 if (mPermitTrack == null) mPermitTrack = createTrack(mPermitSamples);
                 if (mBusyTrack == null) mBusyTrack = createTrack(mBusySamples);
                 if (mReleaseTrack == null) mReleaseTrack = createTrack(mReleaseSamples);
+                if (mIncomingTrack == null) mIncomingTrack = createTrack(mIncomingSamples);
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to initialize PttSoundManager AudioTracks asynchronously", e);
@@ -250,6 +256,17 @@ public class PttSoundManager {
         scheduleResidentStop(ResidentSlot.RELEASE, gen, durationMs(mReleaseSamples) + TRACK_STOP_MARGIN_MS);
     }
 
+    public synchronized void playIncomingStartTone() {
+        if (mReleased) return;
+        if (mIncomingSamples == null) {
+            mIncomingSamples = generateTone(1050, 35, 1900);
+        }
+        long gen = ++mIncomingGen;
+        notifyLocalSound(durationMs(mIncomingSamples) + LOCAL_SOUND_GUARD_MARGIN_MS);
+        mIncomingTrack = playTrackWithRecovery(mIncomingTrack, mIncomingSamples);
+        scheduleResidentStop(ResidentSlot.INCOMING, gen, durationMs(mIncomingSamples) + TRACK_STOP_MARGIN_MS);
+    }
+
     public synchronized void playLockTone() {
         if (mReleased) return;
         if (mLockSamples == null) {
@@ -278,10 +295,12 @@ public class PttSoundManager {
         mPermitGen++;
         mBusyGen++;
         mReleaseGen++;
+        mIncomingGen++;
         mAuxGen++;
         stopTrackQuietly(mPermitTrack);
         stopTrackQuietly(mBusyTrack);
         stopTrackQuietly(mReleaseTrack);
+        stopTrackQuietly(mIncomingTrack);
         releaseTrack(mAuxTrack);
         mAuxTrack = null;
     }
@@ -321,6 +340,9 @@ public class PttSoundManager {
                 break;
             case RELEASE:
                 if (mReleaseGen == gen) stopTrackQuietly(mReleaseTrack);
+                break;
+            case INCOMING:
+                if (mIncomingGen == gen) stopTrackQuietly(mIncomingTrack);
                 break;
         }
     }
@@ -378,6 +400,7 @@ public class PttSoundManager {
         mPermitGen++;
         mBusyGen++;
         mReleaseGen++;
+        mIncomingGen++;
         mAuxGen++;
         mCleanupHandler.removeCallbacksAndMessages(null);
         releaseTrack(mPermitTrack);
@@ -386,6 +409,8 @@ public class PttSoundManager {
         mBusyTrack = null;
         releaseTrack(mReleaseTrack);
         mReleaseTrack = null;
+        releaseTrack(mIncomingTrack);
+        mIncomingTrack = null;
         releaseTrack(mAuxTrack);
         mAuxTrack = null;
     }
