@@ -8,7 +8,7 @@ use crate::{
     JITTER_BUFFER_GET_AVAILABLE_COUNT, JITTER_BUFFER_OK, JITTER_BUFFER_SET_MARGIN, JitterBuffer,
     OpusDecoder, RNNOISE_FRAME_SIZE, RnnoiseDenoiser, mix_float_to_short, packet_get_nb_frames,
     packet_get_samples_per_frame, parse_mumble_varint,
-    tx_dsp::{BiquadFilter, VoiceAgcLimiter},
+    tx_dsp::{BiquadFilter, VoiceAgcLimiter, is_pure_tone_frame},
 };
 
 const SAMPLE_RATE: i32 = 48_000;
@@ -315,7 +315,10 @@ impl RxPostProcessor {
         self.hpf_100hz.process_in_place(pcm);
         let mut vad_prob = 1.0f32;
         let pcm_len = pcm.len();
-        if self.denoise_enabled && pcm_len.is_multiple_of(RNNOISE_FRAME_SIZE) {
+        if self.denoise_enabled
+            && pcm_len.is_multiple_of(RNNOISE_FRAME_SIZE)
+            && !is_pure_tone_frame(pcm)
+        {
             let mut dry_buf = [0i16; 960];
             let has_dry = pcm_len <= dry_buf.len();
             if has_dry {

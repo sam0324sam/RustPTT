@@ -4,6 +4,25 @@
 //! - VAD-gated Soft Noise Gate (-18 dB attenuation during non-speech residual noise)
 //! - VAD-gated smooth RMS Auto-Gain Control + soft-knee peak limiter (prevents pumping & clipping)
 
+/// Detects stationary narrowband sine tones (e.g., DMR permit / roger beeps whose
+/// crest factor `peak / rms ≈ 1.414`) so neural denoisers do not mistake them for noise.
+pub fn is_pure_tone_frame(samples: &[i16]) -> bool {
+    if samples.is_empty() {
+        return false;
+    }
+    let mut sum_sq = 0.0f32;
+    let mut peak = 0.0f32;
+    for &s in samples.iter() {
+        let v = f32::from(s).abs();
+        sum_sq += v * v;
+        if v > peak {
+            peak = v;
+        }
+    }
+    let rms = (sum_sq / samples.len() as f32).sqrt();
+    rms >= 450.0 && (peak / rms) < 1.95
+}
+
 /// Generic Direct Form II Transposed 2nd-order Biquad filter.
 #[derive(Clone, Debug)]
 pub struct BiquadFilter {
@@ -402,5 +421,19 @@ mod tests {
             guard.process_in_place(&mut speech);
         }
         assert!(guard.wind_blend() < 0.15, "expected wind guard relaxed on speech, blend={}", guard.wind_blend());
+    }
+
+    #[test]
+    fn pure_tone_detector_matches_beeps_and_rejects_speech_pulses() {
+        let roger_beep = synth_sine(480, 48_000.0, 650.0, 2_700.0);
+        assert!(is_pure_tone_frame(&roger_beep), "650 Hz roger beep should bypass RNNoise");
+
+        let mut speech_like = vec![0i16; 480];
+        for (i, s) in speech_like.iter_mut().enumerate() {
+            let env = if i % 120 < 20 { 1.0 } else { 0.15 };
+            let theta = 2.0 * std::f32::consts::PI * 300.0 * (i as f32) / 48_000.0;
+            *s = (theta.sin() * 8_000.0 * env) as i16;
+        }
+        assert!(!is_pure_tone_frame(&speech_like), "impulsive speech must not be treated as pure tone");
     }
 }

@@ -6,7 +6,10 @@ pub mod tx_dsp;
 use std::ffi::{c_char, c_float, c_int};
 use std::ptr::NonNull;
 
-use tx_dsp::{AdaptiveWindGuard, BiquadFilter, HighPassFilter80Hz, VadSoftNoiseGate, VoiceAgcLimiter};
+use tx_dsp::{
+    AdaptiveWindGuard, BiquadFilter, HighPassFilter80Hz, VadSoftNoiseGate, VoiceAgcLimiter,
+    is_pure_tone_frame,
+};
 
 pub const OPUS_OK: i32 = 0;
 pub const OPUS_BAD_ARG: i32 = -1;
@@ -951,9 +954,10 @@ impl VoiceTxPipeline {
         if let Some(ref mut hpf) = self.hpf {
             hpf.process_in_place(dst);
         }
+        let is_tone = is_pure_tone_frame(dst);
         let mut wind_blend = 0.0f32;
         let mut speech_rms = 0.0f32;
-        if let Some(ref mut wg) = self.wind_guard {
+        if !is_tone && let Some(ref mut wg) = self.wind_guard {
             wg.process_in_place(dst);
             wind_blend = wg.wind_blend();
             speech_rms = wg.last_high_rms();
@@ -965,7 +969,7 @@ impl VoiceTxPipeline {
             dry_hpf[..dst_len].copy_from_slice(dst);
         }
         let mut vad_prob = 1.0f32;
-        if let Some(ref mut dn) = self.denoiser {
+        if !is_tone && let Some(ref mut dn) = self.denoiser {
             vad_prob = dn.process_in_place(dst)?;
             // During strong wind blasts, blend 25% of >180Hz HPF speech back in so RNNoise
             // cannot over-suppress vocal formants into silence.
@@ -976,12 +980,12 @@ impl VoiceTxPipeline {
                 }
             }
         }
-        let effective_vad = if wind_blend > 0.30 && speech_rms >= 320.0 {
+        let effective_vad = if is_tone || (wind_blend > 0.30 && speech_rms >= 320.0) {
             vad_prob.max(0.55)
         } else {
             vad_prob
         };
-        if let Some(ref mut gate) = self.noise_gate {
+        if !is_tone && let Some(ref mut gate) = self.noise_gate {
             gate.process_in_place_with_energy(dst, effective_vad, speech_rms);
         }
         if let Some(ref mut eq) = self.presence_eq {
