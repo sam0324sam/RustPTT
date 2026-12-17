@@ -77,7 +77,8 @@ public class OpusEncoder implements IEncoder {
             }
             throw new NativeAudioException("Opus encoder initialization failed with error: " + error[0]);
         }
-        NativeAudio.opusEncoderCtlSetInt(mHandle, NativeAudio.OPUS_SET_VBR_REQUEST, 0);
+        // VBR: better speech quality than CBR at the same average bitrate (matches the Rust TX pipeline).
+        NativeAudio.opusEncoderCtlSetInt(mHandle, NativeAudio.OPUS_SET_VBR_REQUEST, 1);
         NativeAudio.opusEncoderCtlSetInt(mHandle, NativeAudio.OPUS_SET_BITRATE_REQUEST, bitrate);
         // Tuned for low-end ARM (msm8909go) PoC voice transmission: lower CPU load + packet-loss resilience
         NativeAudio.opusEncoderCtlSetInt(mHandle, NativeAudio.OPUS_SET_COMPLEXITY_REQUEST, 4);

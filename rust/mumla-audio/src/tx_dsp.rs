@@ -1,8 +1,10 @@
-//! Pure-Rust TX & RX voice conditioning DSP:
+//! Minimal pure-Rust TX & RX voice conditioning DSP.
+//!
+//! Neural denoising and loudness normalisation live on RustPTT-Server (DeepFilterNet3-LL), so the
+//! walkie-talkie keeps only stateless/linear protection stages that never pump or lift the noise floor:
 //! - 2nd-order Butterworth High-Pass Filter (80 Hz TX wind/rumble; 100 Hz RX small-speaker protection)
-//! - 2nd-order Biquad Peaking EQ (~2.8–2.9 kHz presence boost for consonant intelligibility)
-//! - VAD-gated Soft Noise Gate (-18 dB attenuation during non-speech residual noise)
-//! - VAD-gated smooth RMS Auto-Gain Control + soft-knee peak limiter (prevents pumping & clipping)
+//! - Adaptive wind guard (180 Hz HPF crossfaded in only during low-band wind blasts)
+//! - Transparent unity-gain soft-knee peak limiter (ceiling -1 dBFS, linear below -4 dBFS)
 
 /// Detects stationary narrowband sine tones (e.g., DMR permit / roger beeps whose
 /// crest factor `peak / rms ≈ 1.414`) so neural denoisers do not mistake them for noise.
@@ -51,27 +53,6 @@ impl BiquadFilter {
             b2: ((1.0 + cos_w0) * 0.5) * a0_inv,
             a1: (-2.0 * cos_w0) * a0_inv,
             a2: (1.0 - alpha) * a0_inv,
-            z1: 0.0,
-            z2: 0.0,
-        }
-    }
-
-    /// 2nd-order Peaking EQ filter (Audio EQ Cookbook) for consonant presence boost.
-    pub fn peaking_eq(sample_rate: f32, center_hz: f32, q: f32, gain_db: f32) -> Self {
-        let a = 10.0f32.powf(gain_db / 40.0);
-        let w0 = 2.0 * std::f32::consts::PI * (center_hz / sample_rate.max(8_000.0));
-        let cos_w0 = w0.cos();
-        let sin_w0 = w0.sin();
-        let alpha = sin_w0 / (2.0 * q.max(0.1));
-        let a0 = 1.0 + alpha / a;
-        let a0_inv = 1.0 / a0;
-
-        Self {
-            b0: (1.0 + alpha * a) * a0_inv,
-            b1: (-2.0 * cos_w0) * a0_inv,
-            b2: (1.0 - alpha * a) * a0_inv,
-            a1: (-2.0 * cos_w0) * a0_inv,
-            a2: (1.0 - alpha / a) * a0_inv,
             z1: 0.0,
             z2: 0.0,
         }
@@ -182,136 +163,38 @@ impl AdaptiveWindGuard {
     }
 }
 
-/// VAD + speech-band energy gated smooth noise gate: attenuates idle residual hiss
-/// without cutting off speech when strong wind suppresses neural VAD probability.
-pub struct VadSoftNoiseGate {
-    gain: f32,
-    floor_gain: f32,
+/// Soft-knee start of the transparent peak limiter (normalised full scale, ≈ -4 dBFS).
+pub const SOFT_LIMIT_KNEE: f32 = 0.631;
+/// Asymptotic output ceiling of the peak limiter (normalised full scale, -1 dBFS).
+pub const SOFT_LIMIT_CEIL: f32 = 0.891;
+
+/// Transparent, stateless, unity-gain soft-knee peak limiter on a normalised (`±1.0` = full scale)
+/// sample. Samples below the knee pass bit-exact, so it can never raise the noise floor or pump;
+/// peaks above the knee are compressed smoothly toward (but never past) the -1 dBFS ceiling.
+#[inline]
+pub fn soft_limit(x: f32) -> f32 {
+    let abs = x.abs();
+    if abs <= SOFT_LIMIT_KNEE {
+        return x;
+    }
+    let headroom = SOFT_LIMIT_CEIL - SOFT_LIMIT_KNEE;
+    let excess = (abs - SOFT_LIMIT_KNEE) / headroom;
+    (SOFT_LIMIT_KNEE + headroom * (excess / (1.0 + excess))).copysign(x)
 }
 
-impl Default for VadSoftNoiseGate {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl VadSoftNoiseGate {
-    pub fn new() -> Self {
-        Self {
-            gain: 1.0,
-            floor_gain: 0.35, // ~ -9 dB gentle floor so voice tails never vanish
-        }
-    }
-
-    pub fn current_gain(&self) -> f32 {
-        self.gain
-    }
-
-    pub fn process_in_place(&mut self, samples: &mut [i16], vad_prob: f32) {
-        self.process_in_place_with_energy(samples, vad_prob, 0.0);
-    }
-
-    pub fn process_in_place_with_energy(
-        &mut self,
-        samples: &mut [i16],
-        vad_prob: f32,
-        speech_band_rms: f32,
-    ) {
-        if samples.is_empty() {
-            return;
-        }
-        let target = if vad_prob >= 0.22 || speech_band_rms >= 320.0 {
-            1.0
-        } else if vad_prob < 0.14 {
-            self.floor_gain
-        } else {
-            self.gain
-        };
-        let alpha = if target > self.gain { 0.50 } else { 0.08 };
-        let start_gain = self.gain;
-        self.gain += alpha * (target - self.gain);
-        let end_gain = self.gain;
-        let n = samples.len() as f32;
-        for (i, s) in samples.iter_mut().enumerate() {
-            let g = start_gain + (end_gain - start_gain) * (i as f32 / n);
-            *s = (f32::from(*s) * g)
-                .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
-                .round() as i16;
-        }
+/// Applies [`soft_limit`] to 16-bit PCM in place.
+pub fn soft_limit_i16_in_place(samples: &mut [i16]) {
+    const SCALE: f32 = 32_768.0;
+    for s in samples.iter_mut() {
+        let y = soft_limit(f32::from(*s) / SCALE) * SCALE;
+        *s = y.clamp(f32::from(i16::MIN), f32::from(i16::MAX)).round() as i16;
     }
 }
 
-/// VAD-gated smooth AGC + soft peak limiter operating on 10 ms frames.
-pub struct VoiceAgcLimiter {
-    gain: f32,
-    target_rms: f32,
-    min_gain: f32,
-    max_gain: f32,
-}
-
-impl Default for VoiceAgcLimiter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl VoiceAgcLimiter {
-    pub fn new() -> Self {
-        Self::with_target(4_500.0, 0.35, 3.0)
-    }
-
-    pub fn with_target(target_rms: f32, min_gain: f32, max_gain: f32) -> Self {
-        Self {
-            gain: 1.0,
-            target_rms,
-            min_gain,
-            max_gain,
-        }
-    }
-
-    pub fn current_gain(&self) -> f32 {
-        self.gain
-    }
-
-    /// Updates gain only when `vad_prob >= 0.45` (speech active) and applies soft-knee limiting.
-    pub fn process_in_place(&mut self, samples: &mut [i16], vad_prob: f32) {
-        if samples.is_empty() {
-            return;
-        }
-        let mut sum_sq = 0.0f32;
-        for &s in samples.iter() {
-            let v = f32::from(s);
-            sum_sq += v * v;
-        }
-        let rms = (sum_sq / samples.len() as f32).sqrt();
-
-        if vad_prob >= 0.45 && rms > 120.0 {
-            let desired = (self.target_rms / rms).clamp(self.min_gain, self.max_gain);
-            // Smooth gain tracking: faster ducking (attack) than boosting (release)
-            let alpha = if desired < self.gain { 0.18 } else { 0.06 };
-            self.gain += alpha * (desired - self.gain);
-        } else if vad_prob < 0.25 {
-            // Gently relax excessive boost toward unity during silence to avoid sudden noise burst on next syllable
-            self.gain += 0.01 * (1.0 - self.gain);
-        }
-
-        let g = self.gain;
-        const KNEE: f32 = 26_000.0;
-        const CEIL: f32 = 32_767.0;
-        const HEADROOM: f32 = CEIL - KNEE;
-
-        for s in samples.iter_mut() {
-            let scaled = f32::from(*s) * g;
-            let abs = scaled.abs();
-            let limited = if abs > KNEE {
-                let excess = (abs - KNEE) / HEADROOM;
-                let soft = KNEE + HEADROOM * (excess / (1.0 + excess));
-                soft.copysign(scaled)
-            } else {
-                scaled
-            };
-            *s = limited.clamp(-CEIL, CEIL).round() as i16;
-        }
+/// Applies [`soft_limit`] to normalised float PCM in place.
+pub fn soft_limit_f32_in_place(samples: &mut [f32]) {
+    for s in samples.iter_mut() {
+        *s = soft_limit(*s);
     }
 }
 
@@ -354,57 +237,28 @@ mod tests {
     }
 
     #[test]
-    fn agc_boosts_quiet_speech_ignores_noise_and_limits_peaks() {
-        let mut agc = VoiceAgcLimiter::new();
-        // Low VAD noise must not boost gain
-        let mut noise = synth_sine(480, 48_000.0, 300.0, 300.0);
-        agc.process_in_place(&mut noise, 0.1);
-        assert!((agc.current_gain() - 1.0).abs() < 0.05);
+    fn soft_limiter_is_transparent_below_knee_and_never_exceeds_ceiling() {
+        // Quiet noise floor and normal speech pass bit-exact (no gain, no pumping).
+        let mut quiet = synth_sine(480, 48_000.0, 300.0, 300.0);
+        let quiet_ref = quiet.clone();
+        soft_limit_i16_in_place(&mut quiet);
+        assert_eq!(quiet, quiet_ref);
 
-        // Quiet speech with high VAD should boost gain smoothly
-        for _ in 0..20 {
-            let mut quiet = synth_sine(480, 48_000.0, 350.0, 1_000.0);
-            agc.process_in_place(&mut quiet, 0.9);
-        }
-        assert!(agc.current_gain() > 1.8, "expected gain boost, got {}", agc.current_gain());
+        let mut speech = synth_sine(480, 48_000.0, 400.0, 18_000.0);
+        let speech_ref = speech.clone();
+        soft_limit_i16_in_place(&mut speech);
+        assert_eq!(speech, speech_ref);
 
-        // Loud peak should never clip above i16::MAX
-        let mut loud = synth_sine(480, 48_000.0, 400.0, 32_000.0);
-        agc.process_in_place(&mut loud, 0.95);
-        assert!(loud.iter().all(|&s| s.unsigned_abs() <= 32_767));
-    }
+        // Full-scale peaks are held under -1 dBFS (29 204) without hard clipping.
+        let mut loud = synth_sine(480, 48_000.0, 400.0, 32_767.0);
+        soft_limit_i16_in_place(&mut loud);
+        let peak = loud.iter().map(|s| s.unsigned_abs()).max().unwrap();
+        assert!(peak <= 29_204, "peak={peak}");
+        assert!(peak > 24_000, "limiter must not over-attenuate, peak={peak}");
 
-    #[test]
-    fn presence_eq_boosts_consonant_band_and_soft_gate_suppresses_noise() {
-        let mut eq = BiquadFilter::peaking_eq(48_000.0, 2_900.0, 1.1, 2.5);
-        let mut highs = synth_sine(4_800, 48_000.0, 2_900.0, 4_000.0);
-        eq.process_in_place(&mut highs);
-        let highs_rms = (highs[2400..]
-            .iter()
-            .map(|&s| f32::from(s) * f32::from(s))
-            .sum::<f32>()
-            / 2400.0)
-            .sqrt();
-        // Original sine RMS is ~2828; +2.5 dB should boost it above 3500
-        assert!(highs_rms > 3_500.0, "expected presence boost at 2.9kHz, rms={highs_rms:.1}");
-
-        let mut gate = VadSoftNoiseGate::new();
-        for _ in 0..40 {
-            let mut silence = synth_sine(480, 48_000.0, 500.0, 1_000.0);
-            gate.process_in_place(&mut silence, 0.05);
-        }
-        assert!(gate.current_gain() < 0.45, "expected gate closed on low VAD, got {}", gate.current_gain());
-
-        let mut onset = synth_sine(480, 48_000.0, 500.0, 4_000.0);
-        gate.process_in_place(&mut onset, 0.9);
-        assert!(gate.current_gain() > 0.65, "expected fast gate attack on speech, got {}", gate.current_gain());
-
-        // Even if neural VAD fails (0.05) during loud wind, strong speech-band energy keeps gate open!
-        for _ in 0..10 {
-            let mut windy_speech = synth_sine(480, 48_000.0, 800.0, 2_000.0);
-            gate.process_in_place_with_energy(&mut windy_speech, 0.05, 800.0);
-        }
-        assert!(gate.current_gain() > 0.90, "expected gate open when speech_band_rms is high, got {}", gate.current_gain());
+        // Monotonic and sign preserving, even for overdriven float mixes.
+        assert!(soft_limit(-3.0) < -0.85 && soft_limit(-3.0) > -SOFT_LIMIT_CEIL);
+        assert!(soft_limit(0.8) < soft_limit(0.9));
     }
 
     #[test]

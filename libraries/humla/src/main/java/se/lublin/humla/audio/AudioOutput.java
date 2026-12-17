@@ -135,7 +135,14 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                 int aaudioUsage = (audioStream == AudioManager.STREAM_VOICE_CALL)
                         ? AudioAttributes.USAGE_VOICE_COMMUNICATION
                         : AudioAttributes.USAGE_MEDIA;
-                mNativeAaudioHandle = NativeAudio.aaudioOutputCreate(mNativeRxHandle, aaudioUsage);
+                // AAudio output only on Android 9+ (API 28). On API 27 (Anysecu G393, Android 8.1)
+                // the legacy AAudio path runs on top of AudioTrack and was observed dying with
+                // "dead IAudioTrack"; the low-latency AudioTrack + RxMixerEngine path is stable.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    mNativeAaudioHandle = NativeAudio.aaudioOutputCreate(mNativeRxHandle, aaudioUsage);
+                } else {
+                    Log.i(TAG, "AAudio output disabled below API 28; using low-latency AudioTrack");
+                }
                 if (mNativeAaudioHandle != 0L) {
                     Log.i(TAG, "Enabled low-latency Rust AAudio output (handle=" + mNativeAaudioHandle + ")");
                     mAudioTrack.release();

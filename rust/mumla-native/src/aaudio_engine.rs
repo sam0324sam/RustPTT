@@ -51,7 +51,12 @@ mod android_impl {
     const AAUDIO_SHARING_MODE_SHARED: i32 = 1;
     const AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: i32 = 12;
     const AAUDIO_CONTENT_TYPE_SPEECH: i32 = 1;
-    const AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION: i32 = 7;
+    // VOICE_RECOGNITION (6) asks the HAL for a flat, unprocessed-as-possible capture path (no
+    // vendor NS/AGC), so the server-side DeepFilterNet3 is the only denoiser in the chain.
+    // VOICE_COMMUNICATION (7) would enable Qualcomm hardware NS/AGC and fight the server AI.
+    // System AEC / Bluetooth SCO sessions never use this engine (AudioHandler falls back to
+    // the Java AudioRecord path for them).
+    const AAUDIO_INPUT_PRESET_VOICE_RECOGNITION: i32 = 6;
     const AAUDIO_CALLBACK_RESULT_CONTINUE: i32 = 0;
     const AAUDIO_CALLBACK_RESULT_STOP: i32 = 1;
 
@@ -539,9 +544,11 @@ mod android_impl {
                                 udp_handle,
                                 &ctx.udp_scratch[..udp_len],
                             );
-                        } else if let Ok(mut q) = ctx.shared.fallback_packets.try_lock()
+                        } else if let Ok(mut q) = ctx.shared.fallback_packets.lock()
                             && q.len() < 32
                         {
+                            // Blocking lock (held only for a push/pop by the TCP drain thread):
+                            // `try_lock` silently dropped voice frames under contention.
                             q.push_back(ctx.udp_scratch[..udp_len].to_vec());
                         }
                     }
@@ -638,8 +645,9 @@ mod android_impl {
                 (api.set_format)(builder, AAUDIO_FORMAT_PCM_I16);
                 (api.set_sharing_mode)(builder, AAUDIO_SHARING_MODE_SHARED);
                 (api.set_performance_mode)(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+                // `setInputPreset` only exists on API 28+; API 27 already defaults to VOICE_RECOGNITION.
                 if let Some(set_preset) = api.set_input_preset {
-                    set_preset(builder, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
+                    set_preset(builder, AAUDIO_INPUT_PRESET_VOICE_RECOGNITION);
                 }
                 (api.set_data_callback)(builder, input_data_callback, ctx_ptr.cast());
                 (api.set_error_callback)(builder, input_error_callback, ctx_ptr.cast());

@@ -6,9 +6,8 @@ use std::time::Instant;
 
 use crate::{
     JITTER_BUFFER_GET_AVAILABLE_COUNT, JITTER_BUFFER_OK, JITTER_BUFFER_SET_MARGIN, JitterBuffer,
-    OpusDecoder, RNNOISE_FRAME_SIZE, RnnoiseDenoiser, mix_float_to_short, packet_get_nb_frames,
-    packet_get_samples_per_frame, parse_mumble_varint,
-    tx_dsp::{BiquadFilter, VoiceAgcLimiter, is_pure_tone_frame},
+    OpusDecoder, packet_get_nb_frames, packet_get_samples_per_frame, parse_mumble_varint,
+    tx_dsp::{BiquadFilter, soft_limit},
 };
 
 const SAMPLE_RATE: i32 = 48_000;
@@ -18,8 +17,14 @@ const MIN_JITTER_MARGIN_FRAMES: i32 = 2; // 20 ms ultra-low baseline jitter marg
 const MAX_JITTER_MARGIN_FRAMES: i32 = 10; // 100 ms adaptive cap on noisy networks
 const CLEAN_STREAK_TO_RELAX_MARGIN: u32 = 50; // 500 ms clean reception before stepping down
 const MAX_SESSIONS: usize = 64;
-const MAX_CONSEC_MISS: i32 = 60; // 600 ms mobile/Wi-Fi jitter tolerance before timeout PASSIVE
-const LATE_PACKET_SUPPRESS_MS: u128 = 300; // Ignore out-of-order tail packets after terminator
+const MAX_CONSEC_MISS: i32 = 40; // 400 ms 4G/Wi-Fi jitter tolerance before timeout PASSIVE
+// WebRTC NetEQ-style concealment discipline (10 ms frames):
+const PLC_FULL_FRAMES: i32 = 4; // misses 1..=4 (0-40 ms): plain Opus PLC
+const PLC_FADE_END_FRAMES: i32 = 8; // misses 5..=8 (40-80 ms): PLC linearly faded to 0; then silence
+const TAIL_DECLICK_SAMPLES: usize = 48; // 1 ms ramp from the last emitted sample to 0 on hard stops
+// Ignore duplicated / out-of-order tail packets that trail a finished talk spurt (covers 4G TCP
+// head-of-line blocking where the tail can arrive several hundred ms late).
+const LATE_PACKET_SUPPRESS_MS: u128 = 1_000;
 
 const TONE_START_LOW_HZ: f32 = 900.0;
 const TONE_START_LOW_MS: usize = 50;
@@ -288,6 +293,10 @@ struct RxSession {
     avg_avail: f32,
     last_reported_talk_state: Option<u8>,
     last_pushed_seq: i32,
+    /// Concealment faded the stream down; the next real frame must fade back in.
+    resume_fade_in: bool,
+    /// Last emitted (post-fade) sample, used to de-click hard stops.
+    last_out_sample: f32,
 }
 
 impl RxSession {
@@ -326,7 +335,35 @@ impl RxSession {
             avg_avail: 0.0,
             last_reported_talk_state: None,
             last_pushed_seq: -1,
+            resume_fade_in: false,
+            last_out_sample: 0.0,
         })
+    }
+
+    /// Fills `out_scratch[..FRAME_SIZE]` for a lost frame following WebRTC NetEQ discipline:
+    /// misses 1-4 (0-40 ms) run plain Opus PLC, misses 5-8 (40-80 ms) run PLC with a linear
+    /// fade to 0, and later misses emit silence without touching the decoder, so the last vowel
+    /// is never stretched for hundreds of milliseconds.
+    fn conceal_lost_frame(&mut self, use_fec: bool) {
+        let miss = self.miss_count.max(1);
+        if miss > PLC_FADE_END_FRAMES {
+            self.out_scratch[..FRAME_SIZE].fill(0.0);
+            self.resume_fade_in = true;
+            return;
+        }
+        match self.decoder.decode_float(None, &mut self.out_scratch, FRAME_SIZE, use_fec) {
+            Ok(n) if n >= FRAME_SIZE => {}
+            _ => self.out_scratch[..FRAME_SIZE].fill(0.0),
+        }
+        if miss > PLC_FULL_FRAMES {
+            let span = (PLC_FADE_END_FRAMES - PLC_FULL_FRAMES) as f32;
+            let g0 = (PLC_FADE_END_FRAMES - miss + 1) as f32 / span;
+            let g1 = (PLC_FADE_END_FRAMES - miss) as f32 / span;
+            for (i, s) in self.out_scratch[..FRAME_SIZE].iter_mut().enumerate() {
+                *s *= g0 + (g1 - g0) * (i as f32 / FRAME_SIZE as f32);
+            }
+            self.resume_fade_in = true;
+        }
     }
 
     fn push_packet(&mut self, flags: u8, seq: i32, payload: &[u8]) {
@@ -392,7 +429,9 @@ impl RxSession {
                 self.buffer.resize(self.buffer_filled + MAX_OPUS_DECODE_SAMPLES, 0.0);
             }
 
-            if !self.last_alive {
+            if !next_alive {
+                // Spurt ended (terminator / timeout) earlier in this tick: pad with silence and
+                // never pull or conceal further frames.
                 self.out_scratch[..FRAME_SIZE].fill(0.0);
             } else {
                 let ts = self.jitter.pointer_timestamp();
@@ -465,27 +504,47 @@ impl RxSession {
                 }
 
                 let start = Instant::now();
-                if let Some((off, end, has_term)) = pkt_slice {
-                    let opus_pkt = if off < end { Some(&self.get_scratch[off..end]) } else { None };
-                    match self.decoder.decode_float(opus_pkt, &mut self.out_scratch, MAX_OPUS_DECODE_SAMPLES, false) {
-                        Ok(n) if n > 0 => decoded_samples = n,
-                        _ => {
-                            self.out_scratch[..FRAME_SIZE].fill(0.0);
-                            decoded_samples = FRAME_SIZE;
-                        }
-                    }
-                    self.jitter.update_delay();
-                    if has_term {
+                let mut hard_stop = false;
+                match pkt_slice {
+                    Some((off, end, true)) if off == end => {
+                        // 0-byte terminator: the talk spurt is over. Never run Opus PLC here (a
+                        // NULL decode synthesises up to 120 ms that repeats the last syllable).
+                        self.out_scratch[..FRAME_SIZE].fill(0.0);
+                        decoded_samples = FRAME_SIZE;
+                        hard_stop = true;
                         next_alive = false;
                     }
-                } else {
-                    match self.decoder.decode_float(None, &mut self.out_scratch, FRAME_SIZE, use_fec) {
-                        Ok(n) if n > 0 => decoded_samples = n,
-                        _ => {
-                            self.out_scratch[..FRAME_SIZE].fill(0.0);
-                            decoded_samples = FRAME_SIZE;
+                    Some((off, end, has_term)) if off < end => {
+                        match self.decoder.decode_float(
+                            Some(&self.get_scratch[off..end]),
+                            &mut self.out_scratch,
+                            MAX_OPUS_DECODE_SAMPLES,
+                            false,
+                        ) {
+                            Ok(n) if n > 0 => decoded_samples = n,
+                            _ => {
+                                self.out_scratch[..FRAME_SIZE].fill(0.0);
+                                decoded_samples = FRAME_SIZE;
+                            }
+                        }
+                        if self.resume_fade_in {
+                            self.resume_fade_in = false;
+                            for (s, &f) in self.out_scratch[..FRAME_SIZE].iter_mut().zip(self.fade_in.iter()) {
+                                *s *= f;
+                            }
+                        }
+                        if has_term {
+                            next_alive = false;
                         }
                     }
+                    _ => {
+                        // Lost or empty (non-terminator) frame: bounded concealment, 10 ms only.
+                        decoded_samples = FRAME_SIZE;
+                        self.conceal_lost_frame(use_fec);
+                    }
+                }
+                if pkt_slice.is_some() {
+                    self.jitter.update_delay();
                 }
                 let elapsed_us = start.elapsed().as_micros() as u64;
                 *decode_avg_us = if *decode_avg_us == 0 {
@@ -494,8 +553,20 @@ impl RxSession {
                     (*decode_avg_us * 7 + elapsed_us) / 8
                 };
 
-                if !next_alive {
-                    for (s, &f) in self.out_scratch[..FRAME_SIZE].iter_mut().zip(self.fade_out.iter()) {
+                if hard_stop {
+                    // De-click: ramp from the last emitted sample to silence over 1 ms.
+                    let tail = self.last_out_sample;
+                    for (i, s) in self.out_scratch[..TAIL_DECLICK_SAMPLES].iter_mut().enumerate() {
+                        *s = tail * (1.0 - i as f32 / TAIL_DECLICK_SAMPLES as f32);
+                    }
+                } else if !next_alive {
+                    // Fade the *last* 10 ms of the final decoded block, so a 20 ms terminator
+                    // packet is not cut off abruptly after a half-faded first frame.
+                    let tail_start = decoded_samples.saturating_sub(FRAME_SIZE);
+                    for (s, &f) in self.out_scratch[tail_start..tail_start + FRAME_SIZE]
+                        .iter_mut()
+                        .zip(self.fade_out.iter())
+                    {
                         *s *= f;
                     }
                 } else if ts == 0 {
@@ -510,6 +581,7 @@ impl RxSession {
                 }
             }
 
+            self.last_out_sample = self.out_scratch[decoded_samples - 1];
             self.buffer[self.buffer_filled..self.buffer_filled + decoded_samples]
                 .copy_from_slice(&self.out_scratch[..decoded_samples]);
             self.buffer_filled += decoded_samples;
@@ -537,58 +609,26 @@ impl RxSession {
     }
 }
 
-/// Post-mix RX clarity & noise reduction chain:
-/// 100 Hz speaker-protection HPF -> optional 48 kHz RNNoise -> 2.8 kHz presence EQ -> RX AGC/limiter.
+/// Post-mix RX speaker-protection chain: 100 Hz small-speaker HPF -> transparent -1 dBFS soft
+/// peak limiter. No denoiser / EQ / AGC here: the server-side DeepFilterNet3-LL stage already owns
+/// denoising and loudness, and a client AGC would only pump the residual noise floor back up.
+/// Operates on the normalised float mix so multi-speaker sums are soft-limited, not hard-clipped.
 struct RxPostProcessor {
     hpf_100hz: BiquadFilter,
-    denoiser: RnnoiseDenoiser,
-    presence_eq: BiquadFilter,
-    agc: VoiceAgcLimiter,
-    denoise_enabled: bool,
 }
 
 impl RxPostProcessor {
     fn new() -> Self {
         Self {
             hpf_100hz: BiquadFilter::high_pass(SAMPLE_RATE as f32, 100.0),
-            denoiser: RnnoiseDenoiser::new(),
-            presence_eq: BiquadFilter::peaking_eq(SAMPLE_RATE as f32, 2_800.0, 1.1, 2.0),
-            agc: VoiceAgcLimiter::with_target(5_200.0, 0.40, 2.8),
-            // Neural denoising is handled server-side by DeepFilterNet3-LL; disable duplicate client RX RNNoise.
-            denoise_enabled: false,
         }
     }
 
-    fn process_in_place(&mut self, pcm: &mut [i16]) {
-        if pcm.is_empty() {
-            return;
+    fn process_to_i16(&mut self, mix: &[f32], out: &mut [i16]) {
+        for (dst, &x) in out.iter_mut().zip(mix.iter()) {
+            let y = soft_limit(self.hpf_100hz.process_sample(x));
+            *dst = (y * 32_768.0).clamp(f32::from(i16::MIN), f32::from(i16::MAX)).round() as i16;
         }
-        self.hpf_100hz.process_in_place(pcm);
-        let mut vad_prob = 1.0f32;
-        let pcm_len = pcm.len();
-        if self.denoise_enabled
-            && pcm_len.is_multiple_of(RNNOISE_FRAME_SIZE)
-            && !is_pure_tone_frame(pcm)
-        {
-            let mut dry_buf = [0i16; 960];
-            let has_dry = pcm_len <= dry_buf.len();
-            if has_dry {
-                dry_buf[..pcm_len].copy_from_slice(pcm);
-            }
-            if let Ok(v) = self.denoiser.process_in_place(pcm) {
-                vad_prob = v;
-                // 65% denoised / 35% dry blend prevents double-RNNoise watery artifacts when
-                // receiving audio from teammates already transmitting with RustPTT RNNoise.
-                if has_dry {
-                    for (wet, &dry) in pcm.iter_mut().zip(dry_buf[..pcm_len].iter()) {
-                        let blended = f32::from(*wet) * 0.65 + f32::from(dry) * 0.35;
-                        *wet = blended.clamp(f32::from(i16::MIN), f32::from(i16::MAX)).round() as i16;
-                    }
-                }
-            }
-        }
-        self.presence_eq.process_in_place(pcm);
-        self.agc.process_in_place(pcm, vad_prob);
     }
 }
 
@@ -671,9 +711,6 @@ impl RxMixerEngine {
         }
     }
 
-    pub fn set_rx_denoise_enabled(&mut self, enabled: bool) {
-        self.post_proc.denoise_enabled = enabled;
-    }
 
     pub fn set_rx_tones_enabled(&mut self, enabled: bool) {
         self.tone_gen.set_enabled(enabled);
@@ -881,33 +918,19 @@ impl RxMixerEngine {
             return false;
         }
 
-        if active_ids.len() == 1 {
-            let sid = active_ids[0];
+        if self.mix_accum.len() < req {
+            self.mix_accum.resize(req, 0.0);
+        }
+        self.mix_accum[..req].fill(0.0);
+        for &sid in &active_ids {
             if let Some(sess) = self.sessions.get(&sid) {
-                let slice = &sess.buffer[..req];
-                mix_float_to_short(&[slice], &mut out_pcm[..req], &mut self.mix_accum);
-            }
-        } else {
-            if self.mix_accum.len() < req {
-                self.mix_accum.resize(req, 0.0);
-            } else {
-                self.mix_accum[..req].fill(0.0);
-            }
-            for &sid in &active_ids {
-                if let Some(sess) = self.sessions.get(&sid) {
-                    for (acc, &sample) in self.mix_accum[..req].iter_mut().zip(sess.buffer[..req].iter()) {
-                        *acc += sample;
-                    }
+                for (acc, &sample) in self.mix_accum[..req].iter_mut().zip(sess.buffer[..req].iter()) {
+                    *acc += sample;
                 }
             }
-            for (dst, &sample) in out_pcm[..req].iter_mut().zip(self.mix_accum[..req].iter()) {
-                let clamped = sample.clamp(-1.0, 1.0);
-                *dst = (clamped * f32::from(i16::MAX)) as i16;
-            }
         }
-
-        self.post_proc.process_in_place(&mut out_pcm[..req]);
-        // Mix signaling tones and local voice announcements AFTER RxPostProcessor so RNNoise/AGC never squash them.
+        self.post_proc.process_to_i16(&self.mix_accum[..req], &mut out_pcm[..req]);
+        // Mix signaling tones and local voice announcements AFTER the speaker protection stage.
         self.mix_local_audio_into(&mut out_pcm[..req]);
 
         for sid in dead_ids {
@@ -1001,6 +1024,100 @@ mod tests {
 
         // Late out-of-order UDP packet with seq <= last_pushed_seq (2) must be suppressed cleanly.
         mixer.push_packet(7, 0, 1, &pkt);
+        assert_eq!(mixer.active_session_count(), 0);
+        assert!(!mixer.mix_next_frame(&mut out, &mut events));
+    }
+
+    fn encode_tone_packet(enc: &mut OpusEncoder, terminator: bool) -> Vec<u8> {
+        let pcm_in: Vec<i16> = (0..960)
+            .map(|i| ((2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 48_000.0).sin() * 10_000.0) as i16)
+            .collect();
+        let mut opus_buf = [0u8; 512];
+        let len = enc.encode(&pcm_in, 960, &mut opus_buf).unwrap();
+        make_mumble_opus_packet(&opus_buf[..len], terminator)
+    }
+
+    fn peak(pcm: &[i16]) -> u16 {
+        pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn empty_terminator_never_synthesises_plc_tail() {
+        let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
+        let mut mixer = RxMixerEngine::new(960);
+        mixer.set_rx_tones_enabled(false);
+        for seq in 0..3 {
+            mixer.push_packet(5, 0, seq * 2, &encode_tone_packet(&mut enc, false));
+        }
+        // 0-byte Opus payload with the terminator bit (released PTT with an empty encoder buffer).
+        mixer.push_packet(5, 0, 6, &make_mumble_opus_packet(&[], true));
+
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            assert!(mixer.mix_next_frame(&mut out, &mut events));
+            assert!(peak(&out) > 3_000, "voice frames must be audible");
+        }
+        assert!(mixer.mix_next_frame(&mut out, &mut events));
+        assert!(events.contains(&(5, TALK_STATE_PASSIVE)));
+        // Only the 1 ms de-click ramp and a decaying 100 Hz HPF transient may remain; a 120 ms
+        // Opus PLC tail would hold a steady ~10 000 peak for the whole chunk.
+        assert!(peak(&out[192..]) < 300, "terminator chunk must decay, peak={}", peak(&out[192..]));
+        assert!(peak(&out[480..]) < 50, "terminator chunk must be silent, peak={}", peak(&out[480..]));
+        assert!(!mixer.mix_next_frame(&mut out, &mut events));
+        assert_eq!(mixer.active_session_count(), 0);
+    }
+
+    #[test]
+    fn packet_loss_concealment_fades_out_within_80ms_then_times_out() {
+        let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
+        let mut mixer = RxMixerEngine::new(960);
+        mixer.set_rx_tones_enabled(false);
+        for seq in 0..3 {
+            mixer.push_packet(3, 0, seq * 2, &encode_tone_packet(&mut enc, false));
+        }
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            assert!(mixer.mix_next_frame(&mut out, &mut events));
+        }
+        // Network stalls: chunks are 20 ms (2 concealment frames each). Misses 5-8 must fade.
+        let mut chunk_peaks = Vec::new();
+        let mut passive_after = None;
+        for chunk in 0..40 {
+            if !mixer.mix_next_frame(&mut out, &mut events) {
+                break;
+            }
+            chunk_peaks.push(peak(&out));
+            if events.contains(&(3, TALK_STATE_PASSIVE)) {
+                passive_after = Some(chunk);
+            }
+        }
+        // Misses 9+ (> 80 ms, i.e. from the 5th stalled chunk on) must be silent, not PLC-stretched.
+        for (i, &p) in chunk_peaks.iter().enumerate().skip(4) {
+            // Unbounded Opus PLC keeps emitting a ~100 peak buzz here; we must be truly silent.
+            assert!(p <= 2, "chunk {i} should be silent after 80 ms of loss, peak={p}");
+        }
+        // Timeout to PASSIVE after MAX_CONSEC_MISS (400 ms = 20 chunks), not 600 ms.
+        let passive_chunk = passive_after.expect("session must time out to PASSIVE");
+        assert!(passive_chunk <= 21, "passive after chunk {passive_chunk}");
+        assert_eq!(mixer.active_session_count(), 0);
+    }
+
+    #[test]
+    fn late_tail_packets_after_terminator_are_not_replayed() {
+        let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
+        let mut mixer = RxMixerEngine::new(960);
+        mixer.set_rx_tones_enabled(false);
+        mixer.push_packet(4, 0, 0, &encode_tone_packet(&mut enc, false));
+        mixer.push_packet(4, 0, 2, &encode_tone_packet(&mut enc, true));
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        while mixer.mix_next_frame(&mut out, &mut events) {}
+        assert_eq!(mixer.active_session_count(), 0);
+        // Duplicate of the tail delivered late (e.g. 4G TCP retransmit): must not restart playback.
+        mixer.push_packet(4, 0, 2, &encode_tone_packet(&mut enc, true));
+        mixer.push_packet(4, 0, 0, &encode_tone_packet(&mut enc, false));
         assert_eq!(mixer.active_session_count(), 0);
         assert!(!mixer.mix_next_frame(&mut out, &mut events));
     }

@@ -224,6 +224,23 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         return true;
     }
 
+    /**
+     * Control-loop poll interval while talking. On 4G TCP ({@code UDPTunnel}) every encoded
+     * 20 ms packet waits in the native fallback queue until this loop drains it, so poll fast to
+     * keep TCP send jitter low; on native UDP packets are sent directly from the AAudio callback
+     * and the loop only refreshes config/stats.
+     */
+    private static final long AAUDIO_TX_POLL_TCP_MS = 5L;
+    private static final long AAUDIO_TX_POLL_UDP_MS = 20L;
+
+    /** Sends every queued TCP-fallback voice packet (incl. the Opus terminator) right now. */
+    private void drainAaudioFallbackPackets(long handle, byte[] fallbackBuf) {
+        int pktLen;
+        while ((pktLen = NativeAudio.aaudioInputPollFallbackPacket(handle, fallbackBuf)) > 0) {
+            mEncodeListener.onAudioEncoded(fallbackBuf, pktLen);
+        }
+    }
+
     private void runAaudioTxControlLoop() {
         ToggleInputMode toggle = (ToggleInputMode) mInputMode;
         byte[] fallbackBuf = new byte[1024];
@@ -267,26 +284,26 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 NativeAudio.aaudioInputSetConfig(
                         handle, true, mMuted, mTargetId, mAmplitudeBoost, curUdp);
                 if (curUdp == 0L) {
-                    int pktLen;
-                    while ((pktLen = NativeAudio.aaudioInputPollFallbackPacket(handle, fallbackBuf)) > 0) {
-                        mEncodeListener.onAudioEncoded(fallbackBuf, pktLen);
-                    }
+                    drainAaudioFallbackPackets(handle, fallbackBuf);
                 }
                 long stat = NativeAudio.aaudioInputGetStats(handle);
                 if (stat >= 0L) {
                     mOpusEncodeAvgUs.lazySet(stat);
                 }
                 try {
-                    Thread.sleep(20);
+                    Thread.sleep(curUdp == 0L ? AAUDIO_TX_POLL_TCP_MS : AAUDIO_TX_POLL_UDP_MS);
                 } catch (InterruptedException e) {
                     break;
                 }
             }
             mTalking = false;
-            // Immediately stop encoding and flush Opus Terminator packet before keeping mic ADC warm
+            // Immediately stop encoding and flush the Opus terminator. On 4G TCP the residual
+            // audio + terminator land in the fallback queue: send them NOW (0 ms), never after the
+            // mic-suspend sleep, or the receiver conceals for 400 ms and then replays the late tail.
             NativeAudio.aaudioInputSetConfig(
                     handle, false, mMuted, mTargetId, mAmplitudeBoost,
                     mEncodeListener.getActiveNativeUdpHandle());
+            drainAaudioFallbackPackets(handle, fallbackBuf);
             mEncodeListener.onTalkingStateChanged(false);
             if (mHalfDuplex && mAudioManager != null && mHalfDuplexStreamMuted) {
                 mAudioManager.setStreamMute(getAudioStream(), false);
@@ -299,10 +316,8 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 }
             }
             NativeAudio.aaudioInputStop(handle);
-            int pktLen;
-            while ((pktLen = NativeAudio.aaudioInputPollFallbackPacket(handle, fallbackBuf)) > 0) {
-                mEncodeListener.onAudioEncoded(fallbackBuf, pktLen);
-            }
+            // Defensive second drain for any packet that raced the stop.
+            drainAaudioFallbackPackets(handle, fallbackBuf);
         }
     }
 
@@ -384,7 +399,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 encoder = new OpusEncoder(SAMPLE_RATE, 1, FRAME_SIZE, mFramesPerPacket, mBitrate,
                         MAX_BUFFER_SIZE, useFusedTxPipeline);
                 if (useFusedTxPipeline) {
-                    Log.i(TAG, "Enabled fused native TX pipeline (RNNoise AI denoiser + Opus).");
+                    Log.i(TAG, "Enabled fused native TX pipeline (HPF + wind guard + peak limiter + Opus).");
                 }
                 break;
             default:

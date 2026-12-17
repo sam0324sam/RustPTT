@@ -6,10 +6,7 @@ pub mod tx_dsp;
 use std::ffi::{c_char, c_float, c_int};
 use std::ptr::NonNull;
 
-use tx_dsp::{
-    AdaptiveWindGuard, BiquadFilter, HighPassFilter80Hz, VadSoftNoiseGate, VoiceAgcLimiter,
-    is_pure_tone_frame,
-};
+use tx_dsp::{AdaptiveWindGuard, HighPassFilter80Hz, is_pure_tone_frame, soft_limit};
 
 pub const OPUS_OK: i32 = 0;
 pub const OPUS_BAD_ARG: i32 = -1;
@@ -862,16 +859,17 @@ pub fn mix_float_to_short(sources: &[&[f32]], out: &mut [i16], accum: &mut Vec<f
     }
 }
 
-/// Unified native TX voice pipeline: optional 48 kHz RNNoise denoising + frame accumulation + Opus encoding.
+/// Unified native TX voice pipeline: minimal protective frontend + frame accumulation + Opus encoding.
 /// Eliminates double JNI array round-trips per 10 ms capture frame.
+///
+/// Single-responsibility chain (each DSP runs exactly once end-to-end; neural denoising and
+/// loudness normalisation are owned by RustPTT-Server's DeepFilterNet3-LL stage):
+/// `80 Hz HPF -> AdaptiveWindGuard -> transparent -1 dBFS soft peak limiter -> Opus VBR + FEC`.
 pub struct VoiceTxPipeline {
     encoder: OpusEncoder,
     hpf: Option<HighPassFilter80Hz>,
     wind_guard: Option<AdaptiveWindGuard>,
-    denoiser: Option<RnnoiseDenoiser>,
-    noise_gate: Option<VadSoftNoiseGate>,
-    presence_eq: Option<BiquadFilter>,
-    agc: Option<VoiceAgcLimiter>,
+    limiter_enabled: bool,
     frame_size: usize,
     frames_per_packet: usize,
     accum: Vec<i16>,
@@ -879,13 +877,15 @@ pub struct VoiceTxPipeline {
 }
 
 impl VoiceTxPipeline {
+    /// `enable_frontend` turns on the HPF / wind guard / peak limiter frontend (only effective for
+    /// 48 kHz mono 10 ms frames). The JNI argument is still named `enableRnnoise` for ABI stability.
     pub fn new(
         sample_rate: i32,
         channels: i32,
         frame_size: usize,
         frames_per_packet: usize,
         bitrate: i32,
-        enable_rnnoise: bool,
+        enable_frontend: bool,
     ) -> Result<Self, i32> {
         if frame_size == 0 || frames_per_packet == 0 {
             return Err(OPUS_BAD_ARG);
@@ -897,7 +897,9 @@ impl VoiceTxPipeline {
             .ok_or(OPUS_BAD_ARG)?;
 
         let mut encoder = OpusEncoder::new(sample_rate, channels, OPUS_APPLICATION_VOIP)?;
-        let _ = encoder.ctl_set_int(OPUS_SET_VBR_REQUEST, 0);
+        // VBR gives clearly better speech quality than CBR at the same average bitrate and hands
+        // the server-side DeepFilterNet3 a cleaner input.
+        let _ = encoder.ctl_set_int(OPUS_SET_VBR_REQUEST, 1);
         let _ = encoder.ctl_set_int(OPUS_SET_SIGNAL_REQUEST, OPUS_SIGNAL_VOICE);
         let _ = encoder.ctl_set_int(OPUS_SET_BITRATE_REQUEST, bitrate);
         let _ = encoder.ctl_set_int(OPUS_SET_COMPLEXITY_REQUEST, 6);
@@ -906,27 +908,16 @@ impl VoiceTxPipeline {
         // Keep DTX disabled during active PTT hold so strong wind never triggers Opus frame drops.
         let _ = encoder.ctl_set_int(OPUS_SET_DTX_REQUEST, 0);
 
-        // Neural denoising is offloaded to RustPTT-Server (DeepFilterNet3-LL 48 kHz).
-        // Retain ultra-lightweight TX HPF + AdaptiveWindGuard + PresenceEQ + AGC on the walkie-talkie
-        // to prevent wind-blast ADC clipping while delivering an un-gated signal to the server AI.
         let use_tx_frontend =
-            enable_rnnoise && sample_rate == 48_000 && channels == 1 && frame_size == RNNOISE_FRAME_SIZE;
+            enable_frontend && sample_rate == 48_000 && channels == 1 && frame_size == RNNOISE_FRAME_SIZE;
         let hpf = use_tx_frontend.then(|| HighPassFilter80Hz::new(sample_rate as f32));
         let wind_guard = use_tx_frontend.then(|| AdaptiveWindGuard::new(sample_rate as f32));
-        let denoiser = None;
-        let noise_gate = None;
-        let presence_eq =
-            use_tx_frontend.then(|| BiquadFilter::peaking_eq(sample_rate as f32, 2_900.0, 1.1, 2.5));
-        let agc = use_tx_frontend.then(VoiceAgcLimiter::new);
 
         Ok(Self {
             encoder,
             hpf,
             wind_guard,
-            denoiser,
-            noise_gate,
-            presence_eq,
-            agc,
+            limiter_enabled: use_tx_frontend,
             frame_size,
             frames_per_packet,
             accum: vec![0i16; packet_samples],
@@ -959,45 +950,14 @@ impl VoiceTxPipeline {
         if let Some(ref mut hpf) = self.hpf {
             hpf.process_in_place(dst);
         }
-        let is_tone = is_pure_tone_frame(dst);
-        let mut wind_blend = 0.0f32;
-        let mut speech_rms = 0.0f32;
-        if !is_tone && let Some(ref mut wg) = self.wind_guard {
+        // DMR permit / roger beeps bypass the wind guard so their crest factor stays intact.
+        if let Some(ref mut wg) = self.wind_guard
+            && !is_pure_tone_frame(dst)
+        {
             wg.process_in_place(dst);
-            wind_blend = wg.wind_blend();
-            speech_rms = wg.last_high_rms();
         }
-        let dst_len = dst.len();
-        let mut dry_hpf = [0i16; RNNOISE_FRAME_SIZE];
-        let has_dry = wind_blend > 0.30 && dst_len <= dry_hpf.len();
-        if has_dry {
-            dry_hpf[..dst_len].copy_from_slice(dst);
-        }
-        let mut vad_prob = 1.0f32;
-        if !is_tone && let Some(ref mut dn) = self.denoiser {
-            vad_prob = dn.process_in_place(dst)?;
-            // During strong wind blasts, blend 25% of >180Hz HPF speech back in so RNNoise
-            // cannot over-suppress vocal formants into silence.
-            if has_dry {
-                for (wet, &dry) in dst.iter_mut().zip(dry_hpf[..dst_len].iter()) {
-                    let mixed = f32::from(*wet) * 0.75 + f32::from(dry) * 0.25;
-                    *wet = mixed.clamp(f32::from(i16::MIN), f32::from(i16::MAX)).round() as i16;
-                }
-            }
-        }
-        let effective_vad = if is_tone || (wind_blend > 0.30 && speech_rms >= 320.0) {
-            vad_prob.max(0.55)
-        } else {
-            vad_prob
-        };
-        if !is_tone && let Some(ref mut gate) = self.noise_gate {
-            gate.process_in_place_with_energy(dst, effective_vad, speech_rms);
-        }
-        if let Some(ref mut eq) = self.presence_eq {
-            eq.process_in_place(dst);
-        }
-        if let Some(ref mut agc) = self.agc {
-            agc.process_in_place(dst, effective_vad);
+        if self.limiter_enabled {
+            tx_dsp::soft_limit_i16_in_place(dst);
         }
 
         self.buffered_frames += 1;
@@ -1040,7 +1000,9 @@ impl VoiceTxPipeline {
             let mut boosted = [0i16; RNNOISE_FRAME_SIZE];
             let n = self.frame_size.min(boosted.len());
             for (dst, &src) in boosted[..n].iter_mut().zip(input[..n].iter()) {
-                *dst = (f32::from(src) * amplitude_boost)
+                // Soft-limit the boosted signal instead of hard-clipping it at full scale.
+                let boosted_norm = soft_limit(f32::from(src) * amplitude_boost / 32_768.0);
+                *dst = (boosted_norm * 32_768.0)
                     .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
                     .round() as i16;
             }
@@ -1336,8 +1298,12 @@ mod tests {
     }
 
     #[test]
-    fn voice_tx_pipeline_accumulates_denoises_and_encodes() {
+    fn voice_tx_pipeline_accumulates_and_encodes() {
         let mut pipe = VoiceTxPipeline::new(48_000, 1, 480, 2, 32_000, true).unwrap();
+        // VBR (OPUS_GET_VBR_REQUEST = 4007) on, DTX (4017) off, in-band FEC (4013) on.
+        assert_eq!(pipe.ctl_get_int(4007).unwrap(), 1);
+        assert_eq!(pipe.ctl_get_int(4017).unwrap(), 0);
+        assert_eq!(pipe.ctl_get_int(4013).unwrap(), 1);
         let frame = synth_sine(480, 48_000.0, 440.0, 8_000.0);
         let mut out = [0u8; 1024];
 
