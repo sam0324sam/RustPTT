@@ -866,7 +866,11 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         HumlaTCP tcp = mTCP;
         HumlaUDP udp = mUDP;
         if (!force && (shouldForceTCP() || !mUsingUDP || udp == null) && tcp != null) {
-            tcp.sendMessage(data, length, HumlaTCPMessageType.UDPTunnel);
+            if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+                tcp.sendTunnelDirect(data, length);
+            } else {
+                tcp.sendMessage(data, length, HumlaTCPMessageType.UDPTunnel);
+            }
         } else if (!shouldForceTCP() && udp != null) {
             udp.sendMessage(data, length);
         }
@@ -896,6 +900,12 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         }
 
         if (type == HumlaTCPMessageType.UDPTunnel) {
+            long rxHandle = mPendingRxMixerHandle;
+            if (rxHandle != 0L && length >= 3 && ((data[0] >> 5) & 0x7) == 4
+                    && mServerVersion != 0x10202
+                    && se.lublin.humla.audio.NativeAudio.rxMixerPushRawVoicePacket(rxHandle, data, length)) {
+                return;
+            }
             onUDPDataReceived(data, length);
             return;
         }

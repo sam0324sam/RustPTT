@@ -190,6 +190,41 @@ impl RxToneGenerator {
         self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
+    fn enqueue_busy_local(&mut self) {
+        self.queue.clear();
+        self.queue.push_back(ToneSegment::new(320.0, 90, TONE_START_AMP));
+        self.queue.push_back(ToneSegment::silence(30));
+        self.queue.push_back(ToneSegment::new(260.0, 120, TONE_START_AMP));
+        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+    }
+
+    fn enqueue_lock_local(&mut self) {
+        self.queue.clear();
+        self.queue.push_back(ToneSegment::new(1200.0, 70, TONE_START_AMP));
+        self.queue.push_back(ToneSegment::silence(25));
+        self.queue.push_back(ToneSegment::new(800.0, 100, TONE_START_AMP));
+        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+    }
+
+    fn enqueue_unlock_ack_local(&mut self) {
+        self.queue.clear();
+        self.queue.push_back(ToneSegment::new(800.0, 60, TONE_START_AMP));
+        self.queue.push_back(ToneSegment::silence(25));
+        self.queue.push_back(ToneSegment::new(1200.0, 90, TONE_START_AMP));
+        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+    }
+
+    fn enqueue_tot_warning_local(&mut self) {
+        self.queue.clear();
+        for idx in 0..3 {
+            self.queue.push_back(ToneSegment::new(1000.0, 80, TONE_START_AMP));
+            if idx < 2 {
+                self.queue.push_back(ToneSegment::silence(40));
+            }
+        }
+        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+    }
+
     #[inline]
     fn has_pending(&self) -> bool {
         !self.queue.is_empty()
@@ -556,6 +591,52 @@ impl RxPostProcessor {
     }
 }
 
+/// Decodes a single MOP1 (`"MOP1"` + u32_le 16 kHz total samples + `[u16_le len + opus]*`)
+/// clip natively to 48 kHz mono `i16` PCM (Opus decodes 16 kHz payloads directly at 48 kHz
+/// without an external resampler) and appends scaled samples to `out`.
+pub fn decode_mop1_to_48k(raw: &[u8], gain: f32, out: &mut Vec<i16>) -> usize {
+    if raw.len() < 8 || &raw[0..4] != b"MOP1" {
+        return 0;
+    }
+    let total_16k = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
+    let target_48k = total_16k.saturating_mul(3);
+    if target_48k == 0 || target_48k > (SAMPLE_RATE as usize) * 15 {
+        return 0;
+    }
+    let Ok(mut decoder) = OpusDecoder::new(SAMPLE_RATE, 1) else {
+        return 0;
+    };
+    let clamped_gain = gain.clamp(0.0, 2.0);
+    let mut frame_pcm = [0i16; 960];
+    let mut offset = 8usize;
+    let mut written = 0usize;
+    out.reserve(target_48k);
+    while offset + 2 <= raw.len() && written < target_48k {
+        let flen = u16::from_le_bytes([raw[offset], raw[offset + 1]]) as usize;
+        offset += 2;
+        if flen == 0 || offset + flen > raw.len() {
+            break;
+        }
+        let pkt = &raw[offset..offset + flen];
+        offset += flen;
+        let Ok(n) = decoder.decode_short(Some(pkt), &mut frame_pcm, 960, false) else {
+            break;
+        };
+        if n == 0 {
+            continue;
+        }
+        let take = n.min(target_48k - written);
+        for &s in &frame_pcm[..take] {
+            let scaled = (f32::from(s) * clamped_gain)
+                .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
+                .round() as i16;
+            out.push(scaled);
+        }
+        written += take;
+    }
+    written
+}
+
 /// Manages all active RX speaker jitter buffers, Opus decoders, and mixing in native Rust.
 pub struct RxMixerEngine {
     requested_samples: usize,
@@ -565,6 +646,8 @@ pub struct RxMixerEngine {
     mix_accum: Vec<f32>,
     post_proc: RxPostProcessor,
     tone_gen: RxToneGenerator,
+    local_clip_pcm: Vec<i16>,
+    local_clip_pos: usize,
     jitter_missing_frames: u64,
     decode_avg_us: u64,
 }
@@ -580,6 +663,8 @@ impl RxMixerEngine {
             mix_accum: vec![0.0f32; req],
             post_proc: RxPostProcessor::new(),
             tone_gen: RxToneGenerator::new(),
+            local_clip_pcm: Vec::new(),
+            local_clip_pos: 0,
             jitter_missing_frames: 0,
             decode_avg_us: 0,
         }
@@ -599,6 +684,104 @@ impl RxMixerEngine {
 
     pub fn play_local_end_tone(&mut self) {
         self.tone_gen.enqueue_end_local();
+    }
+
+    /// Plays a local UI/PTT tone (`0=stop`, `1=start`, `2=end`, `3=busy`, `4=lock`, `5=unlock_ack`, `6=tot_warning`).
+    pub fn play_local_tone(&mut self, tone_type: i32) -> bool {
+        match tone_type {
+            0 => {
+                self.stop_local_playback();
+                true
+            }
+            1 => {
+                self.tone_gen.enqueue_start_local();
+                true
+            }
+            2 => {
+                self.tone_gen.enqueue_end_local();
+                true
+            }
+            3 => {
+                self.tone_gen.enqueue_busy_local();
+                true
+            }
+            4 => {
+                self.tone_gen.enqueue_lock_local();
+                true
+            }
+            5 => {
+                self.tone_gen.enqueue_unlock_ack_local();
+                true
+            }
+            6 => {
+                self.tone_gen.enqueue_tot_warning_local();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Decodes packed `[u32_le len + MOP1 bytes]*` voice clips to 48 kHz and queues them
+    /// for unified playback on the active output stream. Returns total clip duration in ms.
+    pub fn play_local_mop1_packed(&mut self, packed: &[u8], gain: f32) -> u32 {
+        self.local_clip_pcm.clear();
+        self.local_clip_pos = 0;
+        let mut offset = 0usize;
+        let mut voice_samples = 0usize;
+        while offset + 4 <= packed.len() {
+            let clen = u32::from_le_bytes([
+                packed[offset],
+                packed[offset + 1],
+                packed[offset + 2],
+                packed[offset + 3],
+            ]) as usize;
+            offset += 4;
+            if clen == 0 || offset + clen > packed.len() {
+                break;
+            }
+            voice_samples +=
+                decode_mop1_to_48k(&packed[offset..offset + clen], gain, &mut self.local_clip_pcm);
+            offset += clen;
+        }
+        if voice_samples == 0 {
+            self.local_clip_pcm.clear();
+            return 0;
+        }
+        let drain_samples = (SAMPLE_RATE as usize * TONE_DRAIN_TAIL_MS) / 1000;
+        self.local_clip_pcm.resize(voice_samples + drain_samples, 0);
+        ((voice_samples * 1000) / (SAMPLE_RATE as usize)).max(1) as u32
+    }
+
+    pub fn stop_local_playback(&mut self) {
+        self.tone_gen.clear();
+        self.local_clip_pcm.clear();
+        self.local_clip_pos = 0;
+    }
+
+    #[inline]
+    fn has_local_audio(&self) -> bool {
+        self.tone_gen.has_pending() || self.local_clip_pos < self.local_clip_pcm.len()
+    }
+
+    fn mix_local_audio_into(&mut self, out_pcm: &mut [i16]) {
+        self.tone_gen.mix_into(out_pcm);
+        if self.local_clip_pos < self.local_clip_pcm.len() {
+            let rem = self.local_clip_pcm.len() - self.local_clip_pos;
+            let take = rem.min(out_pcm.len());
+            for (dst, &clip) in out_pcm[..take]
+                .iter_mut()
+                .zip(self.local_clip_pcm[self.local_clip_pos..self.local_clip_pos + take].iter())
+            {
+                let mixed = (i32::from(*dst) + i32::from(clip))
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                *dst = mixed;
+            }
+            self.local_clip_pos += take;
+            if self.local_clip_pos >= self.local_clip_pcm.len() {
+                self.local_clip_pcm.clear();
+                self.local_clip_pos = 0;
+            }
+        }
     }
 
     pub fn min_active_margin_frames(&self) -> i32 {
@@ -643,9 +826,9 @@ impl RxMixerEngine {
         }
         let req = self.requested_samples;
         if self.sessions.is_empty() {
-            if self.tone_gen.has_pending() {
+            if self.has_local_audio() {
                 out_pcm[..req].fill(0);
-                self.tone_gen.mix_into(&mut out_pcm[..req]);
+                self.mix_local_audio_into(&mut out_pcm[..req]);
                 return true;
             }
             return false;
@@ -689,9 +872,9 @@ impl RxMixerEngine {
                         .insert(sid, (Instant::now(), sess.last_pushed_seq));
                 }
             }
-            if self.tone_gen.has_pending() {
+            if self.has_local_audio() {
                 out_pcm[..req].fill(0);
-                self.tone_gen.mix_into(&mut out_pcm[..req]);
+                self.mix_local_audio_into(&mut out_pcm[..req]);
                 return true;
             }
             return false;
@@ -723,8 +906,8 @@ impl RxMixerEngine {
         }
 
         self.post_proc.process_in_place(&mut out_pcm[..req]);
-        // Mix incoming start/end signaling tones AFTER RxPostProcessor so RNNoise/AGC never squash them.
-        self.tone_gen.mix_into(&mut out_pcm[..req]);
+        // Mix signaling tones and local voice announcements AFTER RxPostProcessor so RNNoise/AGC never squash them.
+        self.mix_local_audio_into(&mut out_pcm[..req]);
 
         for sid in dead_ids {
             if let Some(sess) = self.sessions.remove(&sid) {
@@ -751,7 +934,7 @@ impl RxMixerEngine {
         self.sessions.clear();
         self.active_speakers.clear();
         self.ended_sessions.clear();
-        self.tone_gen.clear();
+        self.stop_local_playback();
     }
 }
 
@@ -869,5 +1052,67 @@ mod tests {
         assert!(events.contains(&(9, TALK_STATE_PASSIVE)));
         // With tones disabled, no trailing roger beep frames are emitted after terminator.
         assert!(!mixer.mix_next_frame(&mut out, &mut events));
+    }
+
+    #[test]
+    fn all_ui_local_tones_play_and_stop_cleanly() {
+        let mut mixer = RxMixerEngine::new(960);
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        for tone_id in 1..=6 {
+            assert!(mixer.play_local_tone(tone_id));
+            let mut chunks = 0;
+            let mut nonzero = false;
+            while mixer.mix_next_frame(&mut out, &mut events) {
+                if out.iter().any(|&s| s != 0) {
+                    nonzero = true;
+                }
+                chunks += 1;
+                assert!(chunks < 40);
+            }
+            assert!(nonzero, "tone {tone_id} must produce audible PCM");
+        }
+        assert!(mixer.play_local_tone(6));
+        assert!(mixer.play_local_tone(0)); // stop immediately
+        assert!(!mixer.mix_next_frame(&mut out, &mut events));
+    }
+
+    #[test]
+    fn mop1_16k_voice_clip_decodes_to_48k_and_plays() {
+        let mut enc16 = OpusEncoder::new(16_000, 1, OPUS_APPLICATION_VOIP).unwrap();
+        let pcm16: Vec<i16> = (0..320)
+            .map(|i| ((2.0 * std::f32::consts::PI * 500.0 * (i as f32) / 16_000.0).sin() * 12_000.0) as i16)
+            .collect();
+        let mut opus_buf = [0u8; 256];
+        let len = enc16.encode(&pcm16, 320, &mut opus_buf).unwrap();
+
+        let mut mop1 = Vec::new();
+        mop1.extend_from_slice(b"MOP1");
+        mop1.extend_from_slice(&320u32.to_le_bytes());
+        mop1.extend_from_slice(&(len as u16).to_le_bytes());
+        mop1.extend_from_slice(&opus_buf[..len]);
+
+        let mut packed = Vec::new();
+        packed.extend_from_slice(&(mop1.len() as u32).to_le_bytes());
+        packed.extend_from_slice(&mop1);
+
+        let mut mixer = RxMixerEngine::new(960);
+        let dur_ms = mixer.play_local_mop1_packed(&packed, 0.5);
+        assert_eq!(dur_ms, 20);
+
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        let mut chunks = 0;
+        let mut nonzero = false;
+        while mixer.mix_next_frame(&mut out, &mut events) {
+            if out.iter().any(|&s| s != 0) {
+                nonzero = true;
+            }
+            chunks += 1;
+            assert!(chunks < 15);
+        }
+        assert!(nonzero);
+        // 20ms voice (1 chunk) + 100ms drain (5 chunks) = 6 chunks
+        assert_eq!(chunks, 6);
     }
 }

@@ -57,8 +57,14 @@ public class VoiceAnnouncementPlayer {
             R.raw.vol_12, R.raw.vol_13, R.raw.vol_14, R.raw.vol_15
     };
 
+    public interface NativeVoiceRouter {
+        int playNativeMop1(byte[] packedClips, float gain);
+        void stopNative();
+    }
+
     private final Context mAppContext;
     private final PttSoundManager.LocalSoundListener mLocalSoundListener;
+    private final NativeVoiceRouter mNativeVoiceRouter;
     private final PowerManager.WakeLock mWakeLock;
 
     private AudioTrack mActiveTrack;
@@ -68,8 +74,15 @@ public class VoiceAnnouncementPlayer {
     private volatile long mLastTimeAnnounceTimestamp = 0;
 
     public VoiceAnnouncementPlayer(Context context, PttSoundManager.LocalSoundListener listener) {
+        this(context, listener, null);
+    }
+
+    public VoiceAnnouncementPlayer(Context context,
+                                   PttSoundManager.LocalSoundListener listener,
+                                   NativeVoiceRouter nativeVoiceRouter) {
         mAppContext = context.getApplicationContext();
         mLocalSoundListener = listener;
+        mNativeVoiceRouter = nativeVoiceRouter;
 
         PowerManager.WakeLock wl = null;
         try {
@@ -129,6 +142,9 @@ public class VoiceAnnouncementPlayer {
 
     public synchronized void stop() {
         mPlaybackGeneration++;
+        if (mNativeVoiceRouter != null) {
+            mNativeVoiceRouter.stopNative();
+        }
         releaseActiveTrackLocked();
         releaseWakeLock();
     }
@@ -164,6 +180,61 @@ public class VoiceAnnouncementPlayer {
         try {
             ByteArrayOutputStream pcmStream = new ByteArrayOutputStream(65536);
             byte[] buf = new byte[4096];
+
+            // Fast-path: route normal announcements (non-alarm) directly into Rust RxMixerEngine
+            // (native 48 kHz Opus decode, zero extra AudioTrack, zero HAL contention).
+            if (!useAlarmStream && mNativeVoiceRouter != null) {
+                ByteArrayOutputStream packed = new ByteArrayOutputStream(16384);
+                boolean allMop1 = true;
+                for (int resId : resIds) {
+                    ByteArrayOutputStream rawStream = new ByteArrayOutputStream(8192);
+                    try (InputStream is = mAppContext.getResources().openRawResource(resId)) {
+                        int read;
+                        while ((read = is.read(buf)) != -1) {
+                            rawStream.write(buf, 0, read);
+                        }
+                    }
+                    byte[] raw = rawStream.toByteArray();
+                    if (raw.length < 8 || raw[0] != 'M' || raw[1] != 'O' || raw[2] != 'P' || raw[3] != '1') {
+                        allMop1 = false;
+                        break;
+                    }
+                    int len = raw.length;
+                    packed.write(len & 0xFF);
+                    packed.write((len >> 8) & 0xFF);
+                    packed.write((len >> 16) & 0xFF);
+                    packed.write((len >> 24) & 0xFF);
+                    packed.write(raw);
+                }
+                if (allMop1) {
+                    synchronized (this) {
+                        if (mReleased || mPlaybackGeneration != gen) {
+                            return;
+                        }
+                    }
+                    int nativeDurMs = mNativeVoiceRouter.playNativeMop1(packed.toByteArray(), volume);
+                    if (nativeDurMs > 0) {
+                        long dur = Math.max(200L, nativeDurMs);
+                        synchronized (this) {
+                            if (mReleased || mPlaybackGeneration != gen) {
+                                return;
+                            }
+                            releaseActiveTrackLocked();
+                            notifyLocalSound(dur + LOCAL_SOUND_GUARD_MARGIN_MS);
+                            acquireWakeLock(dur + 500L);
+                            mReleaseFuture = AppExecutors.scheduled().schedule(() -> {
+                                synchronized (VoiceAnnouncementPlayer.this) {
+                                    if (mPlaybackGeneration == gen) {
+                                        mReleaseFuture = null;
+                                        releaseWakeLock();
+                                    }
+                                }
+                            }, dur + TRACK_RELEASE_MARGIN_MS, TimeUnit.MILLISECONDS);
+                        }
+                        return;
+                    }
+                }
+            }
 
             for (int resId : resIds) {
                 ByteArrayOutputStream rawStream = new ByteArrayOutputStream(32768);

@@ -504,6 +504,11 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
         return handle != 0L && NativeAudio.rxMixerPlayLocalTone(handle, toneType);
     }
 
+    public int playNativeMop1(byte[] packedClips, float gain) {
+        long handle = mNativeRxHandle;
+        return handle != 0L ? NativeAudio.rxMixerPlayMop1(handle, packedClips, gain) : 0;
+    }
+
     /**
      * Fetches audio data from registered audio output users and mixes them into the given buffer.
      * Releases mPacketLock before decoding so UDP receive packets are never blocked by Opus decode.

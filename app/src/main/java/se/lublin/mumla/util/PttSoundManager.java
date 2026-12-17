@@ -10,110 +10,147 @@ import android.util.Log;
 
 import androidx.annotation.Nullable;
 
+import se.lublin.humla.audio.NativeAudio;
+
 /**
- * High-performance, zero-latency PCM sound synthesizer for PTT operations.
- * Synthesizes PCM buffers and initializes hot-path AudioTracks asynchronously off the main thread,
- * verifies {@link AudioTrack#STATE_INITIALIZED} before writing/playing, and transitions all
- * MODE_STATIC tracks back to STOPPED after completion to prevent Qualcomm HAL stream-invalidation replays.
+ * PTT & UI sound router backed primarily by the unified Rust {@code RxMixerEngine}
+ * (zero permanent Java AudioTracks, zero HAL contention while connected).
+ * Falls back to a single lazy short-lived {@link AudioTrack} only when offline.
  */
 public class PttSoundManager {
     private static final String TAG = "PttSoundManager";
-    // Match msm8909/msm8916 native 48kHz hardware backend to avoid 16kHz HAL direct-output fallback (-61)
     private static final int SAMPLE_RATE = 48000;
-
     private static final long TRACK_STOP_MARGIN_MS = 220L;
     private static final long LOCAL_SOUND_GUARD_MARGIN_MS = 100L;
+    private static final int FALLBACK_AMPLITUDE = 2700;
 
     public interface LocalSoundListener {
         void onLocalSoundStarted(long guardDurationMs);
     }
 
-    private enum ResidentSlot {
-        PERMIT, BUSY, RELEASE, INCOMING
+    public interface NativeToneRouter {
+        boolean playNativeTone(int toneType);
     }
 
     private final Handler mCleanupHandler;
     private final LocalSoundListener mLocalSoundListener;
+    @Nullable
+    private final NativeToneRouter mNativeToneRouter;
 
-    // Hot-path resident tracks (zero-latency) and backing PCM buffers for auto-recovery after HAL invalidation
-    private short[] mPermitSamples;
-    private short[] mBusySamples;
-    private short[] mReleaseSamples;
-    private short[] mIncomingSamples;
-    private AudioTrack mPermitTrack;
-    private AudioTrack mBusyTrack;
-    private AudioTrack mReleaseTrack;
-    private AudioTrack mIncomingTrack;
-
-    // Infrequent tones stored as lightweight PCM arrays and played via a single shared track
-    private short[] mLockSamples;
-    private short[] mUnlockAckSamples;
-    private short[] mTotWarningSamples;
     private AudioTrack mAuxTrack;
-
-    // Monotonic per-slot tokens prevent stale cleanup callbacks from stopping a newer playback
-    private long mPermitGen = 0;
-    private long mBusyGen = 0;
-    private long mReleaseGen = 0;
-    private long mIncomingGen = 0;
     private long mAuxGen = 0;
     private boolean mReleased = false;
 
-    private static final int PERMIT_TONE_AMPLITUDE = 2700;
-    private static final int BUSY_TONE_AMPLITUDE = 2700;
-    private static final int RELEASE_TONE_AMPLITUDE = 2700;
-    private static final int LOCK_TONE_AMPLITUDE = 2700;
-    private static final int UNLOCK_ACK_AMPLITUDE = 2700;
-    private static final int TOT_WARNING_AMPLITUDE = 2700;
-
     public PttSoundManager() {
-        this(null);
+        this(null, null);
     }
 
     public PttSoundManager(LocalSoundListener listener) {
-        mLocalSoundListener = listener;
-        mCleanupHandler = AppExecutors.mainHandler();
-        AppExecutors.io().execute(this::initTracksAsync);
+        this(listener, null);
     }
 
-    private void initTracksAsync() {
+    public PttSoundManager(@Nullable LocalSoundListener listener,
+                           @Nullable NativeToneRouter nativeToneRouter) {
+        mLocalSoundListener = listener;
+        mNativeToneRouter = nativeToneRouter;
+        mCleanupHandler = AppExecutors.mainHandler();
+    }
+
+    public synchronized void playPermitTone() {
+        if (mReleased) return;
+        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_START, 280L)) return;
+        playAuxSamples(generateDualTone(900, 50, 1200, 50, FALLBACK_AMPLITUDE));
+    }
+
+    public synchronized void playBusyTone() {
+        if (mReleased) return;
+        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_BUSY, 380L)) return;
+        playAuxSamples(generateChirp(320, 90, 30, 260, 120, FALLBACK_AMPLITUDE));
+    }
+
+    public synchronized void playReleaseTone() {
+        if (mReleased) return;
+        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_END, 220L)) return;
+        playAuxSamples(generateTone(650, 45, FALLBACK_AMPLITUDE));
+    }
+
+    public synchronized void playLockTone() {
+        if (mReleased) return;
+        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_LOCK, 320L)) return;
+        playAuxSamples(generateChirp(1200, 70, 25, 800, 100, FALLBACK_AMPLITUDE));
+    }
+
+    public synchronized void playUnlockAckTone() {
+        if (mReleased) return;
+        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_UNLOCK_ACK, 300L)) return;
+        playAuxSamples(generateChirp(800, 60, 25, 1200, 90, FALLBACK_AMPLITUDE));
+    }
+
+    public synchronized void playTotWarningTone() {
+        if (mReleased) return;
+        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_TOT_WARNING, 450L)) return;
+        playAuxSamples(generateTripleBeep(1000, 80, 40, FALLBACK_AMPLITUDE));
+    }
+
+    public synchronized void stopAllActiveTones() {
+        mAuxGen++;
+        if (mNativeToneRouter != null) {
+            mNativeToneRouter.playNativeTone(NativeAudio.RX_LOCAL_TONE_STOP);
+        }
+        releaseTrack(mAuxTrack);
+        mAuxTrack = null;
+    }
+
+    public synchronized void release() {
+        mReleased = true;
+        mAuxGen++;
+        mCleanupHandler.removeCallbacksAndMessages(null);
+        releaseTrack(mAuxTrack);
+        mAuxTrack = null;
+    }
+
+    private boolean tryPlayNative(int toneType, long guardMs) {
+        if (mNativeToneRouter != null && mNativeToneRouter.playNativeTone(toneType)) {
+            notifyLocalSound(guardMs);
+            return true;
+        }
+        return false;
+    }
+
+    private void playAuxSamples(short[] samples) {
+        if (mReleased || samples == null || samples.length == 0) return;
+        long gen = ++mAuxGen;
+        long durMs = (samples.length * 1000L) / SAMPLE_RATE;
+        notifyLocalSound(durMs + LOCAL_SOUND_GUARD_MARGIN_MS + 100L);
         try {
-            // Synthesize PCM buffers completely off the main thread and without holding the monitor
-            short[] permitSamples = generateDualTone(900, 50, 1200, 50, PERMIT_TONE_AMPLITUDE);
-            short[] busySamples = generateChirp(320, 90, 30, 260, 120, BUSY_TONE_AMPLITUDE);
-            short[] releaseSamples = generateTone(650, 40, RELEASE_TONE_AMPLITUDE);
-            short[] incomingSamples = generateTone(1050, 35, 1900);
-            short[] lockSamples = generateChirp(1200, 70, 25, 800, 100, LOCK_TONE_AMPLITUDE);
-            short[] unlockAckSamples = generateChirp(800, 60, 25, 1200, 90, UNLOCK_ACK_AMPLITUDE);
-            short[] totWarningSamples = generateTripleBeep(1000, 80, 40, TOT_WARNING_AMPLITUDE);
-
-            synchronized (this) {
-                if (mReleased) {
-                    return;
-                }
-                if (mPermitSamples == null) mPermitSamples = permitSamples;
-                if (mBusySamples == null) mBusySamples = busySamples;
-                if (mReleaseSamples == null) mReleaseSamples = releaseSamples;
-                if (mIncomingSamples == null) mIncomingSamples = incomingSamples;
-                if (mLockSamples == null) mLockSamples = lockSamples;
-                if (mUnlockAckSamples == null) mUnlockAckSamples = unlockAckSamples;
-                if (mTotWarningSamples == null) mTotWarningSamples = totWarningSamples;
-
-                if (mPermitTrack == null) mPermitTrack = createTrack(mPermitSamples);
-                if (mBusyTrack == null) mBusyTrack = createTrack(mBusySamples);
-                if (mReleaseTrack == null) mReleaseTrack = createTrack(mReleaseSamples);
-                if (mIncomingTrack == null) mIncomingTrack = createTrack(mIncomingSamples);
+            releaseTrack(mAuxTrack);
+            mAuxTrack = createTrack(samples);
+            if (mAuxTrack == null) {
+                return;
             }
+            mAuxTrack.play();
+            mCleanupHandler.postDelayed(() -> releaseAuxTrackIfCurrent(gen), durMs + TRACK_STOP_MARGIN_MS);
         } catch (Exception e) {
-            Log.e(TAG, "Failed to initialize PttSoundManager AudioTracks asynchronously", e);
+            Log.e(TAG, "Error playing fallback audio track", e);
+            releaseTrack(mAuxTrack);
+            mAuxTrack = null;
+        }
+    }
+
+    private synchronized void releaseAuxTrackIfCurrent(long gen) {
+        if (mReleased || mAuxGen != gen) return;
+        releaseTrack(mAuxTrack);
+        mAuxTrack = null;
+    }
+
+    private void notifyLocalSound(long guardDurationMs) {
+        if (mLocalSoundListener != null) {
+            mLocalSoundListener.onLocalSoundStarted(guardDurationMs);
         }
     }
 
     @Nullable
-    private AudioTrack createTrack(short[] samples) {
-        if (samples == null || samples.length == 0) {
-            return null;
-        }
+    private static AudioTrack createTrack(short[] samples) {
         int bufferSize = samples.length * 2;
         AudioTrack track = null;
         try {
@@ -142,30 +179,21 @@ public class PttSoundManager {
                         AudioTrack.MODE_STATIC
                 );
             }
-            // MODE_STATIC tracks start in STATE_NO_STATIC_DATA until write() loads the PCM buffer;
-            // only STATE_UNINITIALIZED indicates creation failure.
             if (track.getState() == AudioTrack.STATE_UNINITIALIZED) {
-                Log.w(TAG, "AudioTrack failed to initialize (STATE_UNINITIALIZED)");
                 releaseTrack(track);
                 return null;
             }
             int written = track.write(samples, 0, samples.length);
             if (written < 0 || track.getState() != AudioTrack.STATE_INITIALIZED) {
-                Log.w(TAG, "AudioTrack static write failed: written=" + written + ", state=" + track.getState());
                 releaseTrack(track);
                 return null;
             }
             return track;
         } catch (Exception e) {
-            Log.w(TAG, "Exception creating AudioTrack", e);
+            Log.w(TAG, "Exception creating fallback AudioTrack", e);
             releaseTrack(track);
             return null;
         }
-    }
-
-    private static long durationMs(short[] samples) {
-        if (samples == null || samples.length == 0) return 0L;
-        return (samples.length * 1000L) / SAMPLE_RATE;
     }
 
     private static short[] generateDualTone(int freq1, int ms1, int freq2, int ms2, int amplitude) {
@@ -221,208 +249,6 @@ public class PttSoundManager {
             }
         }
         return buffer;
-    }
-
-    public synchronized void playPermitTone() {
-        if (mReleased) return;
-        if (mPermitSamples == null) {
-            mPermitSamples = generateDualTone(900, 50, 1200, 50, PERMIT_TONE_AMPLITUDE);
-        }
-        long gen = ++mPermitGen;
-        notifyLocalSound(durationMs(mPermitSamples) + LOCAL_SOUND_GUARD_MARGIN_MS);
-        mPermitTrack = playTrackWithRecovery(mPermitTrack, mPermitSamples);
-        scheduleResidentStop(ResidentSlot.PERMIT, gen, durationMs(mPermitSamples) + TRACK_STOP_MARGIN_MS);
-    }
-
-    public synchronized void playBusyTone() {
-        if (mReleased) return;
-        if (mBusySamples == null) {
-            mBusySamples = generateChirp(320, 90, 30, 260, 120, BUSY_TONE_AMPLITUDE);
-        }
-        long gen = ++mBusyGen;
-        notifyLocalSound(durationMs(mBusySamples) + LOCAL_SOUND_GUARD_MARGIN_MS);
-        mBusyTrack = playTrackWithRecovery(mBusyTrack, mBusySamples);
-        scheduleResidentStop(ResidentSlot.BUSY, gen, durationMs(mBusySamples) + TRACK_STOP_MARGIN_MS);
-    }
-
-    public synchronized void playReleaseTone() {
-        if (mReleased) return;
-        if (mReleaseSamples == null) {
-            mReleaseSamples = generateTone(650, 40, RELEASE_TONE_AMPLITUDE);
-        }
-        long gen = ++mReleaseGen;
-        notifyLocalSound(durationMs(mReleaseSamples) + LOCAL_SOUND_GUARD_MARGIN_MS);
-        mReleaseTrack = playTrackWithRecovery(mReleaseTrack, mReleaseSamples);
-        scheduleResidentStop(ResidentSlot.RELEASE, gen, durationMs(mReleaseSamples) + TRACK_STOP_MARGIN_MS);
-    }
-
-    public synchronized void playIncomingStartTone() {
-        if (mReleased) return;
-        if (mIncomingSamples == null) {
-            mIncomingSamples = generateTone(1050, 35, 1900);
-        }
-        long gen = ++mIncomingGen;
-        notifyLocalSound(durationMs(mIncomingSamples) + LOCAL_SOUND_GUARD_MARGIN_MS);
-        mIncomingTrack = playTrackWithRecovery(mIncomingTrack, mIncomingSamples);
-        scheduleResidentStop(ResidentSlot.INCOMING, gen, durationMs(mIncomingSamples) + TRACK_STOP_MARGIN_MS);
-    }
-
-    public synchronized void playLockTone() {
-        if (mReleased) return;
-        if (mLockSamples == null) {
-            mLockSamples = generateChirp(1200, 70, 25, 800, 100, LOCK_TONE_AMPLITUDE);
-        }
-        playAuxSamples(mLockSamples);
-    }
-
-    public synchronized void playUnlockAckTone() {
-        if (mReleased) return;
-        if (mUnlockAckSamples == null) {
-            mUnlockAckSamples = generateChirp(800, 60, 25, 1200, 90, UNLOCK_ACK_AMPLITUDE);
-        }
-        playAuxSamples(mUnlockAckSamples);
-    }
-
-    public synchronized void playTotWarningTone() {
-        if (mReleased) return;
-        if (mTotWarningSamples == null) {
-            mTotWarningSamples = generateTripleBeep(1000, 80, 40, TOT_WARNING_AMPLITUDE);
-        }
-        playAuxSamples(mTotWarningSamples);
-    }
-
-    public synchronized void stopAllActiveTones() {
-        mPermitGen++;
-        mBusyGen++;
-        mReleaseGen++;
-        mIncomingGen++;
-        mAuxGen++;
-        stopTrackQuietly(mPermitTrack);
-        stopTrackQuietly(mBusyTrack);
-        stopTrackQuietly(mReleaseTrack);
-        stopTrackQuietly(mIncomingTrack);
-        releaseTrack(mAuxTrack);
-        mAuxTrack = null;
-    }
-
-    private void playAuxSamples(short[] samples) {
-        if (mReleased || samples == null) return;
-        long gen = ++mAuxGen;
-        long durMs = durationMs(samples);
-        notifyLocalSound(durMs + LOCAL_SOUND_GUARD_MARGIN_MS + 100L);
-        try {
-            releaseTrack(mAuxTrack);
-            mAuxTrack = createTrack(samples);
-            if (mAuxTrack == null) {
-                return;
-            }
-            mAuxTrack.play();
-            mCleanupHandler.postDelayed(() -> releaseAuxTrackIfCurrent(gen), durMs + TRACK_STOP_MARGIN_MS);
-        } catch (Exception e) {
-            Log.e(TAG, "Error playing auxiliary audio track", e);
-            releaseTrack(mAuxTrack);
-            mAuxTrack = null;
-        }
-    }
-
-    private void scheduleResidentStop(final ResidentSlot slot, final long gen, long delayMs) {
-        mCleanupHandler.postDelayed(() -> stopResidentTrackIfCurrent(slot, gen), delayMs);
-    }
-
-    private synchronized void stopResidentTrackIfCurrent(ResidentSlot slot, long gen) {
-        if (mReleased) return;
-        switch (slot) {
-            case PERMIT:
-                if (mPermitGen == gen) stopTrackQuietly(mPermitTrack);
-                break;
-            case BUSY:
-                if (mBusyGen == gen) stopTrackQuietly(mBusyTrack);
-                break;
-            case RELEASE:
-                if (mReleaseGen == gen) stopTrackQuietly(mReleaseTrack);
-                break;
-            case INCOMING:
-                if (mIncomingGen == gen) stopTrackQuietly(mIncomingTrack);
-                break;
-        }
-    }
-
-    private synchronized void releaseAuxTrackIfCurrent(long gen) {
-        if (mReleased || mAuxGen != gen) return;
-        releaseTrack(mAuxTrack);
-        mAuxTrack = null;
-    }
-
-    private void notifyLocalSound(long guardDurationMs) {
-        if (mLocalSoundListener != null) {
-            mLocalSoundListener.onLocalSoundStarted(guardDurationMs);
-        }
-    }
-
-    @Nullable
-    private AudioTrack playTrackWithRecovery(AudioTrack track, short[] samples) {
-        if (samples == null) return track;
-        try {
-            if (track == null || track.getState() != AudioTrack.STATE_INITIALIZED) {
-                releaseTrack(track);
-                track = createTrack(samples);
-            } else {
-                track.stop();
-                int reloadResult = track.reloadStaticData();
-                if (reloadResult != AudioTrack.SUCCESS) {
-                    releaseTrack(track);
-                    track = createTrack(samples);
-                }
-            }
-            if (track == null) {
-                return null;
-            }
-            track.play();
-            return track;
-        } catch (Exception e) {
-            Log.w(TAG, "AudioTrack playback failed (likely HAL invalidation), recreating track", e);
-            releaseTrack(track);
-            try {
-                AudioTrack recreated = createTrack(samples);
-                if (recreated != null) {
-                    recreated.play();
-                }
-                return recreated;
-            } catch (Exception retryEx) {
-                Log.e(TAG, "Failed to recreate and play audio track", retryEx);
-                return null;
-            }
-        }
-    }
-
-    public synchronized void release() {
-        mReleased = true;
-        mPermitGen++;
-        mBusyGen++;
-        mReleaseGen++;
-        mIncomingGen++;
-        mAuxGen++;
-        mCleanupHandler.removeCallbacksAndMessages(null);
-        releaseTrack(mPermitTrack);
-        mPermitTrack = null;
-        releaseTrack(mBusyTrack);
-        mBusyTrack = null;
-        releaseTrack(mReleaseTrack);
-        mReleaseTrack = null;
-        releaseTrack(mIncomingTrack);
-        mIncomingTrack = null;
-        releaseTrack(mAuxTrack);
-        mAuxTrack = null;
-    }
-
-    private static void stopTrackQuietly(AudioTrack track) {
-        if (track != null && track.getState() == AudioTrack.STATE_INITIALIZED) {
-            try {
-                if (track.getPlayState() != AudioTrack.PLAYSTATE_STOPPED) {
-                    track.stop();
-                }
-            } catch (Exception ignored) {}
-        }
     }
 
     private static void releaseTrack(AudioTrack track) {

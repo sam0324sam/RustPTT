@@ -428,8 +428,21 @@ public class MumlaService extends HumlaService implements
         mPttDebouncer = new PttEventDebouncer();
 
         // Initialize zero-latency PTT sound synthesizer (async pre-warm), voice player & cached ALSA paths
-        mPttSoundManager = new PttSoundManager(this::markLocalSoundPlaying);
-        mVoiceAnnouncementPlayer = new VoiceAnnouncementPlayer(this, this::markLocalSoundPlaying);
+        mPttSoundManager = new PttSoundManager(this::markLocalSoundPlaying, this::playNativePttTone);
+        mVoiceAnnouncementPlayer = new VoiceAnnouncementPlayer(
+                this,
+                this::markLocalSoundPlaying,
+                new VoiceAnnouncementPlayer.NativeVoiceRouter() {
+                    @Override
+                    public int playNativeMop1(byte[] packedClips, float gain) {
+                        return playNativeMop1Announcement(packedClips, gain);
+                    }
+
+                    @Override
+                    public void stopNative() {
+                        playNativePttTone(se.lublin.humla.audio.NativeAudio.RX_LOCAL_TONE_STOP);
+                    }
+                });
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm != null) {

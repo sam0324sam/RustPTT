@@ -358,6 +358,11 @@ public final class NativeAudio {
         }
     }
 
+    public static boolean rxMixerPushRawVoicePacket(long handle, byte[] rawVoice, int len) {
+        return isAvailable() && handle != 0L && rawVoice != null && len >= 3
+                && nativeRxMixerPushRawVoicePacket(handle, rawVoice, len);
+    }
+
     public static int rxMixerMixFrame(long handle, short[] outPcm, int requestedSamples,
                                       int[] outTalkEvents, long[] outStats) {
         if (!isAvailable() || handle == 0L || outPcm == null) {
@@ -376,8 +381,13 @@ public final class NativeAudio {
         }
     }
 
+    public static final int RX_LOCAL_TONE_STOP = 0;
     public static final int RX_LOCAL_TONE_START = 1;
     public static final int RX_LOCAL_TONE_END = 2;
+    public static final int RX_LOCAL_TONE_BUSY = 3;
+    public static final int RX_LOCAL_TONE_LOCK = 4;
+    public static final int RX_LOCAL_TONE_UNLOCK_ACK = 5;
+    public static final int RX_LOCAL_TONE_TOT_WARNING = 6;
 
     public static final int LED_OFF = 0;
     public static final int LED_IDLE_CONNECTED = 1;
@@ -399,6 +409,13 @@ public final class NativeAudio {
 
     public static boolean rxMixerPlayLocalTone(long handle, int toneType) {
         return isAvailable() && handle != 0L && nativeRxMixerPlayLocalTone(handle, toneType);
+    }
+
+    public static int rxMixerPlayMop1(long handle, byte[] packedClips, float gain) {
+        if (!isAvailable() || handle == 0L || packedClips == null || packedClips.length == 0) {
+            return 0;
+        }
+        return nativeRxMixerPlayMop1(handle, packedClips, gain);
     }
 
     public static void rxMixerClear(long handle) {
@@ -796,12 +813,14 @@ public final class NativeAudio {
     private static native long nativeRxMixerCreate(int requestedSamples);
     private static native void nativeRxMixerPushPacket(long handle, int session, int flags, int seq,
                                                        byte[] payload, int offset, int len);
+    private static native boolean nativeRxMixerPushRawVoicePacket(long handle, byte[] rawVoice, int len);
     private static native int nativeRxMixerMixFrame(long handle, short[] outPcm, int requestedSamples,
                                                     int[] outTalkEvents, long[] outStats);
     private static native boolean nativeRxMixerWaitForAudio(long handle, long timeoutMs);
     private static native void nativeRxMixerNotifyAudio(long handle);
     private static native void nativeRxMixerSetTonesEnabled(long handle, boolean enabled);
     private static native boolean nativeRxMixerPlayLocalTone(long handle, int toneType);
+    private static native int nativeRxMixerPlayMop1(long handle, byte[] packedClips, float gain);
     private static native boolean nativeLedSetState(int state, boolean force);
     private static native void nativeRxMixerClear(long handle);
     private static native void nativeRxMixerDestroy(long handle);

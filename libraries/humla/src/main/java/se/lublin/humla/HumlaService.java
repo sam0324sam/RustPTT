@@ -1298,6 +1298,11 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         return handler != null && handler.playNativeLocalTone(toneType);
     }
 
+    public int playNativeMop1Announcement(byte[] packedClips, float gain) {
+        AudioHandler handler = mAudioHandler;
+        return handler != null ? handler.playNativeMop1(packedClips, gain) : 0;
+    }
+
     @Override
     public void joinChannel(int channel) {
         moveUserToChannel(getSessionId(), channel);

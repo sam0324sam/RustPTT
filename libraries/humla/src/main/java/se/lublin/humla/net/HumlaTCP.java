@@ -62,6 +62,8 @@ public class HumlaTCP extends HumlaNetworkThread {
     private volatile boolean mConnected;
     private volatile TCPConnectionListener mListener;
     private final AtomicBoolean mDisconnectNotified = new AtomicBoolean(false);
+    private final Object mWriteLock = new Object();
+    private final byte[] mDirectFrameBuf = new byte[2048];
 
     public HumlaTCP(HumlaSSLSocketFactory socketFactory) {
         mSocketFactory = socketFactory;
@@ -293,10 +295,12 @@ public class HumlaTCP extends HumlaNetworkThread {
                     Log.v(TAG, "OUT: " + messageType);
                 }
                 try {
-                    out.writeShort(messageType.ordinal());
-                    out.writeInt(message.getSerializedSize());
-                    message.writeTo(out);
-                    out.flush();
+                    synchronized (mWriteLock) {
+                        out.writeShort(messageType.ordinal());
+                        out.writeInt(message.getSerializedSize());
+                        message.writeTo(out);
+                        out.flush();
+                    }
                 } catch (IOException e) {
                     Log.w(TAG, "TCP sendMessage(protobuf) failed: " + e.getMessage());
                     error("Failed to write TCP message", e, HumlaException.HumlaDisconnectReason.SOCKET_IO_ERROR);
@@ -326,10 +330,12 @@ public class HumlaTCP extends HumlaNetworkThread {
                     Log.v(TAG, "OUT: " + messageType);
                 }
                 try {
-                    out.writeShort(messageType.ordinal());
-                    out.writeInt(length);
-                    out.write(payload, 0, length);
-                    out.flush();
+                    synchronized (mWriteLock) {
+                        out.writeShort(messageType.ordinal());
+                        out.writeInt(length);
+                        out.write(payload, 0, length);
+                        out.flush();
+                    }
                 } catch (IOException e) {
                     Log.w(TAG, "TCP sendMessage(raw) failed: " + e.getMessage());
                     error("Failed to write TCP message", e, HumlaException.HumlaDisconnectReason.SOCKET_IO_ERROR);
@@ -337,6 +343,45 @@ public class HumlaTCP extends HumlaNetworkThread {
                 }
             }
         });
+    }
+
+    /**
+     * Zero-allocation, single-TLS-record direct write for UDPTunnel voice packets from
+     * background audio threads (avoids per-packet Arrays.copyOf and Runnable allocation).
+     */
+    public void sendTunnelDirect(final byte[] message, final int length) {
+        if (!mConnected || !mRunning || message == null || length <= 0 || length > message.length) {
+            return;
+        }
+        if (length + 6 > mDirectFrameBuf.length) {
+            sendMessage(message, length, HumlaTCPMessageType.UDPTunnel);
+            return;
+        }
+        DataOutputStream out = mDataOutput;
+        if (out == null) {
+            return;
+        }
+        try {
+            synchronized (mWriteLock) {
+                if (!mConnected) {
+                    return;
+                }
+                int ordinal = HumlaTCPMessageType.UDPTunnel.ordinal();
+                mDirectFrameBuf[0] = (byte) ((ordinal >>> 8) & 0xFF);
+                mDirectFrameBuf[1] = (byte) (ordinal & 0xFF);
+                mDirectFrameBuf[2] = (byte) ((length >>> 24) & 0xFF);
+                mDirectFrameBuf[3] = (byte) ((length >>> 16) & 0xFF);
+                mDirectFrameBuf[4] = (byte) ((length >>> 8) & 0xFF);
+                mDirectFrameBuf[5] = (byte) (length & 0xFF);
+                System.arraycopy(message, 0, mDirectFrameBuf, 6, length);
+                out.write(mDirectFrameBuf, 0, 6 + length);
+                out.flush();
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "TCP sendTunnelDirect failed: " + e.getMessage());
+            error("Failed to write TCP tunnel voice packet", e, HumlaException.HumlaDisconnectReason.SOCKET_IO_ERROR);
+            closeQuietly();
+        }
     }
 
     /**

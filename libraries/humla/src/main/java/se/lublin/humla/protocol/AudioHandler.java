@@ -352,6 +352,10 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         return mOutput.playNativeLocalTone(toneType);
     }
 
+    public int playNativeMop1(byte[] packedClips, float gain) {
+        return mOutput.playNativeMop1(packedClips, gain);
+    }
+
     public HumlaUDPMessageType getCodec() {
         return mCodec;
     }

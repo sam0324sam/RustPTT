@@ -98,6 +98,46 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerCreat
     .unwrap_or(0)
 }
 
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerPushRawVoicePacket`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPushRawVoicePacket<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    raw_voice: JByteArray<'local>,
+    len: jint,
+) -> jboolean {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if raw_voice.is_null() || len < 3 || handle <= 0 {
+            return 0;
+        }
+        let mut handled = false;
+        let _ = with_read_bytes(&env, &raw_voice, 0, len, |bytes| {
+            if bytes.len() < 3 || ((bytes[0] >> 5) & 0x7) != 4 {
+                return;
+            }
+            let flags = bytes[0] & 0x1F;
+            if let Some((session_i64, u1)) = mumla_audio::parse_mumble_varint(&bytes[1..])
+                && let Some((seq_i64, u2)) = mumla_audio::parse_mumble_varint(&bytes[1 + u1..])
+            {
+                let payload_start = 1 + u1 + u2;
+                if payload_start < bytes.len() {
+                    push_rx_mixer_packet(
+                        handle,
+                        session_i64 as i32,
+                        flags,
+                        seq_i64 as i32,
+                        &bytes[payload_start..],
+                    );
+                    handled = true;
+                }
+            }
+        });
+        u8::from(handled)
+    }))
+    .unwrap_or(0)
+}
+
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerPushPacket`; nothing else defines it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPushPacket<'local>(
@@ -279,14 +319,46 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPlayL
         let Ok(mut engine) = slot.engine.lock() else {
             return 0;
         };
-        match tone_type {
-            1 => engine.play_local_start_tone(),
-            2 => engine.play_local_end_tone(),
-            _ => return 0,
+        if !engine.play_local_tone(tone_type) {
+            return 0;
         }
         drop(engine);
-        notify_rx_mixer(handle);
+        if tone_type != 0 {
+            notify_rx_mixer(handle);
+        }
         1
+    }))
+    .unwrap_or(0)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerPlayMop1`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPlayMop1<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    packed_clips: JByteArray<'local>,
+    gain: jfloat,
+) -> jint {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if packed_clips.is_null() {
+            return 0;
+        }
+        let Some(slot) = get_rx_mixer_slot(handle) else {
+            return 0;
+        };
+        let Ok(bytes) = env.convert_byte_array(&packed_clips) else {
+            return 0;
+        };
+        let Ok(mut engine) = slot.engine.lock() else {
+            return 0;
+        };
+        let dur_ms = engine.play_local_mop1_packed(&bytes, gain);
+        drop(engine);
+        if dur_ms > 0 {
+            notify_rx_mixer(handle);
+        }
+        jint::try_from(dur_ms).unwrap_or(0)
     }))
     .unwrap_or(0)
 }
