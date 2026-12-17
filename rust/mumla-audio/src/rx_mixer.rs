@@ -554,7 +554,8 @@ impl RxPostProcessor {
             denoiser: RnnoiseDenoiser::new(),
             presence_eq: BiquadFilter::peaking_eq(SAMPLE_RATE as f32, 2_800.0, 1.1, 2.0),
             agc: VoiceAgcLimiter::with_target(5_200.0, 0.40, 2.8),
-            denoise_enabled: true,
+            // Neural denoising is handled server-side by DeepFilterNet3-LL; disable duplicate client RX RNNoise.
+            denoise_enabled: false,
         }
     }
 

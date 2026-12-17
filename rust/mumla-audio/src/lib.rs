@@ -906,13 +906,18 @@ impl VoiceTxPipeline {
         // Keep DTX disabled during active PTT hold so strong wind never triggers Opus frame drops.
         let _ = encoder.ctl_set_int(OPUS_SET_DTX_REQUEST, 0);
 
-        let use_ai_dsp = enable_rnnoise && sample_rate == 48_000 && channels == 1 && frame_size == RNNOISE_FRAME_SIZE;
-        let hpf = use_ai_dsp.then(|| HighPassFilter80Hz::new(sample_rate as f32));
-        let wind_guard = use_ai_dsp.then(|| AdaptiveWindGuard::new(sample_rate as f32));
-        let denoiser = use_ai_dsp.then(RnnoiseDenoiser::new);
-        let noise_gate = use_ai_dsp.then(VadSoftNoiseGate::new);
-        let presence_eq = use_ai_dsp.then(|| BiquadFilter::peaking_eq(sample_rate as f32, 2_900.0, 1.1, 2.5));
-        let agc = use_ai_dsp.then(VoiceAgcLimiter::new);
+        // Neural denoising is offloaded to RustPTT-Server (DeepFilterNet3-LL 48 kHz).
+        // Retain ultra-lightweight TX HPF + AdaptiveWindGuard + PresenceEQ + AGC on the walkie-talkie
+        // to prevent wind-blast ADC clipping while delivering an un-gated signal to the server AI.
+        let use_tx_frontend =
+            enable_rnnoise && sample_rate == 48_000 && channels == 1 && frame_size == RNNOISE_FRAME_SIZE;
+        let hpf = use_tx_frontend.then(|| HighPassFilter80Hz::new(sample_rate as f32));
+        let wind_guard = use_tx_frontend.then(|| AdaptiveWindGuard::new(sample_rate as f32));
+        let denoiser = None;
+        let noise_gate = None;
+        let presence_eq =
+            use_tx_frontend.then(|| BiquadFilter::peaking_eq(sample_rate as f32, 2_900.0, 1.1, 2.5));
+        let agc = use_tx_frontend.then(VoiceAgcLimiter::new);
 
         Ok(Self {
             encoder,
