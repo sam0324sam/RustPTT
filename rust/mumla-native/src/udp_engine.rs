@@ -207,7 +207,6 @@ struct UdpEngineShared {
     running: AtomicBool,
     socket: UdpSocket,
     rx_mixer_handle: AtomicI64,
-    enc_lock: Mutex<()>,
     crypt: Mutex<CryptStateInner>,
     muted_sessions: RwLock<HashSet<i32>>,
     events: Mutex<VecDeque<UdpEvent>>,
@@ -233,14 +232,16 @@ impl UdpEngineShared {
 
 pub struct UdpEngineHandle {
     shared: Arc<UdpEngineShared>,
-    rx_thread: Option<JoinHandle<()>>,
+    rx_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Drop for UdpEngineHandle {
     fn drop(&mut self) {
         self.shared.running.store(false, Ordering::SeqCst);
         self.shared.event_cv.notify_all();
-        if let Some(handle) = self.rx_thread.take() {
+        if let Ok(mut guard) = self.rx_thread.lock()
+            && let Some(handle) = guard.take()
+        {
             let _ = handle.join();
         }
     }
@@ -330,7 +331,7 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
     shared.event_cv.notify_all();
 }
 
-type UdpEngineSlotTable = RwLock<Vec<Option<Arc<Mutex<UdpEngineHandle>>>>>;
+type UdpEngineSlotTable = RwLock<Vec<Option<Arc<UdpEngineHandle>>>>;
 
 static UDP_ENGINES: OnceLock<UdpEngineSlotTable> = OnceLock::new();
 
@@ -345,9 +346,7 @@ fn with_udp_shared<R>(handle: jlong, f: impl FnOnce(&Arc<UdpEngineShared>) -> R)
     let idx = usize::try_from(handle - 1).ok()?;
     let shared = {
         let guard = udp_table().read().ok()?;
-        let arc = guard.get(idx)?.as_ref()?.clone();
-        let inner = arc.lock().ok()?;
-        inner.shared.clone()
+        guard.get(idx)?.as_ref()?.shared.clone()
     };
     Some(f(&shared))
 }
@@ -389,7 +388,6 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineCon
             running: AtomicBool::new(true),
             socket,
             rx_mixer_handle: AtomicI64::new(rx_mixer_handle),
-            enc_lock: Mutex::new(()),
             crypt: Mutex::new(CryptStateInner::new()),
             muted_sessions: RwLock::new(HashSet::new()),
             events: Mutex::new(VecDeque::with_capacity(8)),
@@ -410,10 +408,10 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineCon
             return 0;
         };
 
-        let engine = Arc::new(Mutex::new(UdpEngineHandle {
+        let engine = Arc::new(UdpEngineHandle {
             shared,
-            rx_thread: Some(rx_thread),
-        }));
+            rx_thread: Mutex::new(Some(rx_thread)),
+        });
 
         let Ok(mut guard) = udp_table().write() else {
             return 0;
@@ -523,9 +521,6 @@ pub(crate) fn send_voice_packet(handle: jlong, plain_data: &[u8]) -> bool {
     with_udp_shared(handle, |shared| {
         let mut cipher_buf = [0u8; UDP_BUFFER_SIZE];
         let enc_len = {
-            let Ok(_send_guard) = shared.enc_lock.lock() else {
-                return false;
-            };
             let Ok(mut crypt) = shared.crypt.lock() else {
                 return false;
             };
@@ -560,8 +555,11 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSen
             let _ = env.exception_clear();
             return JNI_FALSE;
         }
-        let plain_u8: Vec<u8> = plain_buf[..plain_len].iter().map(|&b| b as u8).collect();
-        if send_voice_packet(handle, &plain_u8) {
+        let mut plain_u8 = [0u8; UDP_BUFFER_SIZE];
+        for (dst, &src) in plain_u8[..plain_len].iter_mut().zip(plain_buf[..plain_len].iter()) {
+            *dst = src as u8;
+        }
+        if send_voice_packet(handle, &plain_u8[..plain_len]) {
             JNI_TRUE
         } else {
             JNI_FALSE

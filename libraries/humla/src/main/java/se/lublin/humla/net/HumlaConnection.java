@@ -76,8 +76,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     static final int MIN_PING_INTERVAL_SECONDS = 10;
     static final int MAX_PING_INTERVAL_SECONDS = 180;
     private static final int MAX_MISSED_TCP_PINGS = 2;
-    private static final int MAX_MISSED_UDP_PINGS = 2;
-    private static final int UDP_RECOVERY_PING_THRESHOLD = 3;
     /** Return to cellular TCP standby after 10 seconds with no TX/RX voice activity. */
     static final long VOICE_UDP_IDLE_TIMEOUT_SECONDS = 10L;
 
@@ -125,15 +123,8 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     private ScheduledFuture<?> mPingTask;
     private ScheduledFuture<?> mProbeTask;
     private ScheduledFuture<?> mVoiceUdpIdleTask;
-    private volatile boolean mUsingUDP = true;
-    private volatile boolean mForceTCP;
-    // Cellular power-save mode: standby on TCP 120s keepalive (zero UDP pings), automatically
-    // promote to UDP during active TX/RX voice to eliminate TCP head-of-line blocking.
-    private volatile boolean mTcpStandby;
-    private volatile boolean mVoiceUdpActive;
-    private volatile boolean mUdpBlocked;
+    private final TransportController mTransport = new TransportController();
     private volatile VoiceActivityChecker mVoiceActivityChecker;
-    private volatile boolean mUseTor;
     private volatile boolean mConnected;
     private volatile boolean mSynchronized;
     private volatile HumlaException mError;
@@ -141,12 +132,9 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     private volatile long mStartTimestamp; // Time that the connection was initiated in nanoseconds
     private final CryptState mCryptState = new CryptState();
 
-    // Ping watchdog & sliding-window UDP liveness
+    // Ping watchdog
     private volatile boolean mAwaitingTcpPong = false;
     private final AtomicInteger mConsecutiveMissedTcpPings = new AtomicInteger(0);
-    private volatile boolean mAwaitingUdpPong = false;
-    private final AtomicInteger mConsecutiveMissedUdpPings = new AtomicInteger(0);
-    private final AtomicInteger mConsecutiveGoodUdpPings = new AtomicInteger(0);
     private final AtomicLong mLastPongToken = new AtomicLong(0);
 
     // Core metrics (hot-path lock-free counters / EMA)
@@ -158,7 +146,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     private final AtomicLong mUdpRttVarUs = new AtomicLong(0);
     private final AtomicInteger mTcpPingCount = new AtomicInteger(0);
     private final AtomicInteger mUdpPingCount = new AtomicInteger(0);
-    private final AtomicLong mUdpFallbackCount = new AtomicLong(0);
     private final AtomicLong mPingTimeoutCount = new AtomicLong(0);
 
     // Server
@@ -305,21 +292,13 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             updateRttEma(mTcpRttAvgUs, mTcpRttVarUs, rttUs);
 
             // Initial uplink/downlink UDP connectivity check (skip while in cellular TCP standby)
-            if (!shouldForceTCP() && !mTcpStandby && mUsingUDP && elapsed > 20_000_000L
-                    && (mCryptState.getRemoteGood() == 0 || mCryptState.getGood() == 0)) {
-                mUsingUDP = false;
-                mUdpBlocked = true;
-                mUdpFallbackCount.incrementAndGet();
+            String udpWarn = mTransport.evaluateInitialUdpCheck(
+                    elapsed, mCryptState.getRemoteGood(), mCryptState.getGood());
+            if (udpWarn != null) {
                 enableForceTCP();
                 HumlaConnectionListener listener = mListener;
                 if (listener != null) {
-                    if (mCryptState.getRemoteGood() == 0 && mCryptState.getGood() == 0) {
-                        listener.onConnectionWarning("UDP packets cannot be sent to or received from the server. Switching to TCP mode.");
-                    } else if (mCryptState.getRemoteGood() == 0) {
-                        listener.onConnectionWarning("UDP packets cannot be sent to the server. Switching to TCP mode.");
-                    } else {
-                        listener.onConnectionWarning("UDP packets cannot be received from the server. Switching to TCP mode.");
-                    }
+                    listener.onConnectionWarning(udpWarn);
                 }
             }
         }
@@ -332,10 +311,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             long timestamp = decodeUdpPingTimestamp(data);
             if (timestamp < 0L) return;
             syncNativeUdpStats();
-            mAwaitingUdpPong = false;
-            mConsecutiveMissedUdpPings.set(0);
-            mUdpBlocked = false;
-            int goodStreak = mConsecutiveGoodUdpPings.incrementAndGet();
 
             long now = getElapsed();
             long rttUs = Math.max(0L, now - timestamp);
@@ -344,9 +319,8 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             updateRttEma(mUdpRttAvgUs, mUdpRttVarUs, rttUs);
 
             // Recover back to UDP once we observe consecutive healthy UDP ping round-trips
-            if (!mUsingUDP && !shouldForceTCP() && mUDP != null && mUDP.isRunning()
-                    && goodStreak >= UDP_RECOVERY_PING_THRESHOLD && mCryptState.getRemoteGood() > 0) {
-                mUsingUDP = true;
+            HumlaUDP udp = mUDP;
+            if (mTransport.onUdpPongReceived(udp != null && udp.isRunning(), mCryptState.getRemoteGood())) {
                 notifyWarningOnMain("UDP packets can be sent to and received from the server. Switching back to UDP mode.");
             }
         }
@@ -377,21 +351,14 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
             // Sliding-window UDP liveness check: fallback to TCP if mid-session UDP becomes unreachable
             if (!shouldForceTCP()) {
-                if (mAwaitingUdpPong) {
-                    int missedUdp = mConsecutiveMissedUdpPings.incrementAndGet();
-                    mConsecutiveGoodUdpPings.set(0);
-                    if (mUsingUDP && missedUdp >= MAX_MISSED_UDP_PINGS) {
-                        mUsingUDP = false;
-                        mUdpBlocked = true;
-                        mUdpFallbackCount.incrementAndGet();
-                        enableForceTCP();
-                        Log.w(TAG, "UDP ping timeout (" + missedUdp + " missed); falling back to TCP tunnel");
-                        notifyWarningOnMain("UDP link lost. Switching to TCP mode.");
-                    }
+                if (mTransport.onUdpPingTickCheckFallback()) {
+                    enableForceTCP();
+                    Log.w(TAG, "UDP ping timeout; falling back to TCP tunnel");
+                    notifyWarningOnMain("UDP link lost. Switching to TCP mode.");
                 }
                 HumlaUDP udp = mUDP;
                 if (udp != null && udp.isRunning()) {
-                    mAwaitingUdpPong = true;
+                    mTransport.markUdpPingSent();
                     sendUdpPingPacket(t);
                 }
             }
@@ -556,7 +523,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             tcp.setSoTimeoutMs(computeTcpSoTimeoutMs(mPingIntervalSeconds));
             tcp.setTCPConnectionListener(this);
             mTCP = tcp;
-            tcp.connect(host, port, mUseTor);
+            tcp.connect(host, port, mTransport.isUseTor());
         } catch (ConnectException e) {
             throw new HumlaException(e, HumlaException.HumlaDisconnectReason.CONNECTION_ERROR);
         }
@@ -574,7 +541,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             tcp.setSoTimeoutMs(computeTcpSoTimeoutMs(mPingIntervalSeconds));
             tcp.setTCPConnectionListener(this);
             mTCP = tcp;
-            tcp.connect(server, mUseTor);
+            tcp.connect(server, mTransport.isUseTor());
         } catch (ConnectException e) {
             throw new HumlaException(e, HumlaException.HumlaDisconnectReason.CONNECTION_ERROR);
         }
@@ -587,12 +554,9 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         mSynchronized = false;
         mError = null;
         mExceptionHandled.set(false);
-        mUsingUDP = !shouldForceTCP();
+        mTransport.resetForNewConnection();
         mAwaitingTcpPong = false;
         mConsecutiveMissedTcpPings.set(0);
-        mAwaitingUdpPong = false;
-        mConsecutiveMissedUdpPings.set(0);
-        mConsecutiveGoodUdpPings.set(0);
         mStartTimestamp = System.nanoTime();
         mPingExecutorService = Executors.newSingleThreadScheduledExecutor();
     }
@@ -610,7 +574,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     }
 
     public boolean isUsingUDP() {
-        return mUsingUDP && !shouldForceTCP();
+        return mTransport.isUsingUdp() && !mTransport.shouldForceTcp();
     }
 
     public long getElapsed() {
@@ -634,11 +598,11 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     }
 
     public void setUseTor(boolean useTor) {
-        mUseTor = useTor;
+        mTransport.setUseTor(useTor);
     }
 
     public void setForceTCP(boolean forceTcp) {
-        mForceTCP = forceTcp;
+        mTransport.setForceTcp(forceTcp);
     }
 
     public void setVoiceActivityChecker(VoiceActivityChecker checker) {
@@ -652,30 +616,24 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
      *   with a single authenticated UDP ping, then returns to TCP standby 10s after voice ends.
      */
     public void setTcpStandby(boolean tcpStandby) {
-        if (mTcpStandby == tcpStandby) {
+        if (mTransport.isTcpStandby() == tcpStandby) {
             return;
         }
-        mTcpStandby = tcpStandby;
         Log.i(TAG, "Cellular TCP standby " + (tcpStandby ? "enabled" : "disabled"));
-        if (tcpStandby && mConnected && mSynchronized) {
+        HumlaUDP udp = mUDP;
+        boolean udpRunning = udp != null && udp.isRunning();
+        TransportController.StandbyTransition action =
+                mTransport.setTcpStandby(tcpStandby, mConnected && mSynchronized, udpRunning);
+        if (action == TransportController.StandbyTransition.SWITCH_TO_TCP) {
             synchronized (this) {
                 cancelVoiceUdpIdleTaskLocked();
-                mVoiceUdpActive = false;
             }
-            mUsingUDP = false;
-            mAwaitingUdpPong = false;
-            mConsecutiveGoodUdpPings.set(0);
             enableForceTCP();
-        } else if (!tcpStandby && mConnected && mSynchronized && !isHardTcpOnly() && !mUdpBlocked) {
+        } else if (action == TransportController.StandbyTransition.PROMOTE_TO_UDP) {
             synchronized (this) {
                 cancelVoiceUdpIdleTaskLocked();
-                mVoiceUdpActive = false;
             }
-            HumlaUDP udp = mUDP;
-            if (udp != null && udp.isRunning()) {
-                mUsingUDP = true;
-                sendUdpPingPacket(getElapsed());
-            }
+            sendUdpPingPacket(getElapsed());
         }
     }
 
@@ -685,21 +643,13 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
      * automatic demotion back to TCP standby after {@link #VOICE_UDP_IDLE_TIMEOUT_SECONDS}s idle.
      */
     public void onVoiceActivity(boolean localTx) {
-        if (!mTcpStandby || isHardTcpOnly() || mUdpBlocked || !mConnected || !mSynchronized) {
-            return;
-        }
         HumlaUDP udp = mUDP;
-        if (udp == null || !udp.isRunning()) {
-            return;
-        }
-        boolean promoted = false;
-        synchronized (this) {
-            if (!mVoiceUdpActive) {
-                mVoiceUdpActive = true;
-                mUsingUDP = true;
-                promoted = true;
+        boolean udpRunning = udp != null && udp.isRunning();
+        boolean promoted = mTransport.onVoiceActivity(mConnected && mSynchronized, udpRunning);
+        if (mTransport.isTcpStandby() && mTransport.isUsingUdp() && mConnected && mSynchronized && udpRunning) {
+            synchronized (this) {
+                rescheduleVoiceUdpIdleTaskLocked();
             }
-            rescheduleVoiceUdpIdleTaskLocked();
         }
         if (promoted) {
             Log.i(TAG, "Voice active (" + (localTx ? "TX" : "RX") + "): promoting cellular transport to UDP");
@@ -727,38 +677,25 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     }
 
     private void checkVoiceUdpIdle() {
-        if (!mConnected || !mSynchronized || !mTcpStandby || !mVoiceUdpActive) {
-            return;
-        }
         VoiceActivityChecker checker = mVoiceActivityChecker;
-        if (checker != null && checker.isVoiceActive()) {
+        boolean voiceStillActive = checker != null && checker.isVoiceActive();
+        TransportController.IdleTimeoutAction action =
+                mTransport.onVoiceUdpIdleTimeout(mConnected && mSynchronized, voiceStillActive);
+        if (action == TransportController.IdleTimeoutAction.RESCHEDULE) {
             synchronized (this) {
-                if (mVoiceUdpActive) {
-                    rescheduleVoiceUdpIdleTaskLocked();
-                }
+                rescheduleVoiceUdpIdleTaskLocked();
             }
-            return;
-        }
-        synchronized (this) {
-            if (!mVoiceUdpActive) {
-                return;
+        } else if (action == TransportController.IdleTimeoutAction.DEMOTE_TO_TCP_STANDBY) {
+            synchronized (this) {
+                mVoiceUdpIdleTask = null;
             }
-            mVoiceUdpActive = false;
-            mVoiceUdpIdleTask = null;
+            enableForceTCP();
+            Log.i(TAG, "Voice idle " + VOICE_UDP_IDLE_TIMEOUT_SECONDS + "s: returning to cellular TCP standby");
         }
-        mUsingUDP = false;
-        mAwaitingUdpPong = false;
-        mConsecutiveGoodUdpPings.set(0);
-        enableForceTCP();
-        Log.i(TAG, "Voice idle " + VOICE_UDP_IDLE_TIMEOUT_SECONDS + "s: returning to cellular TCP standby");
-    }
-
-    private boolean isHardTcpOnly() {
-        return mForceTCP || mUseTor;
     }
 
     public boolean isTcpStandby() {
-        return mTcpStandby;
+        return mTransport.isTcpStandby();
     }
 
     static int clampPingIntervalSeconds(int seconds) {
@@ -866,7 +803,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
                 mLastUDPPing,
                 mUdpRttAvgUs.get(),
                 isUsingUDP(),
-                mUdpFallbackCount.get(),
+                mTransport.getUdpFallbackCount(),
                 mPingTimeoutCount.get(),
                 mCryptState.getGood(),
                 mCryptState.getLate(),
@@ -886,7 +823,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     }
 
     public boolean shouldForceTCP() {
-        return isHardTcpOnly() || (mTcpStandby && !mVoiceUdpActive);
+        return mTransport.shouldForceTcp();
     }
 
     public void detachListener() {
@@ -911,8 +848,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             mPingTask = null;
         }
         cancelVoiceUdpIdleTaskLocked();
-        mVoiceUdpActive = false;
-        mUdpBlocked = false;
+        mTransport.resetForDisconnect();
         HumlaTCP tcp = mTCP;
         mTCP = null;
         if (tcp != null) {
@@ -1001,7 +937,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         if (mServerVersion == 0x10202) applyLegacyCodecWorkaround(data);
         HumlaTCP tcp = mTCP;
         HumlaUDP udp = mUDP;
-        if (!force && (shouldForceTCP() || !mUsingUDP || udp == null) && tcp != null) {
+        if (!force && (shouldForceTCP() || !mTransport.isUsingUdp() || udp == null) && tcp != null) {
             if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
                 tcp.sendTunnelDirect(data, length);
             } else {
@@ -1070,7 +1006,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
         // Start UDP listener unless user hard-forced TCP/Tor. In cellular TCP standby, the idle
         // UDP socket costs 0 CPU/radio wakeups and lets active voice promote to UDP in 0 ms.
-        if (!isHardTcpOnly() && mHost != null && mPort > 0) {
+        if (!mTransport.isHardTcpOnly() && mHost != null && mPort > 0) {
             HumlaUDP udp = new HumlaUDP(mCryptState, this, mMainHandler);
             udp.setNativeRxMixerHandle(mPendingRxMixerHandle);
             mUDP = udp;
@@ -1134,13 +1070,12 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     @Override
     public void onUDPConnectionError(Exception e) {
         Log.w(TAG, "UDP connection failed; switching immediately to TCP tunnel", e);
-        mUsingUDP = false;
+        mTransport.onUdpConnectionError();
         HumlaUDP oldUdp = mUDP;
         mUDP = null;
         if (oldUdp != null) {
             oldUdp.disconnect();
         }
-        mUdpFallbackCount.incrementAndGet();
         HumlaConnectionListener listener = mListener;
         if (listener != null) {
             listener.onConnectionWarning("UDP connection thread failed. Falling back to TCP.");
@@ -1350,7 +1285,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
     public long getActiveNativeUdpHandle() {
         HumlaUDP udp = mUDP;
-        if (mUsingUDP && udp != null && udp.isRunning()) {
+        if (isUsingUDP() && udp != null && udp.isRunning()) {
             return udp.getNativeUdpHandle();
         }
         return 0L;
