@@ -149,10 +149,10 @@
 *(若需讓雲端編譯與本機開發維持相同的 debug 簽名以無痛覆蓋安裝，可將本機 `~/.android/debug.keystore` 轉為 Base64 存入 Repository Secret `DEBUG_KEYSTORE_BASE64`。)*
 
 ### 方式二：本機編譯與測試（GNU/Linux / Windows）
-本專案使用 JDK 21 與 Git Submodule（[sam0324sam/humla](https://github.com/sam0324sam/humla)），並需要 Android NDK（以 `libraries/humla/build.gradle` 指定的版本為準，預設為 `25.1.8937393`）：
+本專案為單一 Monorepo（已將 `libraries/humla` 與 Opus/Speex C 原始碼整併，免 Git Submodule），使用 JDK 21 與 Rust 工具鏈：
 
 ```bash
-git clone --recursive https://github.com/sam0324sam/RustPTT.git
+git clone https://github.com/sam0324sam/RustPTT.git
 cd RustPTT
 
 # 執行 Rust、Android 單元測試、Lint 與 Mumla Hub 測試
