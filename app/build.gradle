@@ -73,6 +73,24 @@ android {
         commandLine "git", "log", "-1", "--format=%ct"
     }.standardOutput.asText.get().trim().toLong() * 1000L
 
+    def gitVersionName = {
+        def envRef = System.getenv("GITHUB_REF_NAME")
+        if (envRef != null && envRef.startsWith("v") && envRef.length() > 1) {
+            return envRef.substring(1)
+        }
+        try {
+            def tag = providers.exec {
+                commandLine "git", "describe", "--tags", "--match", "v*", "--abbrev=0"
+                ignoreExitValue = true
+            }.standardOutput.asText.get().trim()
+            if (tag.startsWith("v") && tag.length() > 1) {
+                return tag.substring(1)
+            }
+        } catch (Exception ignored) {
+        }
+        return "2.2.0"
+    }()
+
     defaultConfig {
         minSdkVersion 26
         targetSdk 36
@@ -80,7 +98,7 @@ android {
         applicationId "se.lublin.mumla"
         // Auto-incrementing versionCode per git commit for seamless OTA upgrades
         versionCode 3070300 + gitCommitCount
-        versionName "2.1.0"
+        versionName gitVersionName
 
         // Target real ARM walkie-talkies (armeabi-v7a) and modern ARM64 phones; strip ~4MB x86/x86_64 emulator libs
         ndk {
@@ -91,7 +109,7 @@ android {
         resourceConfigurations += ['zh-rTW', 'en']
 
         buildConfigField "long", "TIMESTAMP", gitCommitTimestampMs + "L"
-        buildConfigField "String", "VERSIONTAG", "\"2.1.0\""
+        buildConfigField "String", "VERSIONTAG", "\"" + gitVersionName + "\""
         buildConfigField "String", "GIT_SHA", "\"" + gitSha + "\""
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
