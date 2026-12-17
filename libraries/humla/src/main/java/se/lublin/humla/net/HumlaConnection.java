@@ -78,6 +78,12 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     private static final int MAX_MISSED_TCP_PINGS = 2;
     private static final int MAX_MISSED_UDP_PINGS = 2;
     private static final int UDP_RECOVERY_PING_THRESHOLD = 3;
+    /** Return to cellular TCP standby after 10 seconds with no TX/RX voice activity. */
+    static final long VOICE_UDP_IDLE_TIMEOUT_SECONDS = 10L;
+
+    public interface VoiceActivityChecker {
+        boolean isVoiceActive();
+    }
     private static final long NETWORK_PROBE_TIMEOUT_MS = 3_000L;
     private static final HumlaUDPMessageType[] UDP_MESSAGE_TYPES = HumlaUDPMessageType.values();
 
@@ -118,10 +124,15 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     private volatile long mPendingRxMixerHandle = 0L;
     private ScheduledFuture<?> mPingTask;
     private ScheduledFuture<?> mProbeTask;
+    private ScheduledFuture<?> mVoiceUdpIdleTask;
     private volatile boolean mUsingUDP = true;
     private volatile boolean mForceTCP;
-    // Power-save standby: tunnel voice over the already-open TCP link so no UDP NAT hole needs keepalive.
+    // Cellular power-save mode: standby on TCP 120s keepalive (zero UDP pings), automatically
+    // promote to UDP during active TX/RX voice to eliminate TCP head-of-line blocking.
     private volatile boolean mTcpStandby;
+    private volatile boolean mVoiceUdpActive;
+    private volatile boolean mUdpBlocked;
+    private volatile VoiceActivityChecker mVoiceActivityChecker;
     private volatile boolean mUseTor;
     private volatile boolean mConnected;
     private volatile boolean mSynchronized;
@@ -292,10 +303,11 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             mTcpPingCount.incrementAndGet();
             updateRttEma(mTcpRttAvgUs, mTcpRttVarUs, rttUs);
 
-            // Initial uplink/downlink UDP connectivity check
-            if (!shouldForceTCP() && mUsingUDP && elapsed > 20_000_000L
+            // Initial uplink/downlink UDP connectivity check (skip while in cellular TCP standby)
+            if (!shouldForceTCP() && !mTcpStandby && mUsingUDP && elapsed > 20_000_000L
                     && (mCryptState.getRemoteGood() == 0 || mCryptState.getGood() == 0)) {
                 mUsingUDP = false;
+                mUdpBlocked = true;
                 mUdpFallbackCount.incrementAndGet();
                 enableForceTCP();
                 HumlaConnectionListener listener = mListener;
@@ -319,6 +331,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             if (data == null || data.length < 9) return;
             mAwaitingUdpPong = false;
             mConsecutiveMissedUdpPings.set(0);
+            mUdpBlocked = false;
             int goodStreak = mConsecutiveGoodUdpPings.incrementAndGet();
 
             long timestamp = ((long) (data[1] & 0xFF) << 56)
@@ -374,6 +387,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
                     mConsecutiveGoodUdpPings.set(0);
                     if (mUsingUDP && missedUdp >= MAX_MISSED_UDP_PINGS) {
                         mUsingUDP = false;
+                        mUdpBlocked = true;
                         mUdpFallbackCount.incrementAndGet();
                         enableForceTCP();
                         Log.w(TAG, "UDP ping timeout (" + missedUdp + " missed); falling back to TCP tunnel");
@@ -606,10 +620,15 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         mForceTCP = forceTcp;
     }
 
+    public void setVoiceActivityChecker(VoiceActivityChecker checker) {
+        mVoiceActivityChecker = checker;
+    }
+
     /**
-     * Enables/disables cellular TCP standby. Enabling it on a live connection asks the server to tunnel
-     * voice over TCP right away; disabling it lets UDP recover through the normal ping-based recovery
-     * (only if a UDP socket was started for this connection, otherwise TCP stays until reconnect).
+     * Enables/disables cellular TCP standby (Plan A hybrid transport):
+     * - Idle standby: stays on TCP (120s keepalive, zero UDP pings) for battery savings.
+     * - Active voice (TX or RX): {@link #onVoiceActivity(boolean)} promotes immediately to UDP
+     *   with a single authenticated UDP ping, then returns to TCP standby 10s after voice ends.
      */
     public void setTcpStandby(boolean tcpStandby) {
         if (mTcpStandby == tcpStandby) {
@@ -618,11 +637,103 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         mTcpStandby = tcpStandby;
         Log.i(TAG, "Cellular TCP standby " + (tcpStandby ? "enabled" : "disabled"));
         if (tcpStandby && mConnected && mSynchronized) {
+            synchronized (this) {
+                cancelVoiceUdpIdleTaskLocked();
+                mVoiceUdpActive = false;
+            }
             mUsingUDP = false;
             mAwaitingUdpPong = false;
             mConsecutiveGoodUdpPings.set(0);
             enableForceTCP();
+        } else if (!tcpStandby && mConnected && mSynchronized && !isHardTcpOnly() && !mUdpBlocked) {
+            synchronized (this) {
+                cancelVoiceUdpIdleTaskLocked();
+                mVoiceUdpActive = false;
+            }
+            HumlaUDP udp = mUDP;
+            if (udp != null && udp.isRunning()) {
+                mUsingUDP = true;
+                sendUdpPingPacket(getElapsed());
+            }
         }
+    }
+
+    /**
+     * Called when TX or RX voice becomes active. In cellular TCP standby mode, immediately
+     * promotes voice transport to UDP (eliminating 4G TCP head-of-line blocking) and schedules
+     * automatic demotion back to TCP standby after {@link #VOICE_UDP_IDLE_TIMEOUT_SECONDS}s idle.
+     */
+    public void onVoiceActivity(boolean localTx) {
+        if (!mTcpStandby || isHardTcpOnly() || mUdpBlocked || !mConnected || !mSynchronized) {
+            return;
+        }
+        HumlaUDP udp = mUDP;
+        if (udp == null || !udp.isRunning()) {
+            return;
+        }
+        boolean promoted = false;
+        synchronized (this) {
+            if (!mVoiceUdpActive) {
+                mVoiceUdpActive = true;
+                mUsingUDP = true;
+                promoted = true;
+            }
+            rescheduleVoiceUdpIdleTaskLocked();
+        }
+        if (promoted) {
+            Log.i(TAG, "Voice active (" + (localTx ? "TX" : "RX") + "): promoting cellular transport to UDP");
+            sendUdpPingPacket(getElapsed());
+        }
+    }
+
+    private void rescheduleVoiceUdpIdleTaskLocked() {
+        cancelVoiceUdpIdleTaskLocked();
+        if (mPingExecutorService != null && !mPingExecutorService.isShutdown()) {
+            try {
+                mVoiceUdpIdleTask = mPingExecutorService.schedule(
+                        this::checkVoiceUdpIdle, VOICE_UDP_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } catch (RejectedExecutionException e) {
+                Log.w(TAG, "Failed to schedule voice UDP idle return", e);
+            }
+        }
+    }
+
+    private void cancelVoiceUdpIdleTaskLocked() {
+        if (mVoiceUdpIdleTask != null) {
+            mVoiceUdpIdleTask.cancel(false);
+            mVoiceUdpIdleTask = null;
+        }
+    }
+
+    private void checkVoiceUdpIdle() {
+        if (!mConnected || !mSynchronized || !mTcpStandby || !mVoiceUdpActive) {
+            return;
+        }
+        VoiceActivityChecker checker = mVoiceActivityChecker;
+        if (checker != null && checker.isVoiceActive()) {
+            synchronized (this) {
+                if (mVoiceUdpActive) {
+                    rescheduleVoiceUdpIdleTaskLocked();
+                }
+            }
+            return;
+        }
+        synchronized (this) {
+            if (!mVoiceUdpActive) {
+                return;
+            }
+            mVoiceUdpActive = false;
+            mVoiceUdpIdleTask = null;
+        }
+        mUsingUDP = false;
+        mAwaitingUdpPong = false;
+        mConsecutiveGoodUdpPings.set(0);
+        enableForceTCP();
+        Log.i(TAG, "Voice idle " + VOICE_UDP_IDLE_TIMEOUT_SECONDS + "s: returning to cellular TCP standby");
+    }
+
+    private boolean isHardTcpOnly() {
+        return mForceTCP || mUseTor;
     }
 
     public boolean isTcpStandby() {
@@ -753,7 +864,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     }
 
     public boolean shouldForceTCP() {
-        return mForceTCP || mTcpStandby || mUseTor;
+        return isHardTcpOnly() || (mTcpStandby && !mVoiceUdpActive);
     }
 
     public void detachListener() {
@@ -777,6 +888,9 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             mPingTask.cancel(true);
             mPingTask = null;
         }
+        cancelVoiceUdpIdleTaskLocked();
+        mVoiceUdpActive = false;
+        mUdpBlocked = false;
         HumlaTCP tcp = mTCP;
         mTCP = null;
         if (tcp != null) {
@@ -900,6 +1014,9 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         }
 
         if (type == HumlaTCPMessageType.UDPTunnel) {
+            if (length >= 3 && ((data[0] >> 5) & 0x7) == 4) {
+                onVoiceActivity(false);
+            }
             long rxHandle = mPendingRxMixerHandle;
             if (rxHandle != 0L && length >= 3 && ((data[0] >> 5) & 0x7) == 4
                     && mServerVersion != 0x10202
@@ -929,8 +1046,9 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             mPort = tcp.getPort();
         }
 
-        // Attempt to start UDP thread once connected.
-        if (!shouldForceTCP() && mHost != null && mPort > 0) {
+        // Start UDP listener unless user hard-forced TCP/Tor. In cellular TCP standby, the idle
+        // UDP socket costs 0 CPU/radio wakeups and lets active voice promote to UDP in 0 ms.
+        if (!isHardTcpOnly() && mHost != null && mPort > 0) {
             HumlaUDP udp = new HumlaUDP(mCryptState, this, mMainHandler);
             udp.setNativeRxMixerHandle(mPendingRxMixerHandle);
             mUDP = udp;

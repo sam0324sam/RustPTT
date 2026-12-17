@@ -333,6 +333,12 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
                 @Override
                 public void onTalkingStateChanged(final boolean talking) {
+                    if (talking) {
+                        final HumlaConnection activeConn = mConnection;
+                        if (activeConn != null) {
+                            activeConn.onVoiceActivity(true);
+                        }
+                    }
                     mHandler.post(new Runnable() {
                         @Override
                         public void run() {
@@ -368,6 +374,10 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         @Override
         public void onUserTalkStateUpdated(final User user) {
             if (user != null && user.getTalkState() != TalkState.PASSIVE) {
+                final HumlaConnection activeConn = mConnection;
+                if (activeConn != null) {
+                    activeConn.onVoiceActivity(false);
+                }
                 acquireVoiceWifiBoost();
             } else {
                 scheduleVoiceWifiBoostRelease();
@@ -601,6 +611,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             mWhisperTargetList.clear();
 
             mConnection = new HumlaConnection(this);
+            mConnection.setVoiceActivityChecker(
+                    () -> mLocalTalking || (mAudioHandler != null && mAudioHandler.isAudioOutputActive()));
             applyTransportKeepalivePolicy(mConnection);
             mConnection.setForceTCP(mForceTcp);
             mConnection.setUseTor(mUseTor);
