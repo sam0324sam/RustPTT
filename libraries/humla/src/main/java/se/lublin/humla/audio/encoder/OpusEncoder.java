@@ -31,6 +31,7 @@ import se.lublin.humla.net.PacketBuffer;
 public class OpusEncoder implements IEncoder {
     private final byte[] mBuffer;
     private final short[] mAudioBuffer;
+    private final short[] mSilenceFrame;
     private final int mFramesPerPacket;
     private final int mFrameSize;
     private final boolean mUseTxPipeline;
@@ -50,6 +51,7 @@ public class OpusEncoder implements IEncoder {
     public OpusEncoder(int sampleRate, int channels, int frameSize, int framesPerPacket,
                        int bitrate, int maxBufferSize, boolean enableRnnoise) throws NativeAudioException {
         mBuffer = new byte[maxBufferSize];
+        mSilenceFrame = new short[frameSize];
         mFramesPerPacket = framesPerPacket;
         mFrameSize = frameSize;
         mBufferedFrames = 0;
@@ -126,8 +128,7 @@ public class OpusEncoder implements IEncoder {
         if (mUseTxPipeline) {
             if (mBufferedFrames == 0) {
                 // Zero-pad one frame when terminating with an empty buffer so receiver gets terminator bit.
-                short[] silence = new short[mFrameSize];
-                int pushRes = NativeAudio.txPipelineEncode(mHandle, silence, mFrameSize, mBuffer, mBuffer.length);
+                int pushRes = NativeAudio.txPipelineEncode(mHandle, mSilenceFrame, mFrameSize, mBuffer, mBuffer.length);
                 if (pushRes < 0) {
                     throw new NativeAudioException("TX pipeline silence push failed: " + pushRes);
                 }

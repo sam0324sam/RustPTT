@@ -106,7 +106,9 @@ public class AudioInput implements Runnable {
         }
 
         int frameSize = (sampleRate * AudioHandler.FRAME_SIZE) / AudioHandler.SAMPLE_RATE;
-        int bufferSize = Math.max(minBufferSize, frameSize * 2 * 3);
+        // 80ms ring buffer (2x minBufferSize floor) prevents AudioFlinger pipe overruns on
+        // low-end ARM CPUs without adding latency (each read() still pulls 10ms frames).
+        int bufferSize = Math.max(minBufferSize * 2, frameSize * 2 * 8);
 
         AudioRecord audioRecord;
         try {

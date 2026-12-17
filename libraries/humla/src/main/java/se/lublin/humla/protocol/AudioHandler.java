@@ -20,6 +20,7 @@ package se.lublin.humla.protocol;
 import android.content.Context;
 import android.media.AudioManager;
 import android.media.MediaRecorder;
+import android.os.Build;
 import android.util.Log;
 
 import java.util.Arrays;
@@ -148,20 +149,26 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 }
             }
             actualSource = MediaRecorder.AudioSource.VOICE_COMMUNICATION;
-        } else if (mAudioManager != null && !mBluetoothOn) {
-            // Proactively heal any lingering MODE_IN_COMMUNICATION / earpiece routing lock.
-            try {
-                mAudioManager.setSpeakerphoneOn(false);
-                if (mAudioManager.getMode() != AudioManager.MODE_NORMAL) {
-                    mAudioManager.setMode(AudioManager.MODE_NORMAL);
+        } else if (!mBluetoothOn) {
+            // Use VOICE_RECOGNITION for a flat, unprocessed capture path so vendor hardware NS/AGC
+            // does not fight the server-side DeepFilterNet3 denoiser.
+            actualSource = MediaRecorder.AudioSource.VOICE_RECOGNITION;
+            if (mAudioManager != null) {
+                // Proactively heal any lingering MODE_IN_COMMUNICATION / earpiece routing lock.
+                try {
+                    mAudioManager.setSpeakerphoneOn(false);
+                    if (mAudioManager.getMode() != AudioManager.MODE_NORMAL) {
+                        mAudioManager.setMode(AudioManager.MODE_NORMAL);
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "Failed to restore MODE_NORMAL", e);
                 }
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to restore MODE_NORMAL", e);
             }
         }
         mAudioSource = actualSource;
 
-        mInput = new AudioInput(this, mAudioSource, mSampleRate, mEchoCancellationMethod, !mPreprocessorEnabled);
+        // Always bypass Android hardware NS/AGC effects so server-side DeepFilterNet3 is the sole denoiser.
+        mInput = new AudioInput(this, mAudioSource, mSampleRate, mEchoCancellationMethod, false);
         mOutput = new AudioOutput(mOutputListener);
     }
 
@@ -190,6 +197,13 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     }
 
     private boolean tryStartNativeAaudioInput(HumlaUDPMessageType codec) {
+        // Match AudioOutput: AAudio input only on Android 9+ (API 28). On API 27 (Anysecu G393,
+        // Android 8.1) the legacy AAudio capture path runs over AudioRecord pipe and triggers
+        // "AudioFlinger: overrun on read from pipe"; AudioRecord + Rust VoiceTxPipeline is stable.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            Log.i(TAG, "AAudio input disabled below API 28; using AudioRecord + fused Rust TX pipeline");
+            return false;
+        }
         if (mBluetoothOn
                 || "system".equals(mEchoCancellationMethod)
                 || codec != HumlaUDPMessageType.UDPVoiceOpus
@@ -392,7 +406,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             return;
         }
 
-        boolean useFusedTxPipeline = mPreprocessorEnabled && !mInput.isHardwarePreprocessingActive();
+        boolean useFusedTxPipeline = NativeAudio.isAvailable() && !mInput.isHardwarePreprocessingActive();
         IEncoder encoder;
         switch (codec) {
             case UDPVoiceOpus:
