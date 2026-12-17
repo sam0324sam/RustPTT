@@ -1,4 +1,4 @@
-# RustPTT `v2.1.0` — 基於 Mumla 重構的 Rust 核心 PoC 對講機
+# RustPTT `v2.2.0` — 基於 Mumla 重構的 Rust 核心 PoC 對講機
 
 > **RustPTT** 是一個基於開源 Android Mumble 客戶端 [Mumla](https://gitlab.com/quite/mumla)（與 [sam0324sam/humla](https://github.com/sam0324sam/humla)）深度重構的獨立衍生專案，依 **GPLv3** 授權開源發布（保留原專案版權聲明與來源致謝）。
 
@@ -6,23 +6,25 @@
 
 目標是把原本面向一般觸控手機的語音聊天 App，轉化成一台**「開機自動連線、放口袋盲操不誤觸、具商業無線電通話紀律、AI 即時降噪與零 GC 語音引擎、可遠端追蹤 GPS 軌跡與健康遙測，且可 OTA 自動更新」**的專業對講機系統。
 
-> 📥 **v2.1.0 正式版 APK 下載**：前往 [Releases (Latest)](https://github.com/sam0324sam/RustPTT/releases/latest) 下載對應版本 APK（如 `RustPTT-v2.1.0.apk`，含完整更新日誌與 `SHA256` 校驗值）；日常開發版位於 [Pre-release (`dev-latest`)](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)（`RustPTT-latest-debug.apk`）。
+> 📥 **v2.2.0 正式版 APK 下載**：前往 [Releases (Latest)](https://github.com/sam0324sam/RustPTT/releases/latest) 下載對應版本 APK（如 `RustPTT-v2.2.0.apk`，含完整更新日誌與 `SHA256` 校驗值）；日常開發版位於 [Pre-release (`dev-latest`)](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)（`RustPTT-latest-debug.apk`）。
 
 ---
 
-## v2.1.0 Rust 核心化效能與瘦身一覽
+## v2.2.0 Rust 核心化效能與瘦身一覽
 
-將 OCB-AES128 加密、PKCS#12/X.509 憑證、Opus/Speex 編解碼、**48 kHz 雙向 RNNoise AI 降噪＋清晰化 DSP**、**`RxMixerEngine` 多人混音與自適應 Jitter Buffer**、**原生 `UdpSocket` 收發引擎** 與 **雙向 `AAudio` 低延遲音訊 HAL（`perfMode=12`）** 整合為單一原生函式庫 `libmumla_native.so`，達成端到端零 GC 語音熱路徑與待機零輪詢省電：
+將 OCB-AES128 加密、PKCS#12/X.509 憑證、Opus/Speex 編解碼、**48 kHz 雙向 RNNoise AI 降噪＋強風保護 DSP（`AdaptiveWindGuard`）**、**`RxMixerEngine` 多人混音／信令提示音合成與自適應 Jitter Buffer**、**原生 `UdpSocket` 收發引擎**、**雙向 `AAudio` 低延遲音訊 HAL（`perfMode=12`）** 與 **國際標準硬體 LED 控制器** 整合為單一原生函式庫 `libmumla_native.so`，達成端到端零 GC 語音熱路徑與待機零輪詢省電：
 
-| 優化項目 | v1.x（改 Rust 前基線） | **v2.1.0（全語音 Rust + AAudio）** | 優化幅度 |
+| 優化項目 | v1.x（改 Rust 前基線） | **v2.2.0（全語音 Rust + AAudio + 抗風降噪 + 硬體 LED）** | 優化幅度 |
 | :--- | :--- | :--- | :--- |
-| **OCB-AES128 加密效能（128 B / 512 B）** | Java JCA（`27.60 ms` / `41.16 ms`） | Rust fast-JNI 8-block（`7.09 ms` / `5.39 ms`） | **快 `1.7x–5.9x`（最高 `6.9x`）** |
-| **音訊 HAL 與 UDP 熱路徑** | Java `AudioRecord`/`AudioTrack` + `DatagramSocket` | **雙向 Rust `AAudio (LOW_LATENCY)` 直連 `RustUdpEngine` + `RxMixerEngine`** | **消除每 10/20 ms JNI 拷貝與 Java 音訊執行緒** |
-| **語音降噪與雙向清晰化** | 傳統頻譜減法（Speex / 系統硬體 NS） | **TX (`80Hz HPF + RNNoise + VAD 噪音門 + 2.9kHz EQ + AGC`) + RX (`100Hz HPF + RNNoise + 2.8kHz EQ + AGC`)** | **抗風噪＋小喇叭人聲穿透力大幅提升** |
-| **接收抖動延遲與待機功耗** | 固定 `70 ms` Jitter + 每 `250 ms` 空轉喚醒 + 長駐 `WakeLock` | **自適應 Jitter (`20ms` 起跳) + 純 `Condvar` 待機 (`0 次/小時`) + `Opus DTX` + 按需 `WakeLock`** | **延遲降 `50ms+`、待機深層休眠** |
+| **OCB-AES128 加密效能（128 B / 512 B）** | Java JCA（`27.60 ms` / `41.16 ms`） | Rust fast-JNI 8-block（`6.17 ms` / `5.16 ms`） | **快 `1.9x–6.0x`（最高 `6.9x`）** |
+| **音訊 HAL 與 UDP 熱路徑** | Java `AudioRecord`/`AudioTrack` + `DatagramSocket` | **雙向 Rust `AAudio (LOW_LATENCY)` 直連 `RustUdpEngine` + `RxMixerEngine`（TX 鎖內序列化防雙尾包）** | **消除每 10/20 ms JNI 拷貝與 Java 音訊執行緒** |
+| **語音降噪與強風防護** | 傳統頻譜減法（Speex / 系統硬體 NS） | **TX (`AdaptiveWindGuard` 80–180Hz HPF + 75/25 RNNoise + 能量保底門 + 2.9kHz EQ + AGC + Opus C6) + RX (`100Hz HPF + 65/35 RNNoise + 2.8kHz EQ + AGC`)** | **強風不吞人聲＋小喇叭清晰穿透** |
+| **TX/RX 提示音與信令機制** | Java `AudioTrack` + 180 ms 麥克風回錄尾音（易破音） | **全 Rust `RxToneGenerator` 降噪後合成 48 kHz（`900→1200 Hz` 開始／`650 Hz` 結束）＋`20 ms` 靜音間隔＋`100 ms` FIFO 排空＋`300 ms` 尾包過濾** | **零破音、零尾音洩漏、收發端一致** |
+| **接收抖動延遲與待機功耗** | 固定 `70 ms` Jitter + 每 `250 ms` 空轉喚醒 + 長駐 `WakeLock` | **自適應 Jitter (`20ms` 起跳、`600ms` 弱網容錯) + 純 `Condvar` 待機 (`0 次/小時`) + 按需 `WakeLock`** | **延遲降 `50ms+`、弱網不誤斷、深層休眠** |
+| **硬體狀態燈號（G393）** | 原廠固定綠閃 1s/6s（斷線／接收無提示） | **Rust `hardware_led` 國際 DMR/PoC 標準（TX 恆紅、RX 恆綠、待機綠短閃 200/4500ms、斷線紅閃、低電量橘閃、佔線紅快閃）** | **無需 root、直覺辨識收發與連線狀態** |
 | **語音熱路徑 GC 分配** | JavaCPP `Pointer`＋每包 `DatagramPacket`/`ByteBuffer`/`Result` | **TX 融合管線＋UDP 緩衝池＋原地 Varint/混音** | **通話期間核心熱路徑零 GC 分配** |
 | **實機 Native Heap（Anysecu G393）** | `38,284 KB`（熱機連線） | **`31,444 KB`**（`Java Heap 6,624 KB`） | **省下約 `6.8 MB` 原生記憶體** |
-| **APK 總體積（含雙 ABI `.so`）** | `10.06 MiB`（`10,544,310 B`） | **`6.45 MiB`（`6,765,773 B`）** | **縮減 `35.8%`（`-3.60 MiB`）** |
+| **APK 總體積（含雙 ABI `.so`）** | `10.06 MiB`（`10,544,310 B`） | **`6.59 MiB`（`6,909,369 B`）** | **縮減 `34.5%`（`-3.47 MiB`）** |
 | **DEX 結構與大小** | 雙 DEX（`classes.dex` + `classes2.dex`，`10.98 MB`） | **單一 `classes.dex`（`6.21 MB`）** | **消除 Multi-DEX，縮減約 `43%`** |
 | **語音提示音（94 個報時/音量/電量檔）** | 未壓縮 WAV（`2.52 MB`） | **MOP1 16 kHz Opus（`203 KB`）** | **縮減 `91.9%`** |
 | **移除肥大舊依賴** | `humla-spongycastle` + `JavaCPP 0.7` + `protobuf-java` | **純 Rust `mumla-cert` / `mumla-audio` + `protobuf-javalite`** | **單一 `libmumla_native.so` 全包** |
@@ -36,14 +38,14 @@
 | **定位與對象** | 一般觸控手機語音聊天室 | 專用 Android PoC 實體按鍵對講機（開機即用） |
 | **實體 PTT 整合** | 僅支援通用按鍵映射，休眠或特定機型易掉鍵 | 獨立 `HardwareKeyBridge` + `PttEventDebouncer`（80ms 雙路去重），支援廣播與 `READ_LOGS` 指數退避監聽，解決 ALSA 佔用死鎖 |
 | **通話紀律（排他）** | 預設多人可同時插話（全雙工混音） | **搶 MIC 排他機制 + ALSA BCLO 防衝突 + TOT 60 秒超時切斷** |
-| **提示音效** | 簡單系統音或無明確無線電反饋 | 零延遲 **48kHz DMR / Motorola 風格 PCM 合成音**，放開時透過 180ms TX 尾音將結束音傳送給接收端 |
+| **提示音效與 LED** | 簡單系統音或無明確無線電反饋 | **全 Rust 48 kHz DMR 信令提示音（降噪後合成、零尾音洩漏）**＋**國際標準硬體 LED（TX 紅／RX 綠／待機綠短閃／斷線紅閃）** |
 | **口袋防誤觸與盲操** | 無（放口袋極易誤按螢幕或方向鍵） | **純黑口袋鎖（真正熄屏休眠）**（5 連按解鎖）＋**雙擊音量鍵 16kHz 語音報音量 (0–15)**＋**長按音量上語音報時**＋**電量語音播報** |
 | **隊員 GPS 與地圖** | 無 | 透過 **`mumla-hub` HTTP POST** 上傳自適應定位（Wi-Fi 省電跳過、4G 1 分/5 分動態間隔、PTT 喚醒退避）＋**Leaflet 即時滑雪地圖 `/map`** |
 | **無 SIM 卡時區校準** | 依賴系統（無 SIM 卡常跳回 GMT+0） | **TimezoneGuardian** 開機、連網與每小時透過 IP 守護系統時區（支援手動鎖定） |
 | **省電與穩定度** | 麥克風長駐、熱路徑 GC 高、弱網易假連線 | **3 秒無鎖麥克風休眠 + 動態 Ping (Wi-Fi 45s / 4G 25s) + TCP Ping Watchdog + UDP 滑動視窗 fallback + 斷線常駐 FGS 保活** |
 | **可觀測性與維運** | 僅本地除錯，難追蹤現場異常 | **輕量 `TelemetryStore`（<32KB 環形緩衝）+ `HumlaCoreMetrics`** 隨心跳上報 `/api/health`，搭配自動 Crash 補傳與一鍵上傳 Log / OTA 更新 |
 | **小螢幕顯示與選單** | 面向高解析度手機，細體字糊成灰塊、選項繁雜 | **自動低解析度清晰模式（Cubic-11 像素字型 + 純黑高對比 + Adreno 軟體渲染防花屏）＋精簡防呆 PoC 設定（鎖定安全預設值）** |
-| **開機自啟與體積** | 需手動啟動、含舊編解碼與 30+ 語系 (~17.3 MB) | **開機自動啟動並自動連線**；純 Rust 核心 + 依賴瘦身 + R8 壓縮（APK 僅 **6.45 MiB**，含繁中字型與語音包） |
+| **開機自啟與體積** | 需手動啟動、含舊編解碼與 30+ 語系 (~17.3 MB) | **開機自動啟動並自動連線**；純 Rust 核心 + 依賴瘦身 + R8 壓縮（APK 僅 **6.59 MiB**，含繁中字型與語音包） |
 | **編譯與品質護欄** | 需本機 Android Studio / Gradle | **GitHub Actions 自動跑 61 項單元測試 + Lint 後雲端編譯發布** ＋手機 Termux/ADB 遠端除錯指引 |
 
 ---
@@ -60,12 +62,12 @@
 * **TOT（Time-Out Timer）60 秒發話超時保護**：
   * 單次連續發話達 60 秒前發出警示音並自動切斷發射，防止誤壓 PTT 導致整組頻道被長時間鎖死。
 
-### 2. 零延遲 48kHz DMR 風格提示音合成器（`PttSoundManager`）
-* 背景非同步預熱，對應 `msm8909` 原生 48kHz 硬體後端即時合成商業無線電音效，並在 `MODE_STATIC` 載入與完成後自動切換停止避免 Qualcomm HAL 重播：
-  * **發話許可音（Permit Tone）**：Motorola / DMR 雙音提示（900Hz + 1200Hz），按下即可確認取得話權。
-  * **忙碌拒絕音（Busy Bonk）**：頻道被佔用時的低頻拒絕提示。
-  * **放開結束音（Release Roger）**：鬆開 PTT 後**保留 180ms TX 尾音**再關閉麥克風，確保結束提示音確實傳送給頻道內接收方。
-  * **鎖定 / 5 連按解鎖 / TOT 警告音**：所有操作皆有清楚的聽覺反饋。
+### 2. 全 Rust 統一 TX/RX 信令提示音與國際標準硬體 LED（`RxToneGenerator` / `hardware_led` / `PttSoundManager`）
+* **全 Rust 48 kHz 降噪後合成管線（`RxMixerEngine`）**：發話端與接收端皆共用同一條輸出管線合成商業無線電音效，完全繞開 RNNoise/AGC 降噪避免破音或壓扁：
+  * **開始音（發話許可／接收開始）**：經典 Motorola / DMR 上升雙音（`900 Hz 50 ms → 1200 Hz 50 ms`），發話端附 `145 ms` 麥克風保護防止回灌。
+  * **結束音（Roger Beep）**：乾淨的 `650 Hz (45 ms)` 單音；接收端在最後一幀語音後自動插入 `20 ms` 純靜音間隔、播畢追加 `100 ms` FIFO 排空尾段，並搭配 `300 ms` 遲到尾包過濾，徹底消除截斷與雙尾包雜音。
+  * **忙碌拒絕音（Busy Bonk）／鎖定／5 連按解鎖／TOT 警告音**：所有操作皆有清楚的聽覺反饋。
+* **國際對講機標準硬體 LED（`rust/mumla-native/src/hardware_led.rs`）**：直接讀寫 Anysecu G393 `/sys/class/leds/{red,green}`（一般手機自動零開銷略過）：**TX 紅燈恆亮**、**RX 綠燈恆亮**、**已連線待機綠燈短閃（200/4500 ms）**、**斷線紅燈慢閃（300/1500 ms）**、**低電量（≤15%）橘燈慢閃**、**搶麥／超時紅燈快閃**。
 
 ### 3. 口袋純淨防誤觸鎖定＋盲操語音助理（`PocketLockActivity` / `PocketLockKeyController`）
 * **全黑防誤觸鎖定層（支援真正熄屏省電）**：
@@ -151,13 +153,12 @@
 
 ```bash
 git clone --recursive https://github.com/sam0324sam/RustPTT.git
-cd mumla
+cd RustPTT
 
-pushd libraries/humla/libs/humla-spongycastle
-../../gradlew jar
-popd
-
-# 執行單元測試與 Lint（共 23 + 27 + 11 = 61 項測試）
+# 執行 Rust、Android 單元測試、Lint 與 Mumla Hub 測試
+cargo test --manifest-path rust/mumla-audio/Cargo.toml
+cargo test --manifest-path rust/mumla-cert/Cargo.toml
+cargo test --manifest-path rust/mumla-native/Cargo.toml
 ./gradlew :libraries:humla:test :app:testFossDebugUnitTest :app:lintFossDebug
 python3 -m unittest discover -s tools/mumla-hub -v
 
