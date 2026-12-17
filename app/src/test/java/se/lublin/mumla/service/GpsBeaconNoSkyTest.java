@@ -38,6 +38,31 @@ public class GpsBeaconNoSkyTest {
     }
 
     @Test
+    public void earlyAbortWhenSkyStillDark() {
+        assertTrue(GpsBeaconManager.shouldAbortNoSkyEarly(0, 0f, false, false));
+        assertTrue(GpsBeaconManager.shouldAbortNoSkyEarly(1, 14f, false, false));
+    }
+
+    @Test
+    public void noEarlyAbortOnceSkyIsUsable() {
+        // Field log 2026-12-17 12:59: sig=7, maxCn0=32 outdoors must keep searching (and may extend).
+        assertFalse(GpsBeaconManager.shouldAbortNoSkyEarly(7, 32f, false, false));
+        assertFalse(GpsBeaconManager.shouldAbortNoSkyEarly(1, GpsBeaconManager.NO_SKY_MIN_USABLE_CN0, false, false));
+    }
+
+    @Test
+    public void noEarlyAbortWithCoarseFixOrAfterExtension() {
+        assertFalse(GpsBeaconManager.shouldAbortNoSkyEarly(0, 0f, true, false));
+        assertFalse(GpsBeaconManager.shouldAbortNoSkyEarly(0, 0f, false, true));
+    }
+
+    @Test
+    public void earlyAbortFiresBeforeEitherFixTimeout() {
+        assertTrue(GpsBeaconManager.GPS_NO_SKY_EARLY_ABORT_MS < GpsBeaconManager.GPS_FIX_TIMEOUT_MS);
+        assertTrue(GpsBeaconManager.GPS_NO_SKY_EARLY_ABORT_MS < GpsBeaconManager.GPS_COLD_FIX_TIMEOUT_MS);
+    }
+
+    @Test
     public void noRescheduleWhenIntervalShrinksOrUnchanged() {
         // Mid-period immediate beacon in 30m deep backoff, then a usable signal resets no-sky (30m -> 15m):
         // keep the existing schedule instead of firing a back-to-back search.

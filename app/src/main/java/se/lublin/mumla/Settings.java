@@ -335,6 +335,14 @@ public class Settings {
         return false;
     }
 
+    /**
+     * Cellular power-save standby: voice tunnels over TCP and the keepalive ping drops from 25s to 120s.
+     * Requires the server inactivity timeout >= 250s (RustPTT-Server ships timeout=300).
+     */
+    public boolean isCellularTcpStandbyEnabled() {
+        return true;
+    }
+
     public boolean isOpusDisabled() {
         return preferences.getBoolean(PREF_DISABLE_OPUS, DEFAULT_DISABLE_OPUS);
     }

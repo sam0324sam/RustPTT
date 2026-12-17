@@ -81,6 +81,9 @@ public class GpsBeaconManager {
     public static final long GPS_FIX_TIMEOUT_MS = 45 * 1000L;
     public static final long GPS_COLD_FIX_TIMEOUT_MS = 90 * 1000L;
     public static final long GPS_OUTDOOR_EXTEND_MS = 90 * 1000L;
+    // Indoor early abort: if no satellite reached a usable C/N0 this far into a fix, the remaining
+    // 20-65s of the 45s/90s window almost never yields a GPS fix, so stop GNSS (and its wakelock) now.
+    public static final long GPS_NO_SKY_EARLY_ABORT_MS = 25 * 1000L;
     private static final int OUTDOOR_SKY_MIN_SATS = 4;
     private static final float OUTDOOR_SKY_MIN_CN0 = 25.0f;
     private static final float STATIONARY_DISTANCE_METERS = 30.0f;
@@ -142,6 +145,7 @@ public class GpsBeaconManager {
     private Location mActiveNetworkFix;
     private Location mActiveCoarseGpsFix;
     private Runnable mFixTimeoutRunnable;
+    private Runnable mNoSkyEarlyAbortRunnable;
     private PowerManager.WakeLock mFixWakeLock;
     private Object mGnssStatusCallback; // GnssStatus.Callback on API 24+
     private int mPeakVisibleSats = 0;
@@ -578,6 +582,22 @@ public class GpsBeaconManager {
             rescheduleIfBackoffGrew(fixStartedElapsedMs);
         };
         mMainHandler.postDelayed(mFixTimeoutRunnable, timeoutMs);
+
+        if (gpsEnabled && timeoutMs > GPS_NO_SKY_EARLY_ABORT_MS) {
+            mNoSkyEarlyAbortRunnable = () -> {
+                mNoSkyEarlyAbortRunnable = null;
+                Runnable timeout = mFixTimeoutRunnable;
+                if (!mFixInProgress || timeout == null) return;
+                if (!shouldAbortNoSkyEarly(mPeakSignalSats, mPeakMaxCn0, mActiveCoarseGpsFix != null, mFixExtended)) {
+                    return;
+                }
+                Log.i(TAG, "No sky after " + (GPS_NO_SKY_EARLY_ABORT_MS / 1000L) + "s (sig=" + mPeakSignalSats
+                        + ", maxCn0=" + Math.round(mPeakMaxCn0) + "); ending GPS fix early.");
+                mMainHandler.removeCallbacks(timeout);
+                timeout.run();
+            };
+            mMainHandler.postDelayed(mNoSkyEarlyAbortRunnable, GPS_NO_SKY_EARLY_ABORT_MS);
+        }
     }
 
     private void updateNoSkyFailureCount() {
@@ -595,6 +615,15 @@ public class GpsBeaconManager {
     static boolean isNoSkySample(int peakSignalSats, float peakMaxCn0) {
         // Written as !(>=) so a NaN C/N0 is treated as no sky.
         return peakSignalSats == 0 || !(peakMaxCn0 >= NO_SKY_MIN_USABLE_CN0);
+    }
+
+    /**
+     * Early-abort decision taken {@link #GPS_NO_SKY_EARLY_ABORT_MS} into a fix: give up only when the sky is
+     * still dark and no coarse GPS fix exists. A network fix does not block the abort (the timeout path uses it).
+     */
+    static boolean shouldAbortNoSkyEarly(int peakSignalSats, float peakMaxCn0, boolean hasCoarseGpsFix,
+                                         boolean fixExtended) {
+        return !fixExtended && !hasCoarseGpsFix && isNoSkySample(peakSignalSats, peakMaxCn0);
     }
 
     /**
@@ -750,6 +779,10 @@ public class GpsBeaconManager {
         if (mFixTimeoutRunnable != null) {
             mMainHandler.removeCallbacks(mFixTimeoutRunnable);
             mFixTimeoutRunnable = null;
+        }
+        if (mNoSkyEarlyAbortRunnable != null) {
+            mMainHandler.removeCallbacks(mNoSkyEarlyAbortRunnable);
+            mNoSkyEarlyAbortRunnable = null;
         }
         unregisterGnssStatusMonitor();
         if (mActiveListener != null) {
