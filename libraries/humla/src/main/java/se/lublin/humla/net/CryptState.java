@@ -225,6 +225,17 @@ public class CryptState {
         mUiRemoteResync = resync;
     }
 
+    /**
+     * Mirrors native Rust UDP engine RX counters into this CryptState so TCP ping reports,
+     * diagnostics, and UDP liveness checks observe accurate stats when native UDP is active.
+     */
+    public void setNativeRxStats(long good, long late, long lost, long rxDecryptErrors) {
+        mUiGood = (int) good;
+        mUiLate = (int) late;
+        mUiLost = (int) lost;
+        mRxDecryptErrors.set(rxDecryptErrors);
+    }
+
     public void setKeys(final byte[] rkey, final byte[] eiv, final byte[] div) throws InvalidKeyException {
         if (rkey == null || rkey.length < AES_BLOCK_SIZE
                 || eiv == null || eiv.length < AES_BLOCK_SIZE

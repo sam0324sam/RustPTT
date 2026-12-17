@@ -72,6 +72,7 @@ public class HumlaUDP implements Runnable {
     private volatile long mNativeUdpHandle = 0L;
     private volatile long mNativeRxMixerHandle = 0L;
     private final byte[] mPingScratch = new byte[64];
+    private final long[] mNativeStatsScratch = new long[5];
 
     /**
      * Sets up a new UDP connection context.
@@ -276,6 +277,21 @@ public class HumlaUDP implements Runnable {
                     mCryptState.getRawKeyCopy(),
                     mCryptState.getEncryptIV(),
                     mCryptState.getDecryptIV());
+        }
+    }
+
+    public void syncNativeCryptStats() {
+        long udpHandle = mNativeUdpHandle;
+        if (udpHandle == 0L) {
+            return;
+        }
+        synchronized (mNativeStatsScratch) {
+            NativeAudio.udpEngineGetStats(udpHandle, mNativeStatsScratch);
+            mCryptState.setNativeRxStats(
+                    mNativeStatsScratch[0],
+                    mNativeStatsScratch[1],
+                    mNativeStatsScratch[2],
+                    mNativeStatsScratch[3]);
         }
     }
 

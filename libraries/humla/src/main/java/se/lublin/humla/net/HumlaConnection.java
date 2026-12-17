@@ -295,6 +295,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             mLastPongToken.incrementAndGet();
 
             mCryptState.setRemoteStats(msg.getGood(), msg.getLate(), msg.getLost(), msg.getResync());
+            syncNativeUdpStats();
 
             // In microseconds
             long elapsed = getElapsed();
@@ -328,20 +329,14 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
         @Override
         public void messageUDPPing(byte[] data) {
-            if (data == null || data.length < 9) return;
+            long timestamp = decodeUdpPingTimestamp(data);
+            if (timestamp < 0L) return;
+            syncNativeUdpStats();
             mAwaitingUdpPong = false;
             mConsecutiveMissedUdpPings.set(0);
             mUdpBlocked = false;
             int goodStreak = mConsecutiveGoodUdpPings.incrementAndGet();
 
-            long timestamp = ((long) (data[1] & 0xFF) << 56)
-                    | ((long) (data[2] & 0xFF) << 48)
-                    | ((long) (data[3] & 0xFF) << 40)
-                    | ((long) (data[4] & 0xFF) << 32)
-                    | ((long) (data[5] & 0xFF) << 24)
-                    | ((long) (data[6] & 0xFF) << 16)
-                    | ((long) (data[7] & 0xFF) << 8)
-                    | ((long) (data[8] & 0xFF));
             long now = getElapsed();
             long rttUs = Math.max(0L, now - timestamp);
             mLastUDPPing = rttUs;
@@ -421,14 +416,40 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         varUs.lazySet(nextVar);
     }
 
+    static byte[] encodeUdpPingPacket(long timestampUs) {
+        byte[] buf = new byte[10]; // 1-byte header + up to 9-byte Mumble varint (Mumble 1.5/1.7 requires payload <= 9 bytes)
+        PacketBuffer pb = new PacketBuffer(buf, buf.length);
+        pb.append((HumlaUDPMessageType.UDPPing.ordinal() << 5) & 0xFF);
+        pb.writeLong(Math.max(0L, timestampUs));
+        return java.util.Arrays.copyOf(buf, pb.size());
+    }
+
+    static long decodeUdpPingTimestamp(byte[] data) {
+        if (data == null || data.length < 2) {
+            return -1L;
+        }
+        try {
+            PacketBuffer pb = new PacketBuffer(data, 1, data.length - 1);
+            return pb.readLong();
+        } catch (RuntimeException e) {
+            return -1L;
+        }
+    }
+
+    private void syncNativeUdpStats() {
+        HumlaUDP udp = mUDP;
+        if (udp != null) {
+            udp.syncNativeCryptStats();
+        }
+    }
+
     private void sendUdpPingPacket(long timestampUs) {
-        ByteBuffer buffer = ByteBuffer.allocate(16);
-        buffer.put((byte) ((HumlaUDPMessageType.UDPPing.ordinal() << 5) & 0xFF));
-        buffer.putLong(timestampUs);
-        sendUDPMessage(buffer.array(), 16, true);
+        byte[] packet = encodeUdpPingPacket(timestampUs);
+        sendUDPMessage(packet, packet.length, true);
     }
 
     private void sendTcpPingPacket(long timestampUs) {
+        syncNativeUdpStats();
         Mumble.Ping.Builder pb = Mumble.Ping.newBuilder();
         pb.setTimestamp(timestampUs);
         pb.setGood((int) mCryptState.getGood());
@@ -831,6 +852,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
      * Constructs an immutable snapshot of core network, cryptographic, and audio metrics.
      */
     public HumlaCoreMetrics getCoreMetricsSnapshot(AudioHandler audioHandler) {
+        syncNativeUdpStats();
         long audioInputReadErrors = audioHandler != null ? audioHandler.getAudioInputReadErrors() : 0L;
         long audioTrackUnderrunCount = audioHandler != null ? audioHandler.getAudioTrackUnderrunCount() : 0L;
         long audioTrackWriteErrors = audioHandler != null ? audioHandler.getAudioTrackWriteErrors() : 0L;
