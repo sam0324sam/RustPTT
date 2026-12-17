@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use crate::{
-    JITTER_BUFFER_GET_AVAILABLE_COUNT, JITTER_BUFFER_OK, JITTER_BUFFER_SET_MARGIN, JitterBuffer,
+    JITTER_BUFFER_GET_AVAILABLE_COUNT, JITTER_BUFFER_MISSING, JITTER_BUFFER_OK,
+    JITTER_BUFFER_SET_MARGIN, JitterBuffer,
     OpusDecoder, packet_get_nb_frames, packet_get_samples_per_frame, parse_mumble_varint,
     tx_dsp::{BiquadFilter, soft_limit},
 };
@@ -16,6 +17,7 @@ const MAX_OPUS_DECODE_SAMPLES: usize = FRAME_SIZE * 12; // 5760 (120 ms max Opus
 const MIN_JITTER_MARGIN_FRAMES: i32 = 2; // 20 ms ultra-low baseline jitter margin
 const MAX_JITTER_MARGIN_FRAMES: i32 = 10; // 100 ms adaptive cap on noisy networks
 const CLEAN_STREAK_TO_RELAX_MARGIN: u32 = 50; // 500 ms clean reception before stepping down
+const START_PREBUFFER_PACKETS: f32 = 2.0; // 20 ms packets queued before the first pull of a spurt
 const MAX_SESSIONS: usize = 64;
 // Decouple silence from hangup: PLC already fades to pure silence after 80 ms (PLC_FADE_END_FRAMES),
 // while normal PTT release ends immediately (0 ms) via the Opus terminator packet. A 1.5 s timeout
@@ -281,7 +283,108 @@ pub const TALK_STATE_SHOUTING: u8 = 1;
 pub const TALK_STATE_WHISPERING: u8 = 2;
 pub const TALK_STATE_PASSIVE: u8 = 0xFF;
 
+/// Writes one line to Android logcat (tag `MumlaRxDiag`); no-op on host builds.
+fn rx_diag_log(msg: &str) {
+    #[cfg(target_os = "android")]
+    {
+        #[link(name = "log")]
+        unsafe extern "C" {
+            fn __android_log_write(
+                prio: std::ffi::c_int,
+                tag: *const std::ffi::c_char,
+                text: *const std::ffi::c_char,
+            ) -> std::ffi::c_int;
+        }
+        if let Ok(text) = std::ffi::CString::new(msg) {
+            // SAFETY: both pointers are valid NUL-terminated strings for the duration of the call.
+            unsafe {
+                __android_log_write(4, c"MumlaRxDiag".as_ptr(), text.as_ptr());
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = msg;
+    }
+}
+
+/// Per-utterance RX diagnostics, summarised once to logcat when the session ends.
+#[derive(Default)]
+struct RxDiag {
+    started_at: Option<Instant>,
+    last_arrival: Option<Instant>,
+    pkts: u32,
+    first_seq: i32,
+    /// Sequence number (10 ms frame units) just past the newest packet seen.
+    next_expected_seq: i32,
+    seq_gap_frames: u32,
+    late_or_dup: u32,
+    max_gap_ms: u32,
+    gaps_over_60ms: u32,
+    gaps_over_120ms: u32,
+    jb_miss: u32,
+    plc_frames: u32,
+    silent_conceal_frames: u32,
+    max_margin_frames: i32,
+    decoded_frames: u32,
+}
+
+impl RxDiag {
+    fn on_packet(&mut self, seq: i32, frames: i32) {
+        let now = Instant::now();
+        if self.started_at.is_none() {
+            self.started_at = Some(now);
+            self.first_seq = seq;
+            self.next_expected_seq = seq;
+        }
+        if let Some(prev) = self.last_arrival {
+            let gap = now.duration_since(prev).as_millis().min(u128::from(u32::MAX)) as u32;
+            self.max_gap_ms = self.max_gap_ms.max(gap);
+            if gap > 60 {
+                self.gaps_over_60ms += 1;
+            }
+            if gap > 120 {
+                self.gaps_over_120ms += 1;
+            }
+        }
+        self.last_arrival = Some(now);
+        self.pkts += 1;
+        if seq < self.next_expected_seq {
+            self.late_or_dup += 1;
+        } else {
+            self.seq_gap_frames += (seq - self.next_expected_seq) as u32;
+            self.next_expected_seq = seq + frames.max(1);
+        }
+    }
+
+    fn summary(&self, session_id: i32, by_terminator: bool) -> String {
+        let dur_ms = self.started_at.map_or(0, |t| t.elapsed().as_millis());
+        format!(
+            "session={session_id} dur={dur_ms}ms pkts={} seq={}..{} seq_gap_frames={} late_or_dup={} \
+             max_gap={}ms gaps>60ms={} gaps>120ms={} jb_miss={} plc={} silent_conceal={} \
+             decoded={} max_margin={} end={}",
+            self.pkts,
+            self.first_seq,
+            self.next_expected_seq,
+            self.seq_gap_frames,
+            self.late_or_dup,
+            self.max_gap_ms,
+            self.gaps_over_60ms,
+            self.gaps_over_120ms,
+            self.jb_miss,
+            self.plc_frames,
+            self.silent_conceal_frames,
+            self.decoded_frames,
+            self.max_margin_frames,
+            if by_terminator { "terminator" } else { "timeout" },
+        )
+    }
+}
+
 struct RxSession {
+    diag: RxDiag,
+    /// A packet carrying the Opus terminator bit has been pushed for this spurt.
+    terminator_queued: bool,
     jitter: JitterBuffer,
     decoder: OpusDecoder,
     buffer: Vec<f32>,
@@ -328,6 +431,8 @@ impl RxSession {
         }
 
         Ok(Self {
+            diag: RxDiag::default(),
+            terminator_queued: false,
             jitter,
             decoder,
             buffer: vec![0.0f32; requested_samples.max(MAX_OPUS_DECODE_SAMPLES) * 2],
@@ -359,10 +464,12 @@ impl RxSession {
     fn conceal_lost_frame(&mut self, use_fec: bool) {
         let miss = self.miss_count.max(1);
         if miss > PLC_FADE_END_FRAMES {
+            self.diag.silent_conceal_frames += 1;
             self.out_scratch[..FRAME_SIZE].fill(0.0);
             self.resume_fade_in = true;
             return;
         }
+        self.diag.plc_frames += 1;
         match self.decoder.decode_float(None, &mut self.out_scratch, FRAME_SIZE, use_fec) {
             Ok(n) if n >= FRAME_SIZE => {}
             _ => self.out_scratch[..FRAME_SIZE].fill(0.0),
@@ -386,6 +493,9 @@ impl RxSession {
             return;
         };
         let audio_len = (header & ((1 << 13) - 1)) as usize;
+        if header & (1 << 13) != 0 {
+            self.terminator_queued = true;
+        }
         let audio_slice = payload.get(hdr_len..hdr_len + audio_len);
         let samples = match audio_slice {
             Some(pkt) if !pkt.is_empty() => {
@@ -399,6 +509,8 @@ impl RxSession {
             }
             _ => FRAME_SIZE as i32,
         };
+        self.diag
+            .on_packet(seq, samples.max(FRAME_SIZE as i32) / FRAME_SIZE as i32);
         let seq_u32 = seq.max(0) as u32;
         if seq > self.last_pushed_seq {
             self.last_pushed_seq = seq;
@@ -453,7 +565,17 @@ impl RxSession {
                     .unwrap_or(0)
                     .max(0) as f32;
 
-                if ts == 0 && avail_packets < self.avg_avail.ceil() {
+                // Startup prebuffer: the AudioTrack/AAudio loop pre-fills its ~80 ms FIFO in one
+                // burst when a spurt starts. Pulling then would hit MISSING on packets that are
+                // simply not due yet, inflating the adaptive margin and making Speex insert PLC
+                // frames for the next ~0.5 s. Emit silence until a small cushion has arrived.
+                // A queued terminator means the whole (short) spurt is already here.
+                let prebuffer_target = if self.terminator_queued {
+                    self.avg_avail.ceil()
+                } else {
+                    self.avg_avail.ceil().max(START_PREBUFFER_PACKETS)
+                };
+                if ts == 0 && avail_packets < prebuffer_target {
                     self.miss_count += 1;
                     if self.miss_count < 20 {
                         self.buffer[self.buffer_filled..self.buffer_filled + FRAME_SIZE].fill(0.0);
@@ -497,11 +619,19 @@ impl RxSession {
                 } else {
                     self.jitter.update_delay();
                     *missing_frames_out = missing_frames_out.saturating_add(1);
+                    self.diag.jb_miss += 1;
                     self.miss_count += 1;
                     self.clean_frame_streak = 0;
-                    if self.current_margin_frames < MAX_JITTER_MARGIN_FRAMES {
+                    // Only a genuinely late packet widens the margin. JITTER_BUFFER_INSERTION is
+                    // Speex deliberately growing its own delay; feeding it back into the margin
+                    // makes Speex insert yet more frames (a self-sustaining PLC stutter loop).
+                    if outcome.status == JITTER_BUFFER_MISSING
+                        && self.current_margin_frames < MAX_JITTER_MARGIN_FRAMES
+                    {
                         self.current_margin_frames =
                             (self.current_margin_frames + 2).min(MAX_JITTER_MARGIN_FRAMES);
+                        self.diag.max_margin_frames =
+                            self.diag.max_margin_frames.max(self.current_margin_frames);
                         self.jitter.ctl_set_int(
                             JITTER_BUFFER_SET_MARGIN,
                             self.current_margin_frames * FRAME_SIZE as i32,
@@ -534,7 +664,10 @@ impl RxSession {
                             MAX_OPUS_DECODE_SAMPLES,
                             false,
                         ) {
-                            Ok(n) if n > 0 => decoded_samples = n,
+                            Ok(n) if n > 0 => {
+                                decoded_samples = n;
+                                self.diag.decoded_frames += (n / FRAME_SIZE) as u32;
+                            }
                             _ => {
                                 self.out_scratch[..FRAME_SIZE].fill(0.0);
                                 decoded_samples = FRAME_SIZE;
@@ -927,6 +1060,7 @@ impl RxMixerEngine {
         if active_ids.is_empty() {
             for sid in dead_ids {
                 if let Some(sess) = self.sessions.remove(&sid) {
+                    rx_diag_log(&sess.diag.summary(sid, sess.ended_by_terminator));
                     self.ended_sessions
                         .insert(sid, (Instant::now(), sess.last_pushed_seq, sess.ended_by_terminator));
                 }
@@ -956,6 +1090,7 @@ impl RxMixerEngine {
 
         for sid in dead_ids {
             if let Some(sess) = self.sessions.remove(&sid) {
+                rx_diag_log(&sess.diag.summary(sid, sess.ended_by_terminator));
                 self.ended_sessions
                     .insert(sid, (Instant::now(), sess.last_pushed_seq, sess.ended_by_terminator));
             }
@@ -1256,5 +1391,72 @@ mod tests {
         assert!(nonzero);
         // 20ms voice (1 chunk) + 100ms drain (5 chunks) = 6 chunks
         assert_eq!(chunks, 6);
+    }
+
+    /// Replays a 5 s utterance in 1 ms steps: 20 ms packets arrive in order with bounded Wi-Fi
+    /// jitter (no loss), and an AudioTrack-like consumer keeps an 80 ms FIFO topped up in 20 ms
+    /// chunks, draining it in `hal_period_ms` steps. Returns (jitter misses, PLC frames).
+    fn simulate_on_time_stream(max_jitter_ms: u64, hal_period_ms: u64) -> (u64, u32) {
+        let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
+        let mut mixer = RxMixerEngine::new(960);
+        mixer.set_rx_tones_enabled(false);
+        const PKTS: u64 = 250;
+        // Deterministic LCG jitter, arrivals kept monotonic (field logs showed late_or_dup=0).
+        let mut rng: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut arrivals = Vec::with_capacity(PKTS as usize);
+        let mut last = 0u64;
+        for i in 0..PKTS {
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let jitter = if max_jitter_ms == 0 { 0 } else { (rng >> 33) % (max_jitter_ms + 1) };
+            let t = (i * 20 + jitter).max(last);
+            arrivals.push(t);
+            last = t;
+        }
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        let mut next_pkt = 0usize;
+        let mut fifo_ms: u64 = 0;
+        let mut started = false;
+        let mut plc_frames = 0u32;
+        for now in 0..(PKTS * 20 + 400) {
+            while next_pkt < arrivals.len() && arrivals[next_pkt] <= now {
+                let seq = (next_pkt as i32) * 2;
+                let last_pkt = next_pkt as u64 == PKTS - 1;
+                mixer.push_packet(9, 0, seq, &encode_tone_packet(&mut enc, last_pkt));
+                next_pkt += 1;
+                started = true;
+            }
+            if !started {
+                continue;
+            }
+            if now % hal_period_ms == 0 {
+                fifo_ms = fifo_ms.saturating_sub(hal_period_ms);
+            }
+            while fifo_ms + 20 <= 80 {
+                if let Some(sess) = mixer.sessions.get(&9) {
+                    plc_frames = sess.diag.plc_frames;
+                }
+                if !mixer.mix_next_frame(&mut out, &mut events) {
+                    break;
+                }
+                fifo_ms += 20;
+            }
+        }
+        (mixer.jitter_missing_frames(), plc_frames)
+    }
+
+    #[test]
+    fn on_time_stream_plays_without_concealment() {
+        // Before the startup-prebuffer and insertion-feedback fixes this loss-free, on-time stream
+        // still concealed 19-24 frames per 5 s utterance (AudioTrack pre-fill burst at spurt start
+        // pushed the margin to 100 ms, then Speex filled the gap with PLC insertions).
+        for (jitter, period) in [(0, 20), (28, 20), (28, 40), (40, 20)] {
+            let (misses, plc) = simulate_on_time_stream(jitter, period);
+            assert!(
+                plc == 0,
+                "loss-free stream must not be concealed (jitter<= {jitter}ms, period {period}ms): \
+                 jb_miss={misses} plc={plc}"
+            );
+        }
     }
 }

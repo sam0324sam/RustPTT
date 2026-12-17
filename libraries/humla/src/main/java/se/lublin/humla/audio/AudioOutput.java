@@ -432,6 +432,12 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
 
     private void runNativeRxLoop(AudioTrack track, short[] mix) {
         boolean paused = false;
+        // RX diagnostics (per burst): AudioTrack underruns and worst write() block time.
+        long burstUnderrunBase = mAudioTrackUnderrunCount.get();
+        long burstMaxWriteUs = 0L;
+        long burstMaxMixGapUs = 0L;
+        long lastMixEndNs = 0L;
+        int burstChunks = 0;
         while (mRunning) {
             long handle = mNativeRxHandle;
             if (handle == 0L) {
@@ -451,19 +457,36 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                     track.play();
                     paused = false;
                     Log.v(TAG, "Resuming thread.");
+                    burstUnderrunBase = mAudioTrackUnderrunCount.get();
+                    burstMaxWriteUs = 0L;
+                    burstMaxMixGapUs = 0L;
+                    lastMixEndNs = 0L;
+                    burstChunks = 0;
+                }
+                long writeStartNs = System.nanoTime();
+                if (lastMixEndNs != 0L) {
+                    burstMaxMixGapUs = Math.max(burstMaxMixGapUs, (writeStartNs - lastMixEndNs) / 1000L);
                 }
                 int written = track.write(mix, 0, mMixChunkSamples);
+                long writeEndNs = System.nanoTime();
+                burstMaxWriteUs = Math.max(burstMaxWriteUs, (writeEndNs - writeStartNs) / 1000L);
+                burstChunks++;
                 if (written < 0) {
                     mAudioTrackWriteErrors.incrementAndGet();
                     Log.w(TAG, "AudioTrack.write error: " + written);
                 }
                 pollUnderrunCount(track);
+                lastMixEndNs = System.nanoTime();
             } else {
                 int eventCount = (-res) - 1;
                 if (eventCount > 0) {
                     dispatchNativeTalkEvents(eventCount);
                 }
                 if (!paused) {
+                    Log.i("MumlaRxDiag", "AudioTrack burst: chunks=" + burstChunks
+                            + " underruns=" + (mAudioTrackUnderrunCount.get() - burstUnderrunBase)
+                            + " maxWrite=" + (burstMaxWriteUs / 1000L) + "ms"
+                            + " maxMixGap=" + (burstMaxMixGapUs / 1000L) + "ms");
                     Log.v(TAG, "Pausing thread.");
                     track.stop();
                     paused = true;
