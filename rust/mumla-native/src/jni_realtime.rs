@@ -291,6 +291,20 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPlayL
     .unwrap_or(0)
 }
 
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeLedSetState`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeLedSetState<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    state: jint,
+    force: jboolean,
+) -> jboolean {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        u8::from(crate::hardware_led::set_state(state, force != 0))
+    }))
+    .unwrap_or(0)
+}
+
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerClear`; nothing else defines it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerClear<'local>(

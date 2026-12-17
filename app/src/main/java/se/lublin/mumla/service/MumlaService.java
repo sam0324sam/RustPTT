@@ -149,8 +149,13 @@ public class MumlaService extends HumlaService implements
     private static final long TOT_TIMEOUT_MS = 60000;
     // Guard so the transmitter's own 100ms 900->1200Hz permit tone finishes cleanly before AAudio TX starts
     private static final long PERMIT_TONE_MIC_GUARD_MS = 145L;
+    private static final long LED_BUSY_FLASH_MS = 500L;
+    private static final long LED_KEY_RESYNC_MS = 80L;
     private boolean mPendingPermitTx = false;
     private final Set<Integer> mActiveRemoteSpeakers = new HashSet<>();
+    private volatile boolean mLowBatteryLedActive = false;
+    private volatile long mLedBusyUntilMs = 0L;
+    private final Runnable mLedResyncRunnable = () -> updateHardwareLed(true);
     private final Runnable mTotRunnable = new Runnable() {
         @Override
         public void run() {
@@ -161,6 +166,7 @@ public class MumlaService extends HumlaService implements
                 telemetry.recordEvent("PTT-304", 60, 0);
                 onTalkKeyUp();
                 playTotWarningTone();
+                triggerBusyLed();
                 showFloorBusyToast("發話超時 (60s) 強制切斷");
             }
         }
@@ -199,6 +205,7 @@ public class MumlaService extends HumlaService implements
             }
 
             mErrorShown = false;
+            updateHardwareLed(true);
         }
 
         @Override
@@ -212,12 +219,14 @@ public class MumlaService extends HumlaService implements
             mNotification.setCustomContentText(getString(R.string.connected));
             mNotification.setActionsShown(true);
             mNotification.show();
+            updateHardwareLed(true);
         }
 
         @Override
         public void onDisconnected(HumlaException e) {
             mActiveRemoteSpeakers.clear();
             stopTalkingAndCleanup();
+            updateHardwareLed(true);
 
             TelemetryStore telemetry = TelemetryStore.getInstance(MumlaService.this);
             if (e != null) {
@@ -370,12 +379,16 @@ public class MumlaService extends HumlaService implements
                             if (mPttSoundManager != null) {
                                 mPttSoundManager.playBusyTone();
                             }
+                            triggerBusyLed();
                             showFloorBusyToast("搶MIC失敗，頻道已被佔用");
+                        } else {
+                            updateHardwareLed(false);
                         }
                     } else {
                         // Remote speaker stopped speaking -> record floor release cooldown; Rust RxMixerEngine plays the roger beep.
                         mLastIncomingVoiceEndTime = SystemClock.elapsedRealtime();
                         mActiveRemoteSpeakers.remove(user.getSession());
+                        updateHardwareLed(false);
                     }
                 }
             }
@@ -520,6 +533,8 @@ public class MumlaService extends HumlaService implements
             mHardwareKeyBridge = null;
         }
         stopTalkingAndCleanup();
+        se.lublin.humla.audio.NativeAudio.setHardwareLedState(
+                se.lublin.humla.audio.NativeAudio.LED_OFF, true);
         setProximitySensorOn(false);
 
         if (mBatteryMonitor != null) {
@@ -902,6 +917,7 @@ public class MumlaService extends HumlaService implements
             if (mPttSoundManager != null) {
                 mPttSoundManager.playBusyTone();
             }
+            triggerBusyLed();
             showFloorBusyToast("頻道佔線中");
             return;
         }
@@ -939,6 +955,8 @@ public class MumlaService extends HumlaService implements
                 }
                 Log.i(TAG, "PTT granted: Transmitting immediately (no UI handler)");
             }
+            updateHardwareLed(true);
+            scheduleHardwareLedResync(LED_KEY_RESYNC_MS);
         }
     }
 
@@ -988,6 +1006,44 @@ public class MumlaService extends HumlaService implements
                 mBatteryMonitor.onTalkEnded();
             }
             GpsBeaconManager.getInstance(this).onPttActivity();
+        }
+        updateHardwareLed(true);
+        scheduleHardwareLedResync(LED_KEY_RESYNC_MS);
+    }
+
+    /**
+     * Synchronizes the walkie-talkie top hardware LED via Rust sysfs controller using
+     * international two-way radio (DMR/LMR/PoC) conventions.
+     */
+    private void updateHardwareLed(boolean force) {
+        long now = SystemClock.elapsedRealtime();
+        int state;
+        if (now < mLedBusyUntilMs) {
+            state = se.lublin.humla.audio.NativeAudio.LED_BUSY_ERROR;
+        } else if (isTalking() || mPendingPermitTx) {
+            state = se.lublin.humla.audio.NativeAudio.LED_TX_TALKING;
+        } else if (!mActiveRemoteSpeakers.isEmpty()) {
+            state = se.lublin.humla.audio.NativeAudio.LED_RX_RECEIVING;
+        } else if (!isConnected()) {
+            state = se.lublin.humla.audio.NativeAudio.LED_DISCONNECTED;
+        } else if (mLowBatteryLedActive) {
+            state = se.lublin.humla.audio.NativeAudio.LED_LOW_BATTERY_IDLE;
+        } else {
+            state = se.lublin.humla.audio.NativeAudio.LED_IDLE_CONNECTED;
+        }
+        se.lublin.humla.audio.NativeAudio.setHardwareLedState(state, force);
+    }
+
+    private void triggerBusyLed() {
+        mLedBusyUntilMs = SystemClock.elapsedRealtime() + LED_BUSY_FLASH_MS;
+        updateHardwareLed(true);
+        scheduleHardwareLedResync(LED_BUSY_FLASH_MS + 20L);
+    }
+
+    private void scheduleHardwareLedResync(long delayMs) {
+        if (mUiHandler != null) {
+            mUiHandler.removeCallbacks(mLedResyncRunnable);
+            mUiHandler.postDelayed(mLedResyncRunnable, delayMs);
         }
     }
 
@@ -1123,6 +1179,11 @@ public class MumlaService extends HumlaService implements
             public void onBatteryStatusChanged(@NonNull BatteryMonitor.Snapshot snapshot) {
                 GpsBeaconManager.getInstance(MumlaService.this)
                         .updateBatteryStatus(snapshot.percent, snapshot.isCharging);
+                boolean lowBatt = snapshot.percent > 0 && snapshot.percent <= 15 && !snapshot.isCharging;
+                if (lowBatt != mLowBatteryLedActive) {
+                    mLowBatteryLedActive = lowBatt;
+                    updateHardwareLed(false);
+                }
             }
 
             @Override
