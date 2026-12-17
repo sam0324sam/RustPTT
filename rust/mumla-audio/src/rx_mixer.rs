@@ -17,7 +17,13 @@ const MIN_JITTER_MARGIN_FRAMES: i32 = 2; // 20 ms ultra-low baseline jitter marg
 const MAX_JITTER_MARGIN_FRAMES: i32 = 10; // 100 ms adaptive cap on noisy networks
 const CLEAN_STREAK_TO_RELAX_MARGIN: u32 = 50; // 500 ms clean reception before stepping down
 const MAX_SESSIONS: usize = 64;
-const MAX_CONSEC_MISS: i32 = 40; // 400 ms 4G/Wi-Fi jitter tolerance before timeout PASSIVE
+// Decouple silence from hangup: PLC already fades to pure silence after 80 ms (PLC_FADE_END_FRAMES),
+// while normal PTT release ends immediately (0 ms) via the Opus terminator packet. A 1.5 s timeout
+// absorbs 4G TCP retransmission stalls (400-1200 ms) without spuriously playing end/start beeps.
+const MAX_CONSEC_MISS: i32 = 150;
+// If a speaker's session timed out (not a real PTT terminator) and packets resume within 1 s,
+// suppress the RX start dual-tone so brief extreme cellular dropouts never chirp mid-sentence.
+const START_TONE_TIMEOUT_COOLDOWN_MS: u128 = 1_000;
 // WebRTC NetEQ-style concealment discipline (10 ms frames):
 const PLC_FULL_FRAMES: i32 = 4; // misses 1..=4 (0-40 ms): plain Opus PLC
 const PLC_FADE_END_FRAMES: i32 = 8; // misses 5..=8 (40-80 ms): PLC linearly faded to 0; then silence
@@ -297,6 +303,10 @@ struct RxSession {
     resume_fade_in: bool,
     /// Last emitted (post-fade) sample, used to de-click hard stops.
     last_out_sample: f32,
+    /// True if the session ended via an explicit Opus terminator (normal PTT release).
+    ended_by_terminator: bool,
+    /// True if resumed immediately after a network-timeout hangup; suppresses duplicate start beep.
+    suppress_start_tone: bool,
 }
 
 impl RxSession {
@@ -337,6 +347,8 @@ impl RxSession {
             last_pushed_seq: -1,
             resume_fade_in: false,
             last_out_sample: 0.0,
+            ended_by_terminator: false,
+            suppress_start_tone: false,
         })
     }
 
@@ -512,6 +524,7 @@ impl RxSession {
                         self.out_scratch[..FRAME_SIZE].fill(0.0);
                         decoded_samples = FRAME_SIZE;
                         hard_stop = true;
+                        self.ended_by_terminator = true;
                         next_alive = false;
                     }
                     Some((off, end, has_term)) if off < end => {
@@ -534,6 +547,7 @@ impl RxSession {
                             }
                         }
                         if has_term {
+                            self.ended_by_terminator = true;
                             next_alive = false;
                         }
                     }
@@ -683,7 +697,7 @@ pub struct RxMixerEngine {
     requested_samples: usize,
     sessions: HashMap<i32, RxSession>,
     active_speakers: HashSet<i32>,
-    ended_sessions: HashMap<i32, (Instant, i32)>,
+    ended_sessions: HashMap<i32, (Instant, i32, bool)>,
     mix_accum: Vec<f32>,
     post_proc: RxPostProcessor,
     tone_gen: RxToneGenerator,
@@ -832,19 +846,25 @@ impl RxMixerEngine {
 
     pub fn push_packet(&mut self, session_id: i32, flags: u8, seq: i32, payload: &[u8]) {
         if !self.sessions.contains_key(&session_id) {
-            if let Some(&(ended_at, last_seq)) = self.ended_sessions.get(&session_id) {
-                if ended_at.elapsed().as_millis() < LATE_PACKET_SUPPRESS_MS
+            let mut suppress_start_tone = false;
+            if let Some(&(ended_at, last_seq, ended_by_term)) = self.ended_sessions.get(&session_id) {
+                let elapsed_ms = ended_at.elapsed().as_millis();
+                if elapsed_ms < LATE_PACKET_SUPPRESS_MS
                     && seq <= last_seq
                     && last_seq.saturating_sub(seq) <= 32
                 {
                     return;
+                }
+                if !ended_by_term && elapsed_ms < START_TONE_TIMEOUT_COOLDOWN_MS {
+                    suppress_start_tone = true;
                 }
                 self.ended_sessions.remove(&session_id);
             }
             if self.sessions.len() >= MAX_SESSIONS {
                 return;
             }
-            if let Ok(sess) = RxSession::new(self.requested_samples) {
+            if let Ok(mut sess) = RxSession::new(self.requested_samples) {
+                sess.suppress_start_tone = suppress_start_tone;
                 self.sessions.insert(session_id, sess);
             } else {
                 return;
@@ -891,9 +911,10 @@ impl RxMixerEngine {
                 } else {
                     let was_empty = self.active_speakers.is_empty();
                     self.active_speakers.insert(sid);
-                    if was_empty {
+                    if was_empty && !sess.suppress_start_tone {
                         self.tone_gen.enqueue_start_rx();
                     }
+                    sess.suppress_start_tone = false;
                 }
             }
             if emit {
@@ -907,7 +928,7 @@ impl RxMixerEngine {
             for sid in dead_ids {
                 if let Some(sess) = self.sessions.remove(&sid) {
                     self.ended_sessions
-                        .insert(sid, (Instant::now(), sess.last_pushed_seq));
+                        .insert(sid, (Instant::now(), sess.last_pushed_seq, sess.ended_by_terminator));
                 }
             }
             if self.has_local_audio() {
@@ -936,7 +957,7 @@ impl RxMixerEngine {
         for sid in dead_ids {
             if let Some(sess) = self.sessions.remove(&sid) {
                 self.ended_sessions
-                    .insert(sid, (Instant::now(), sess.last_pushed_seq));
+                    .insert(sid, (Instant::now(), sess.last_pushed_seq, sess.ended_by_terminator));
             }
         }
         true
@@ -1084,7 +1105,7 @@ mod tests {
         // Network stalls: chunks are 20 ms (2 concealment frames each). Misses 5-8 must fade.
         let mut chunk_peaks = Vec::new();
         let mut passive_after = None;
-        for chunk in 0..40 {
+        for chunk in 0..90 {
             if !mixer.mix_next_frame(&mut out, &mut events) {
                 break;
             }
@@ -1098,9 +1119,12 @@ mod tests {
             // Unbounded Opus PLC keeps emitting a ~100 peak buzz here; we must be truly silent.
             assert!(p <= 2, "chunk {i} should be silent after 80 ms of loss, peak={p}");
         }
-        // Timeout to PASSIVE after MAX_CONSEC_MISS (400 ms = 20 chunks), not 600 ms.
+        // Must survive 500 ms+ 4G jitter without timing out, then time out cleanly at MAX_CONSEC_MISS (1.5 s = 75 chunks).
         let passive_chunk = passive_after.expect("session must time out to PASSIVE");
-        assert!(passive_chunk <= 21, "passive after chunk {passive_chunk}");
+        assert!(
+            (74..=77).contains(&passive_chunk),
+            "expected timeout around 75 chunks (1.5 s), got {passive_chunk}"
+        );
         assert_eq!(mixer.active_session_count(), 0);
     }
 
