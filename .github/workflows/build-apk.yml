@@ -58,6 +58,9 @@ jobs:
           cargo build --release --manifest-path rust/ocb-aes128-rs/Cargo.toml
           rust-anything gate rust/ocb-aes128-rs
 
+      - name: Run offline tile tool tests
+        run: python3 -m unittest discover -s tools/offline-tiles
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
