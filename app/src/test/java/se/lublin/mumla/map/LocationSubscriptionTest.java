@@ -110,4 +110,15 @@ public class LocationSubscriptionTest {
         sendOk = true;
         assertTrue(sub.locateNow());
     }
+
+    @Test
+    public void afterDisconnectNothingIsSentUntilConnectedAgain() {
+        sub.onConnected();
+        sub.setVisible(true);
+        sub.onDisconnected();
+        sub.setVisible(false);
+        sub.setVisible(true);
+        assertFalse(sub.locateNow());
+        assertEquals(1, sent.size());
+    }
 }

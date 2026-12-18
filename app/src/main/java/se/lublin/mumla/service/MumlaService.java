@@ -234,6 +234,7 @@ public class MumlaService extends HumlaService implements
         @Override
         public void onDisconnected(HumlaException e) {
             mActiveRemoteSpeakers.clear();
+            detachMapState();
             stopTalkingAndCleanup();
             updateHardwareLed(true);
             // Keeps GPS sampling (GPS only, queued) while auto-reconnecting; stops it when logged out.
@@ -550,6 +551,8 @@ public class MumlaService extends HumlaService implements
 
     @Override
     public void onDestroy() {
+        // HumlaService detaches observers before disconnecting, so no disconnect callback reaches us.
+        detachMapState();
         GpsBeaconManager.getInstance(this).stop();
         TimezoneGuardianManager.getInstance(this).stop();
         if (mHardwareKeyBridge != null) {
@@ -704,7 +707,7 @@ public class MumlaService extends HumlaService implements
         super.onConnectionDisconnected(e);
         AppUpdaterManager.onDisconnected();
         logUploader().onDisconnected();
-        MapState.get().subscription().onDisconnected();
+        detachMapState();
 
         setProximitySensorOn(false);
 
@@ -908,6 +911,12 @@ public class MumlaService extends HumlaService implements
         }
         connection.sendTCPMessage(msg, HumlaTCPMessageType.RustpttLog);
         return true;
+    }
+
+    /** Marks the map subscription disconnected and drops the sender so MapState keeps no reference to this service. */
+    private void detachMapState() {
+        MapState.get().subscription().onDisconnected();
+        MapState.get().setSender(null);
     }
 
     /** Sends a location message (subscribe, locate-now) to the server; false when not synchronized. */
