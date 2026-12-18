@@ -2,6 +2,9 @@ import os
 import sqlite3
 import tempfile
 import unittest
+import urllib.error
+import email.utils
+import time
 
 import fetch_tiles as ft
 
@@ -42,7 +45,7 @@ class TileMathTest(unittest.TestCase):
         self.assertEqual(len(plan2), len(set(plan2)))
 
 
-class MbtilesTest(unittest.TestCase):
+class DbCase(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.path = os.path.join(self.dir.name, "t.mbtiles")
@@ -55,6 +58,8 @@ class MbtilesTest(unittest.TestCase):
     def run_fetch(self, tiles, fetch, rate=1000.0, sleep=lambda s: None):
         return ft.fetch_all(self.conn, tiles, "http://x/{z}/{x}/{y}.png", fetch, rate, sleep)
 
+
+class MbtilesTest(DbCase):
     def test_mbtiles_schema_and_flip(self):
         self.run_fetch([(10, 840, 380)], lambda url: b"PNG")
         row = self.conn.execute(
@@ -114,6 +119,94 @@ class MbtilesTest(unittest.TestCase):
                        rate=2.0, sleep=slept.append)
         self.assertTrue(slept)
         self.assertGreaterEqual(sum(slept), 1.5)
+
+
+def http_error(code, retry_after=None):
+    headers = {"Retry-After": retry_after} if retry_after is not None else {}
+    return urllib.error.HTTPError("http://x", code, "err", headers, None)
+
+
+class PolitenessTest(DbCase):
+    def test_retry_after_seconds_honoured(self):
+        slept = []
+        calls = []
+
+        def f(url):
+            calls.append(1)
+            if len(calls) == 1:
+                raise http_error(429, "42")
+            return b"x"
+
+        self.run_fetch([(10, 1, 1)], f, rate=1000.0, sleep=slept.append)
+        self.assertIn(42.0, slept)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM tiles").fetchone()[0], 1)
+
+    def test_retry_after_capped_at_10_minutes(self):
+        slept = []
+        calls = []
+
+        def f(url):
+            calls.append(1)
+            if len(calls) == 1:
+                raise http_error(503, "99999")
+            return b"x"
+
+        self.run_fetch([(10, 1, 1)], f, sleep=slept.append)
+        self.assertEqual(max(slept), 600.0)
+
+    def test_retry_after_http_date(self):
+        now = 1_800_000_000.0
+        date = email.utils.formatdate(now + 30, usegmt=True)
+        self.assertEqual(ft.parse_retry_after(date, now=now), 30.0)
+        self.assertEqual(ft.parse_retry_after("garbage"), None)
+        self.assertEqual(ft.parse_retry_after(
+            email.utils.formatdate(now - 100, usegmt=True), now=now), 0.0)
+
+    def test_exponential_backoff_and_cap(self):
+        exc = http_error(500)
+        got = [ft.backoff_delay(exc, a, 0.5) for a in range(0, 9)]
+        self.assertEqual(got, [5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 300.0, 300.0, 300.0])
+        # without Retry-After, 429 backs off the same way
+        self.assertEqual(ft.backoff_delay(http_error(429), 1, 0.5), 10.0)
+
+    def test_backoff_used_between_retries(self):
+        slept = []
+
+        def boom(url):
+            raise http_error(500)
+
+        self.run_fetch([(10, 1, 1)], boom, rate=1000.0, sleep=slept.append)
+        self.assertEqual([s for s in slept if s >= 1], [5.0, 10.0])
+
+    def test_circuit_breaker_stops_and_keeps_stored(self):
+        calls = []
+
+        def f(url):
+            calls.append(url)
+            if len(calls) <= 2:
+                return b"ok"
+            raise http_error(429)
+
+        tiles = [(10, i, 1) for i in range(1, 40)]
+        res = self.run_fetch(tiles, f)
+        stored, missing, failed, skipped, aborted = res
+        self.assertTrue(aborted)
+        self.assertEqual(stored, 2)
+        self.assertEqual(len(calls), 2 + ft.MAX_CONSECUTIVE_FAILURES)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM tiles").fetchone()[0], 2)
+
+    def test_success_resets_failure_count(self):
+        n = []
+
+        def f(url):
+            n.append(1)
+            if len(n) % 2:
+                raise OSError("blip")
+            return b"x"
+
+        res = self.run_fetch([(10, i, 1) for i in range(1, 10)], f)
+        self.assertFalse(res[4])
+        self.assertEqual(res[0], 9)
 
 
 class UrlTest(unittest.TestCase):

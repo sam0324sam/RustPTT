@@ -4,6 +4,8 @@
 Python standard library only. Resumable: tiles already in the output are not fetched again.
 """
 import argparse
+import datetime
+import email.utils
 import json
 import math
 import os
@@ -17,6 +19,10 @@ DEFAULT_USER_AGENT = "RustPTT-offline-tiles/1.0"
 DEFAULT_RATE = 2.0
 RESORT_ZOOM = 16
 RETRIES = 3
+BACKOFF_BASE = 5.0          # seconds, doubled per attempt for 429/5xx
+BACKOFF_CAP = 300.0         # 5 minutes
+RETRY_AFTER_CAP = 600.0     # 10 minutes
+MAX_CONSECUTIVE_FAILURES = 5
 
 LAYERS = {
     "topo": {
@@ -97,10 +103,49 @@ def open_mbtiles(path, name="tiles", attribution="", bounds=None, minzoom=0, max
     return conn
 
 
-def fetch_all(conn, tiles, url_template, fetch, rate, sleep, log=None):
-    """Fetch tiles not yet stored. Returns (stored, missing, failed, skipped)."""
+def parse_retry_after(value, now=None):
+    """Seconds to wait from a Retry-After header (delta-seconds or HTTP-date), or None."""
+    if value is None:
+        return None
+    value = str(value).strip()
+    if value.isdigit():
+        return min(float(value), RETRY_AFTER_CAP)
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    now = time.time() if now is None else now
+    return max(0.0, min(when.timestamp() - now, RETRY_AFTER_CAP))
+
+
+def backoff_delay(exc, attempt, interval):
+    """Seconds to wait after failed attempt number `attempt` (0-based)."""
+    code = getattr(exc, "code", None)
+    if code == 429 or (isinstance(code, int) and code >= 500):
+        if code in (429, 503):
+            headers = getattr(exc, "headers", None)
+            wait = parse_retry_after(headers.get("Retry-After") if headers else None)
+            if wait is not None:
+                return max(wait, interval)
+        return max(min(BACKOFF_BASE * 2 ** attempt, BACKOFF_CAP), interval)
+    return max(2.0 ** attempt, interval)
+
+
+def fetch_all(conn, tiles, url_template, fetch, rate, sleep, log=None,
+              max_failures=MAX_CONSECUTIVE_FAILURES):
+    """Fetch tiles not yet stored.
+
+    Returns (stored, missing, failed, skipped, aborted). The run stops early (aborted=True)
+    after `max_failures` consecutive failed requests; stored tiles are committed first.
+    """
     interval = 1.0 / rate if rate > 0 else 0.0
     stored = missing = failed = skipped = 0
+    consecutive = 0
+    aborted = False
     total = len(tiles)
     for i, (z, x, y) in enumerate(tiles, 1):
         row = tms_row(z, y)
@@ -116,12 +161,20 @@ def fetch_all(conn, tiles, url_template, fetch, rate, sleep, log=None):
             try:
                 data = fetch(url)
                 ok = True
+                consecutive = 0
                 break
             except Exception as exc:  # noqa: BLE001 - any network error is retried
+                consecutive += 1
                 if log:
                     log("retry %d/%d %s: %s" % (attempt + 1, RETRIES, url, exc))
+                if consecutive >= max_failures:
+                    aborted = True
+                    break
                 if attempt < RETRIES - 1:
-                    sleep(2.0 ** attempt)
+                    sleep(backoff_delay(exc, attempt, interval))
+        if aborted:
+            failed += 1
+            break
         if not ok:
             failed += 1
         elif data is None:
@@ -139,7 +192,7 @@ def fetch_all(conn, tiles, url_template, fetch, rate, sleep, log=None):
         if log and i % 100 == 0:
             log("%d/%d" % (i, total))
     conn.commit()
-    return stored, missing, failed, skipped
+    return stored, missing, failed, skipped, aborted
 
 
 def make_http_fetch(user_agent, timeout=30):
@@ -200,13 +253,24 @@ def main(argv=None):
                         bounds=overall_bounds(areas),
                         minzoom=min(counts), maxzoom=max(counts))
     try:
-        stored, missing, failed, skipped = fetch_all(
+        stored, missing, failed, skipped, aborted = fetch_all(
             conn, plan, layer["url"], make_http_fetch(args.user_agent),
             args.rate, time.sleep, log=lambda m: print(m, file=sys.stderr))
+    except KeyboardInterrupt:
+        conn.commit()
+        print("interrupted; tiles so far are saved, rerun the same command to resume",
+              file=sys.stderr)
+        return 130
     finally:
+        conn.commit()
         conn.close()
     print("stored %d, empty(404) %d, failed %d, already had %d"
           % (stored, missing, failed, skipped))
+    if aborted:
+        print("stopped early: the server keeps failing or pushing back (429/5xx/network). "
+              "Tiles so far are saved. Wait a while, then rerun the same command to resume.",
+              file=sys.stderr)
+        return 1
     if failed:
         print("some tiles failed; run the same command again to fill the gaps",
               file=sys.stderr)
