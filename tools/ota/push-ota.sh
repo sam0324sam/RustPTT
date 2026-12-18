@@ -42,7 +42,8 @@ push() {  # HOST PORT
     OTA_HOST=$1 OTA_PORT=$2 bash -c "$OTA_SSH_CMD" <"$work/bundle.tar"
   else
     ssh -i "$OTA_KEY_FILE" -o UserKnownHostsFile="$OTA_KNOWN_HOSTS_FILE" \
-      -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 \
+      -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o IdentitiesOnly=yes \
+      -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
       -p "$2" "rustptt-ota@$1" <"$work/bundle.tar"
   fi
 }

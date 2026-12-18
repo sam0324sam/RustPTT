@@ -248,6 +248,7 @@ jobs:
           fi
 
       - name: Push APK to the RustPTT OTA servers (master)
+        timeout-minutes: 20
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         env:
           OTA_SSH_KEY: ${{ secrets.OTA_SSH_KEY }}
