@@ -33,14 +33,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Run mumla-hub unit tests
-        run: python3 -m unittest discover -s tools/mumla-hub -v
-
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:

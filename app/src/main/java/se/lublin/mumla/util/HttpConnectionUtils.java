@@ -17,7 +17,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 
 /**
- * Shared helpers for {@link HttpURLConnection} requests to mumla-hub and external endpoints.
+ * Shared helpers for {@link HttpURLConnection} requests.
  *
  * <p>On Android, {@link HttpURLConnection} is backed by the platform's internal OkHttp
  * implementation. Calling {@link HttpURLConnection#getResponseCode()} opens a response stream
@@ -34,51 +34,9 @@ public final class HttpConnectionUtils {
      */
     static final int MAX_DRAIN_BYTES = 8 * 1024;
     private static final int DRAIN_BUFFER_BYTES = 1024;
-    private static final String HEADER_MUMLA_TOKEN = "X-Mumla-Token";
 
     private HttpConnectionUtils() {}
 
-    /**
-     * Joins a Hub base URL and an endpoint path, normalizing trailing/leading slashes.
-     */
-    @NonNull
-    public static String buildHubEndpoint(@NonNull String hubBaseUrl, @NonNull String path) {
-        String base = trimTrailingSlashes(hubBaseUrl);
-        String trimmedPath = path.trim();
-        if (trimmedPath.isEmpty()) {
-            return base;
-        }
-        if (trimmedPath.startsWith("/")) {
-            return base + trimmedPath;
-        }
-        return base + "/" + trimmedPath;
-    }
-
-    /**
-     * Trims surrounding whitespace and any trailing forward slashes from a URL string.
-     */
-    @NonNull
-    public static String trimTrailingSlashes(@NonNull String url) {
-        String trimmed = url.trim();
-        int end = trimmed.length();
-        while (end > 0 && trimmed.charAt(end - 1) == '/') {
-            end--;
-        }
-        return trimmed.substring(0, end);
-    }
-
-    /**
-     * Attaches the {@code X-Mumla-Token} header when a non-blank token is provided.
-     */
-    public static void applyHubToken(@NonNull HttpURLConnection conn, @Nullable String hubToken) {
-        if (hubToken == null) {
-            return;
-        }
-        String trimmed = hubToken.trim();
-        if (!trimmed.isEmpty()) {
-            conn.setRequestProperty(HEADER_MUMLA_TOKEN, trimmed);
-        }
-    }
 
     /**
      * Drains (up to {@link #MAX_DRAIN_BYTES}) and closes the HTTP response body stream for a

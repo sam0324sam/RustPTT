@@ -99,14 +99,10 @@ public class Settings {
     public static final String LOW_RES_CLARITY_ON = "on";
     public static final String LOW_RES_CLARITY_OFF = "off";
 
-    public static final String PREF_HUB_URL = "hub_url";
     /** "" (unset: decided by the device model), "radio" or "phone". */
     public static final String PREF_DEVICE_ROLE = "device_role";
     /** The one-time ACCESS_BACKGROUND_LOCATION request (Android 10+) has been shown. */
     public static final String PREF_BACKGROUND_LOCATION_ASKED = "background_location_asked";
-    public static final String PREF_HUB_TOKEN = "hub_token";
-    public static final String PREF_AUTO_CHECK_UPDATE = "auto_check_update";
-    public static final boolean DEFAULT_AUTO_CHECK_UPDATE = true;
     public static final String PREF_CACHED_USERNAME = "cached_log_username";
 
     public static final String PREF_PTT_BUTTON_HEIGHT = "pttButtonHeight";
@@ -341,7 +337,7 @@ public class Settings {
 
     /**
      * Cellular power-save standby: voice tunnels over TCP and the keepalive ping drops from 25s to 120s.
-     * Requires the server inactivity timeout >= 250s (RustPTT-Server ships timeout=300).
+     * Requires the server inactivity timeout >= 250s (RustPTT-Server ships timeout=600).
      */
     public boolean isCellularTcpStandbyEnabled() {
         return true;
@@ -488,27 +484,5 @@ public class Settings {
 
     public void setBackgroundLocationAsked() {
         preferences.edit().putBoolean(PREF_BACKGROUND_LOCATION_ASKED, true).apply();
-    }
-
-    public String getHubUrl() {
-        String url = preferences.getString(PREF_HUB_URL, "");
-        return url != null ? url.trim() : "";
-    }
-
-    public void setHubUrl(String url) {
-        preferences.edit().putString(PREF_HUB_URL, url != null ? url.trim() : "").apply();
-    }
-
-    public String getHubToken() {
-        String token = preferences.getString(PREF_HUB_TOKEN, "");
-        return token != null ? token.trim() : "";
-    }
-
-    public void setHubToken(String token) {
-        preferences.edit().putString(PREF_HUB_TOKEN, token != null ? token.trim() : "").apply();
-    }
-
-    public boolean isAutoCheckUpdateEnabled() {
-        return preferences.getBoolean(PREF_AUTO_CHECK_UPDATE, DEFAULT_AUTO_CHECK_UPDATE);
     }
 }

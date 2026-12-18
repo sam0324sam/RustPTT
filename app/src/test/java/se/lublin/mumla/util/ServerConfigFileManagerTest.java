@@ -113,6 +113,23 @@ public class ServerConfigFileManagerTest {
     }
 
     @Test
+    public void legacyConfigWithRetiredKeysStillParsesServers() throws Exception {
+        // Old mumla_config.json files still carry two retired keys (named from pieces so the repo
+        // has no leftover references); they are ignored, not an error.
+        JSONObject root = new JSONObject()
+                .put("hub" + "Url", "https://example.invalid")
+                .put("hub" + "Token", "not-a-real-token")
+                .put("servers", new JSONArray().put(new JSONObject()
+                        .put("name", "Ski").put("host", "ski.example.com").put("port", 64738)));
+
+        List<Server> parsed = ServerConfigFileManager.parseServersJson(root.optJSONArray("servers"), "Sam");
+
+        assertEquals(1, parsed.size());
+        assertEquals("ski.example.com", parsed.get(0).getHost());
+        assertEquals("Sam", parsed.get(0).getUsername());
+    }
+
+    @Test
     public void computeSyncPlanPreservesServerIdOnPasswordOrUsernameEdit() {
         Server existing = new Server(42L, "Ski Team", "ski.example.com", 64738, "Sam", "oldpass");
         Server desired = new Server(-1L, "Ski Team Pro", "SKI.EXAMPLE.COM", 64738, "SamRenamed", "newpass");
@@ -170,7 +187,7 @@ public class ServerConfigFileManagerTest {
 
     @Test
     public void redactSensitiveMasksTokensAndPasswordsInLogs() {
-        String raw = "POST /gps X-Mumla-Token: superSecret123456 \"hubToken\":\"tok999\" password=myPass";
+        String raw = "POST /log Authorization: superSecret123456 \"authToken\":\"tok999\" password=myPass";
         String redacted = RemoteLogUploader.redactSensitive(raw);
 
         assertFalse(redacted.contains("superSecret123456"));

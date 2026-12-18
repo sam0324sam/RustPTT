@@ -199,23 +199,16 @@
     <string name="drawer_open">開啟側邊欄</string>
     <string name="drawer_close">關閉側邊欄</string>
 
-    <string name="action_roster_locations">📍 隊員位置看板</string>
-    <string name="roster_locations_empty">目前尚無隊員定位回報紀錄。</string>
     <string name="peer_wifi_location">Wi-Fi 隊友座標備援</string>
     <string name="peer_wifi_location_sum">室內無 GPS 訊號時，使用同 Wi-Fi 網域內隊友的座標作為備援（預設關閉以利純 GPS 測試）。</string>
     <string name="low_res_clarity_mode">小螢幕清晰模式</string>
     <string name="low_res_clarity_auto">自動（低解析度對講機自動啟用）</string>
     <string name="low_res_clarity_on">強制開啟（像素字體＋高對比）</string>
     <string name="low_res_clarity_off">關閉</string>
-    <string name="pref_remote_ops_title">遠端更新與除錯（NAS 中繼）</string>
+    <string name="pref_remote_ops_title">遠端更新與除錯</string>
     <string name="pref_upload_debug_log">立即上傳除錯日誌</string>
-    <string name="pref_upload_debug_log_sum">將近期 logcat 上傳至 NAS（自動同步至私有 GitHub 倉）。</string>
+    <string name="pref_upload_debug_log_sum">將近期 logcat 上傳至伺服器。</string>
     <string name="pref_uploading_log">正在上傳除錯日誌…</string>
     <string name="pref_check_update_now">立即檢查更新</string>
     <string name="pref_check_update_now_sum">進入頻道後向伺服器檢查最新 APK 版本</string>
-    <string name="pref_auto_check_update">開機自動檢查更新</string>
-    <string name="pref_auto_check_update_sum">啟動連網後自動檢查新版 APK 並提示安裝。</string>
-    <string name="pref_hub_url">NAS 中繼網址</string>
-    <string name="pref_hub_token">NAS 驗證密鑰</string>
-    <string name="pref_hub_token_sum">上傳日誌用密鑰（可透過 mumla_config.json 自動載入）。</string>
 </resources>

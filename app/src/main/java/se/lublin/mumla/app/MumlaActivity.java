@@ -713,11 +713,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         if (disconnectButton != null) {
             disconnectButton.setVisible(mService != null && mService.isConnected());
         }
-        MenuItem rosterButton = menu.findItem(R.id.action_roster_locations);
-        if (rosterButton != null) {
-            rosterButton.setVisible(mService != null && mService.isConnected());
-        }
-
         return super.onPrepareOptionsMenu(menu);
     }
 
@@ -731,10 +726,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     public boolean onOptionsItemSelected(@NotNull MenuItem item) {
         if (mDrawerToggle.onOptionsItemSelected(item))
             return true;
-        if (item.getItemId() == R.id.action_roster_locations) {
-            showRosterLocationsDialog();
-            return true;
-        }
         if (item.getItemId() == R.id.action_disconnect) {
             mUserManuallyDisconnected = true;
             IMumlaService service = getService();
@@ -744,10 +735,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             return true;
         }
         return false;
-    }
-
-    public void showRosterLocationsDialog() {
-        DialogUtils.showRosterLocationsDialog(this);
     }
 
     @Override

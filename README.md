@@ -2,7 +2,7 @@
 
 > **RustPTT** 是一個基於開源 Android Mumble 客戶端 [Mumla](https://gitlab.com/quite/mumla)（與 [sam0324sam/humla](https://github.com/sam0324sam/humla)）深度重構的獨立衍生專案，依 **GPLv3** 授權開源發布（保留原專案版權聲明與來源致謝）。
 
-專為 **Android 實體按鍵 PoC 網路對講機**打造，將原版純 Java 加密、憑證與音訊層改為 **Rust 原生引擎＋通話零 GC 管線**，AI 降噪交給配套的 **[RustPTT-Server](https://github.com/sam0324sam/RustPTT-Server)**（伺服器端 DeepFilterNet3），並內建輕量級自架維運伺服器 **[Mumla Hub](tools/mumla-hub/README.md)**。
+專為 **Android 實體按鍵 PoC 網路對講機**打造，將原版純 Java 加密、憑證與音訊層改為 **Rust 原生引擎＋通話零 GC 管線**，AI 降噪交給配套的 **[RustPTT-Server](https://github.com/sam0324sam/RustPTT-Server)**（伺服器端 DeepFilterNet3）；OTA 更新、日誌上傳與定位回報都直接走 Mumble 連線，由 RustPTT-Server 處理。
 
 目標是把原本面向一般觸控手機的語音聊天 App，轉化成一台**「開機自動連線、放口袋盲操不誤觸、具商業無線電通話紀律、AI 即時降噪與零 GC 語音引擎、可遠端追蹤 GPS 軌跡與健康遙測，且可 OTA 自動更新」**的專業對講機系統。
 
@@ -42,7 +42,7 @@
 | **語音降噪** | 手機端 Speex 前處理（耗電、效果有限） | **伺服器端 DeepFilterNet3 AI 降噪（需搭配 [RustPTT-Server](https://github.com/sam0324sam/RustPTT-Server)）**；手機只保留強風保護與限幅 |
 | **4G 省電連線** | 固定 UDP 心跳，4G 數據機頻繁被喚醒 | **4G 下改走 TCP 待機，按下 PTT 時自動切回 UDP 傳語音**；心跳從 120 秒起**依電信自動學習**（雙連線探測，漫遊另外記），配 RustPTT-Server（`timeout=600`）最長 285 秒 |
 | **口袋防誤觸與盲操** | 無（放口袋極易誤按螢幕或方向鍵） | **純黑口袋鎖（真正熄屏休眠）**（5 連按解鎖）＋**雙擊音量鍵 16kHz 語音報音量 (0–15)**＋**長按音量上語音報時**＋**電量語音播報** |
-| **隊員 GPS 與地圖** | 無 | 透過 **`mumla-hub` HTTP POST** 上傳自適應定位（Wi-Fi 省電跳過、4G 1 分/5 分動態間隔、PTT 喚醒退避）＋**Leaflet 即時滑雪地圖 `/map`** |
+| **隊員 GPS 與地圖** | 無 | 定位點**附在 Mumble 心跳（Ping）裡**上傳到伺服器（Wi-Fi 省電跳過、4G 動態間隔、PTT 喚醒退避），不另開 HTTP 連線 |
 | **無 SIM 卡時區校準** | 依賴系統（無 SIM 卡常跳回 GMT+0） | **TimezoneGuardian** 開機、連網與每小時透過 IP 守護系統時區（支援手動鎖定） |
 | **省電與穩定度** | 麥克風長駐、熱路徑 GC 高、弱網易假連線 | **放開 PTT 0.4 秒後關閉麥克風 + 動態 Ping（Wi-Fi 45 s／4G 25 s／4G TCP 待機 120 s） + TCP Ping Watchdog + UDP 滑動視窗 fallback + 斷線常駐 FGS 保活** |
 | **可觀測性與維運** | 僅本地除錯，難追蹤現場異常 | **輕量 `TelemetryStore`（<32KB 環形緩衝）+ `HumlaCoreMetrics`** 隨心跳上報 `/api/health`，搭配自動 Crash 補傳與一鍵上傳 Log / OTA 更新 |
@@ -80,8 +80,8 @@
   * **語音報音量**：鎖定狀態下 **雙擊音量上／下鍵** 調整並語音播報目前音量等級（`0–15`，靜音 `0` 時改走 `STREAM_ALARM` 確保仍能聽見「零」）。
   * **多段電量語音提醒（`BatteryMonitor`）**：電量到達 **80% / 60% / 40% / 20% / 10% / 5%** 時自動播報語音提醒（具備拔線後 75 秒穩壓窗口與 TX 壓降 10 秒防抖）。
 
-### 4. 低功耗 GPS 信標與 `mumla-hub` 即時滑雪地圖（`GpsBeaconManager`）
-* **已從 Mumble 註解解耦**：GPS 座標不再寫入 Mumble 伺服器文字/註解，改為背景 HTTP `POST /gps` 上傳至自架 [Mumla Hub](tools/mumla-hub/README.md) 並可於 `/map`（Leaflet.js）即時查看全隊位置與當日軌跡。
+### 4. 低功耗 GPS 信標（`GpsBeaconManager`）
+* **已從 Mumble 註解解耦**：GPS 座標不再寫入 Mumble 伺服器文字/註解，改為把定位點附在 Mumble 心跳裡，由 RustPTT-Server 收下並保存。
 * **智慧省電策略與 PTT 活動喚醒**：
   * **Wi-Fi 連線時完全跳過硬體 GPS**：連上 Wi-Fi 即暫停衛星搜尋，大幅節省室內待機電量。
   * **4G 行動網路自適應頻率**：移動中 **1 分鐘** → 戶外定點（`<30m`）**5 分鐘** → 低電量求生模式（`≤20%` 15 分鐘、`≤10%` 30 分鐘）→ 室內冷啟動失敗指數退避（上限 15 分鐘）。
@@ -103,13 +103,13 @@
   * SQLite 統一單例 WAL 模式、補齊 Cursor `try-with-resources` 與交易保護，`ServerConfigFileManager` 改用 Upsert/Diff 同步保留既有的收藏伺服器與憑證。
   * 關閉 `MumlaService` 與 5 個憑證管理 Activity 的 `exported="true"` 暴露，並強制透過 `BaseClarityActivity` 套用低解析度防花屏渲染。
 
-### 7. 可觀測性、Crash 自動補傳與遠端維運（`TelemetryStore` + `mumla-hub`）
+### 7. 可觀測性、Crash 自動補傳與遠端維運（`TelemetryStore`）
 * **零熱路徑 GC 三層遙測**：
   * `HumlaCoreMetrics` 採無鎖計數器暴露 TCP/UDP RTT、Jitter 缺幀、加密掉包、AudioRecord/AudioTrack 異常與編解碼耗時；`TelemetryStore`（常駐 RAM `< 32 KB`）以 128 槽環形陣列記錄關鍵事件（`NET-1xx`/`AUD-2xx`/`PTT-3xx`/`SYS-4xx`/`UI-5xx`）、Dirty Exit（Native/LMK 異常退出）與前景/PTT 主執行緒卡頓偵測。
-  * 透過現有 `POST /gps` 心跳低開銷夾帶 `metrics` 上傳至 `mumla-hub`，可由 `/api/health` 即時檢視各台對講機健康狀態。
+  * 健康指標隨 Mumble 心跳低開銷回報給 RustPTT-Server，由伺服器端檢視各台對講機狀態。
 * **Crash 保護與安全維運**：
-  * `CrashLogHandler` 脫離 SQLite 依賴（改讀記憶體快取使用者名稱），滾動保留最多 5 筆崩潰報告並於復網自動補傳至 `mumla-hub`；`RemoteLogUploader` 具備 5 秒 logcat 逾時與敏感 Token 遮罩。
-  * `mumla-hub`（`tools/mumla-hub/server.py`）針對路由器直接 Port Forwarding 環境強化為 **Fail-Closed 認證、讀寫密鑰分離（`HUB_TOKEN` / `LOG_VIEW_PASSWORD`）、認證失敗限流、CSP Nonce + SRI 防 XSS、流式 Gzip Bomb 攔截與 OTA `SHA256` / `Range` 續傳**。
+  * `CrashLogHandler` 脫離 SQLite 依賴（改讀記憶體快取使用者名稱），滾動保留最多 5 筆崩潰報告並於連上伺服器後自動透過 Mumble 連線補傳；`RemoteLogUploader` 具備 5 秒 logcat 逾時與敏感 Token 遮罩。
+  * **OTA 與日誌都走 Mumble 連線**：進入頻道後按「檢查更新」向伺服器查詢新版 APK，下載寫檔並驗 `SHA256`，中斷後可續傳；管理員在伺服器下 `request-log` 即可讓裝置自動上傳日誌。
 
 ### 8. 小螢幕低解析度清晰模式與極簡防呆設定（`DisplayClarityHelper`）
 * **低解析度自動清晰化**：針對 Anysecu G393 等實體 `128×160`（覆寫 `200×240 @ 80dpi`）超小螢幕自動套用 `Cubic-11` 點陣字型、純黑高對比深色主題、字級縮放與 Skia 軟體渲染（避開 Adreno 304 GPU 花屏）。
@@ -157,7 +157,7 @@
 ## 編譯與測試方式
 
 ### 方式一：GitHub Actions 雲端自動編譯與驗證（推薦）
-每次推送至 `master` 或開啟 Pull Request，[.github/workflows/build-apk.yml](.github/workflows/build-apk.yml) 會先執行完整 `verify` 關卡（`mumla-hub` Python 測試、`:libraries:humla:test`、`:app:testFossDebugUnitTest`、`:app:lintFossDebug`），全數通過後自動建置 `:app:assembleFossDebug` 並原子化發布至：
+每次推送至 `master` 或開啟 Pull Request，[.github/workflows/build-apk.yml](.github/workflows/build-apk.yml) 會先執行完整 `verify` 關卡（`:libraries:humla:test`、`:app:testFossDebugUnitTest`、`:app:lintFossDebug`），全數通過後自動建置 `:app:assembleFossDebug` 並原子化發布至：
 * Actions Artifact：`mumla-debug-apk`
 * 正式版本 Release（推送 `v*` Tag）：[Releases (Latest)](https://github.com/sam0324sam/RustPTT/releases/latest)（`RustPTT-<tag>.apk`，含自動變更日誌與 `SHA256`）
 * 每日 OTA Pre-release（推送 `master`）：[dev-latest](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)（`RustPTT-latest-debug.apk`，附最近變更與 `SHA256`）
@@ -171,12 +171,11 @@
 git clone https://github.com/sam0324sam/RustPTT.git
 cd RustPTT
 
-# 執行 Rust、Android 單元測試、Lint 與 Mumla Hub 測試
+# 執行 Rust、Android 單元測試與 Lint
 cargo test --manifest-path rust/mumla-audio/Cargo.toml
 cargo test --manifest-path rust/mumla-cert/Cargo.toml
 cargo test --manifest-path rust/mumla-native/Cargo.toml
 ./gradlew :libraries:humla:test :app:testFossDebugUnitTest :app:lintFossDebug
-python3 -m unittest discover -s tools/mumla-hub -v
 
 # 編譯 Debug APK
 ./gradlew :app:assembleFossDebug

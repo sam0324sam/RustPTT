@@ -279,13 +279,7 @@ public final class ServerConfigFileManager {
 
             JSONObject root = new JSONObject(rawJson);
 
-            // Sync optional NAS Hub OTA/Log settings (independent of server list)
-            if (root.has("hubUrl")) {
-                settings.setHubUrl(root.optString("hubUrl", ""));
-            }
-            if (root.has("hubToken")) {
-                settings.setHubToken(root.optString("hubToken", ""));
-            }
+            // Keys this client does not read (including ones retired from older configs) are ignored.
             if (root.has("deviceRole")) {
                 settings.setDeviceRole(root.optString("deviceRole", ""));
             }

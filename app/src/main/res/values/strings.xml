@@ -247,23 +247,16 @@
     <!-- Used only by flavor "foss" -->
     <string name="donate_foss">Donate</string>
 
-    <string name="action_roster_locations">Member Locations</string>
-    <string name="roster_locations_empty">No location beacon records available yet.</string>
     <string name="peer_wifi_location">Peer Wi-Fi Location Fallback</string>
     <string name="peer_wifi_location_sum">Use nearby team members\' location on the same Wi-Fi when indoors with no GPS.</string>
     <string name="low_res_clarity_mode">Small-Screen Clarity Mode</string>
     <string name="low_res_clarity_auto">Auto (Low-Res Walkie-Talkie)</string>
     <string name="low_res_clarity_on">Always On (Pixel Font + High Contrast)</string>
     <string name="low_res_clarity_off">Off</string>
-    <string name="pref_remote_ops_title">Remote Update &amp; Debug (NAS Hub)</string>
+    <string name="pref_remote_ops_title">Remote Update &amp; Debug</string>
     <string name="pref_upload_debug_log">Upload Debug Log</string>
-    <string name="pref_upload_debug_log_sum">Send recent logcat to NAS hub (auto-synced to private GitHub repo).</string>
+    <string name="pref_upload_debug_log_sum">Send recent logcat to the server.</string>
     <string name="pref_uploading_log">Uploading debug log…</string>
     <string name="pref_check_update_now">Check for Update Now</string>
     <string name="pref_check_update_now_sum">Ask the server for a newer APK (join a channel first)</string>
-    <string name="pref_auto_check_update">Auto-Check Update on Boot</string>
-    <string name="pref_auto_check_update_sum">Check for newer APK via NAS hub on startup and prompt to install.</string>
-    <string name="pref_hub_url">NAS Hub URL</string>
-    <string name="pref_hub_token">NAS Hub Token</string>
-    <string name="pref_hub_token_sum">Shared secret for log uploads (can be set via mumla_config.json).</string>
 </resources>

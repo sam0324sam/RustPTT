@@ -25,11 +25,8 @@ When the user runs an AI agent (such as Antigravity CLI `agy`) from **Android Te
    adb logcat -d -t 500 | grep -iE "mumla|humla|se\.lublin|AndroidRuntime|FATAL|ptt|gps|audio"
    ```
    If the user needs to reproduce the bug live, clear the buffer (`adb logcat -c`), ask them to trigger the bug once, then dump with `adb logcat -d`.
-3. **Remote NAS Log Hub (no ADB needed)**: Walkie-talkies upload diagnostic/crash logs directly to `https://mumla.hiyoko-sam.com` (Docker in `tools/mumla-hub/`).
-   - Web viewer (HTTP Basic Auth, username = anything, password = `LOG_VIEW_PASSWORD`; fail-closed by default unless `ALLOW_SHARED_VIEW_TOKEN=true`): `https://mumla.hiyoko-sam.com/logs` (or `/mumla/logs` if mounted under `/mumla/`)
-   - Latest log plain text: `curl -H "X-Mumla-Token: <LOG_VIEW_PASSWORD>" https://mumla.hiyoko-sam.com/logs/latest` (supports `?user=Hiyoko` / `?user=Sam`)
-   - JSON list: `curl -H "X-Mumla-Token: <LOG_VIEW_PASSWORD>" "https://mumla.hiyoko-sam.com/logs?format=json"`
-   - Device health & telemetry snapshot: `curl -H "X-Mumla-Token: <LOG_VIEW_PASSWORD>" https://mumla.hiyoko-sam.com/api/health`
+3. **Remote logs over the Mumble connection (no ADB needed)**: Crash logs upload automatically once the device is connected. The server can ask a device for its log with `request-log` (admin command on RustPTT-Server), and users can send one manually from Settings. Uploaded logs are stored and viewed on the server, see the RustPTT-Server docs.
+   - OTA updates also run over the Mumble connection: join a channel, then use "Check for Update Now" in Settings.
 
 ### 2. Fix Code & Push to Trigger Cloud Build
 1. Inspect the relevant source files in `app/src/main/...`, apply a minimal, clean fix.

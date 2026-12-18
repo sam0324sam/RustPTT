@@ -8,42 +8,12 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
-import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class HttpConnectionUtilsTest {
-
-    @Test
-    public void buildHubEndpoint_normalizesSlashesAndWhitespace() {
-        assertEquals(
-                "https://mumla.hiyoko-sam.com/gps",
-                HttpConnectionUtils.buildHubEndpoint("https://mumla.hiyoko-sam.com///", "/gps"));
-        assertEquals(
-                "https://mumla.hiyoko-sam.com/log",
-                HttpConnectionUtils.buildHubEndpoint("  https://mumla.hiyoko-sam.com/  ", "log"));
-        assertEquals(
-                "https://mumla.hiyoko-sam.com",
-                HttpConnectionUtils.buildHubEndpoint("https://mumla.hiyoko-sam.com/", ""));
-    }
-
-    @Test
-    public void applyHubToken_setsTrimmedHeaderOnlyWhenNonBlank() throws Exception {
-        StubHttpURLConnection conn = new StubHttpURLConnection(null, null);
-
-        HttpConnectionUtils.applyHubToken(conn, null);
-        assertNull(conn.headers.get("X-Mumla-Token"));
-
-        HttpConnectionUtils.applyHubToken(conn, "   ");
-        assertNull(conn.headers.get("X-Mumla-Token"));
-
-        HttpConnectionUtils.applyHubToken(conn, "  secret-token-123  ");
-        assertEquals("secret-token-123", conn.headers.get("X-Mumla-Token"));
-    }
 
     @Test
     public void drainResponseQuietly_drainsAndClosesInputStreamOn2xx() throws Exception {
@@ -130,18 +100,12 @@ public class HttpConnectionUtilsTest {
     private static final class StubHttpURLConnection extends HttpURLConnection {
         private final InputStream inputStream;
         private final InputStream errorStream;
-        final Map<String, String> headers = new HashMap<>();
         boolean disconnected = false;
 
         StubHttpURLConnection(InputStream inputStream, InputStream errorStream) throws Exception {
-            super(new URL("https://mumla.hiyoko-sam.com/gps"));
+            super(new URL("https://example.invalid/"));
             this.inputStream = inputStream;
             this.errorStream = errorStream;
-        }
-
-        @Override
-        public void setRequestProperty(String key, String value) {
-            headers.put(key, value);
         }
 
         @Override

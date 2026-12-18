@@ -50,7 +50,7 @@ public final class RemoteLogUploader {
     private static final int MAX_LOGCAT_BYTES = 512 * 1024;
 
     private static final Pattern SENSITIVE_KV_PATTERN = Pattern.compile(
-            "(?i)(X-Mumla-Token|Authorization|password|passwd|pwd|access_token|token)(\"?\\s*[:=]\\s*\"?)([^\\s\",;}\\]]+)(\"?)"
+            "(?i)(Authorization|password|passwd|pwd|access_token|token)(\"?\\s*[:=]\\s*\"?)([^\\s\",;}\\]]+)(\"?)"
     );
 
     private static final AtomicBoolean sUploadingCrashes = new AtomicBoolean(false);

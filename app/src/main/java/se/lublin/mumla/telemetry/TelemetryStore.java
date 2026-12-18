@@ -52,7 +52,6 @@ public final class TelemetryStore {
     public static final String EVENT_SYS_DIRTY_EXIT = "SYS-402";
     public static final String EVENT_SYS_MAIN_LOOPER_STALL = "SYS-403";
     public static final String EVENT_SYS_GPS_TIMEOUT = "SYS-404";
-    public static final String EVENT_SYS_HUB_FAIL = "SYS-405";
     public static final String EVENT_SYS_FGS_FALLBACK = "SYS-406";
 
     private static final String MARKER_PREFS_NAME = "mumla_telemetry_marker";

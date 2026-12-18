@@ -36,24 +36,6 @@
             android:summary="@string/pref_check_update_now_sum"
             app:iconSpaceReserved="false" />
 
-        <CheckBoxPreference
-            android:defaultValue="true"
-            android:key="auto_check_update"
-            android:title="@string/pref_auto_check_update"
-            android:summary="@string/pref_auto_check_update_sum"
-            app:iconSpaceReserved="false" />
-
-        <EditTextPreference
-            android:key="hub_url"
-            android:title="@string/pref_hub_url"
-            app:useSimpleSummaryProvider="true"
-            app:iconSpaceReserved="false" />
-
-        <EditTextPreference
-            android:key="hub_token"
-            android:title="@string/pref_hub_token"
-            android:summary="@string/pref_hub_token_sum"
-            app:iconSpaceReserved="false" />
     </PreferenceCategory>
 
     <PreferenceCategory

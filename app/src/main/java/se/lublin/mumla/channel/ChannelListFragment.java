@@ -57,7 +57,6 @@ import se.lublin.humla.util.HumlaObserver;
 import se.lublin.humla.util.IHumlaObserver;
 import se.lublin.mumla.R;
 import se.lublin.mumla.Settings;
-import se.lublin.mumla.app.DialogUtils;
 import se.lublin.mumla.db.DatabaseProvider;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.HumlaServiceFragment;
@@ -380,11 +379,6 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
                 }
                 if (getActivity() != null) {
                     getActivity().supportInvalidateOptionsMenu();
-                }
-                return true;
-            } else if (itemId == R.id.menu_roster_locations) {
-                if (getActivity() != null) {
-                    DialogUtils.showRosterLocationsDialog(getActivity());
                 }
                 return true;
             } else if (itemId == R.id.menu_bluetooth) {
