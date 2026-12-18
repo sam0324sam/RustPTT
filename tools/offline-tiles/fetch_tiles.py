@@ -23,6 +23,16 @@ BACKOFF_BASE = 5.0          # seconds, doubled per attempt for 429/5xx
 BACKOFF_CAP = 300.0         # 5 minutes
 RETRY_AFTER_CAP = 600.0     # 10 minutes
 MAX_CONSECUTIVE_FAILURES = 5
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+class NotPngError(Exception):
+    """A 200 reply whose body is not a PNG, e.g. a proxy or captive-portal page."""
+
+    def __init__(self, data):
+        super().__init__(
+            "reply is not a PNG (starts with %r); a proxy or captive portal (hotel/airport "
+            "Wi-Fi login page) may be answering instead of the tile server" % bytes(data[:16]))
 
 LAYERS = {
     "topo": {
@@ -141,6 +151,7 @@ def fetch_all(conn, tiles, url_template, fetch, rate, sleep, log=None,
 
     Returns (stored, missing, failed, skipped, aborted). The run stops early (aborted=True)
     after `max_failures` consecutive failed requests; stored tiles are committed first.
+    A reply that is not a PNG is never stored; it counts as a failed request.
     """
     interval = 1.0 / rate if rate > 0 else 0.0
     stored = missing = failed = skipped = 0
@@ -160,6 +171,8 @@ def fetch_all(conn, tiles, url_template, fetch, rate, sleep, log=None,
         for attempt in range(RETRIES):
             try:
                 data = fetch(url)
+                if data is not None and not data.startswith(PNG_SIGNATURE):
+                    raise NotPngError(data)
                 ok = True
                 consecutive = 0
                 break
@@ -267,8 +280,10 @@ def main(argv=None):
     print("stored %d, empty(404) %d, failed %d, already had %d"
           % (stored, missing, failed, skipped))
     if aborted:
-        print("stopped early: the server keeps failing or pushing back (429/5xx/network). "
-              "Tiles so far are saved. Wait a while, then rerun the same command to resume.",
+        print("stopped early: the server keeps failing or pushing back (429/5xx/network), "
+              "or replies are not PNG images (a proxy or captive portal: log in to the "
+              "network or bypass the proxy first). Tiles so far are saved. Wait a while, "
+              "then rerun the same command to resume.",
               file=sys.stderr)
         return 1
     if failed:

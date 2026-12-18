@@ -9,6 +9,11 @@ import time
 import fetch_tiles as ft
 
 
+def png(tag=b""):
+    """A body the fetcher accepts as a PNG."""
+    return ft.PNG_SIGNATURE + tag
+
+
 class TileMathTest(unittest.TestCase):
     def test_deg2tile_origin(self):
         self.assertEqual(ft.deg2tile(0, 0, 1), (1, 1))
@@ -61,10 +66,10 @@ class DbCase(unittest.TestCase):
 
 class MbtilesTest(DbCase):
     def test_mbtiles_schema_and_flip(self):
-        self.run_fetch([(10, 840, 380)], lambda url: b"PNG")
+        self.run_fetch([(10, 840, 380)], lambda url: png(b"tile"))
         row = self.conn.execute(
             "SELECT zoom_level, tile_column, tile_row, tile_data FROM tiles").fetchone()
-        self.assertEqual(row, (10, 840, 1023 - 380, b"PNG"))
+        self.assertEqual(row, (10, 840, 1023 - 380, png(b"tile")))
         meta = dict(self.conn.execute("SELECT name, value FROM metadata"))
         self.assertEqual(meta["format"], "png")
         for key in ("name", "minzoom", "maxzoom", "bounds", "attribution"):
@@ -80,9 +85,9 @@ class MbtilesTest(DbCase):
 
     def test_resume_skips_existing(self):
         tiles = [(10, 1, 1), (10, 2, 1)]
-        self.run_fetch(tiles, lambda url: b"a")
+        self.run_fetch(tiles, lambda url: png(b"a"))
         calls = []
-        self.run_fetch(tiles + [(10, 3, 1)], lambda url: calls.append(url) or b"b")
+        self.run_fetch(tiles + [(10, 3, 1)], lambda url: calls.append(url) or png(b"b"))
         self.assertEqual(len(calls), 1)
         self.assertIn("/10/3/1.png", calls[0])
 
@@ -108,14 +113,14 @@ class MbtilesTest(DbCase):
             n.append(1)
             if len(n) < 3:
                 raise OSError("x")
-            return b"ok"
+            return png(b"ok")
 
         self.run_fetch([(10, 1, 1)], flaky)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM tiles").fetchone()[0], 1)
 
     def test_rate_limit_sleeps(self):
         slept = []
-        self.run_fetch([(10, i, 1) for i in range(4)], lambda url: b"x",
+        self.run_fetch([(10, i, 1) for i in range(4)], lambda url: png(b"x"),
                        rate=2.0, sleep=slept.append)
         self.assertTrue(slept)
         self.assertGreaterEqual(sum(slept), 1.5)
@@ -135,7 +140,7 @@ class PolitenessTest(DbCase):
             calls.append(1)
             if len(calls) == 1:
                 raise http_error(429, "42")
-            return b"x"
+            return png(b"x")
 
         self.run_fetch([(10, 1, 1)], f, rate=1000.0, sleep=slept.append)
         self.assertIn(42.0, slept)
@@ -149,7 +154,7 @@ class PolitenessTest(DbCase):
             calls.append(1)
             if len(calls) == 1:
                 raise http_error(503, "99999")
-            return b"x"
+            return png(b"x")
 
         self.run_fetch([(10, 1, 1)], f, sleep=slept.append)
         self.assertEqual(max(slept), 600.0)
@@ -184,7 +189,7 @@ class PolitenessTest(DbCase):
         def f(url):
             calls.append(url)
             if len(calls) <= 2:
-                return b"ok"
+                return png(b"ok")
             raise http_error(429)
 
         tiles = [(10, i, 1) for i in range(1, 40)]
@@ -202,11 +207,57 @@ class PolitenessTest(DbCase):
             n.append(1)
             if len(n) % 2:
                 raise OSError("blip")
-            return b"x"
+            return png(b"x")
 
         res = self.run_fetch([(10, i, 1) for i in range(1, 10)], f)
         self.assertFalse(res[4])
         self.assertEqual(res[0], 9)
+
+
+class NotPngTest(DbCase):
+    PORTAL = b"<html><body>Please log in to the Wi-Fi</body></html>"
+
+    def test_png_signature(self):
+        self.assertEqual(ft.PNG_SIGNATURE, b"\x89PNG\r\n\x1a\n")
+
+    def test_html_reply_is_not_stored_and_counts_as_failed(self):
+        attempts = []
+        logged = []
+
+        def portal(url):
+            attempts.append(url)
+            return self.PORTAL
+
+        res = ft.fetch_all(self.conn, [(10, 1, 1)], "http://x/{z}/{x}/{y}.png", portal,
+                           1000.0, lambda s: None, log=logged.append)
+        stored, missing, failed, skipped, aborted = res
+        self.assertEqual((stored, missing, failed), (0, 0, 1))
+        self.assertEqual(len(attempts), ft.RETRIES)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM tiles").fetchone()[0], 0)
+        self.assertTrue(any("captive portal" in m for m in logged))
+
+    def test_truncated_signature_is_rejected(self):
+        res = self.run_fetch([(10, 1, 1)], lambda url: ft.PNG_SIGNATURE[:4])
+        self.assertEqual(res[2], 1)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM tiles").fetchone()[0], 0)
+
+    def test_html_replies_trip_the_circuit_breaker(self):
+        calls = []
+
+        def f(url):
+            calls.append(url)
+            return png(b"ok") if len(calls) <= 2 else self.PORTAL
+
+        res = self.run_fetch([(10, i, 1) for i in range(1, 40)], f)
+        stored, missing, failed, skipped, aborted = res
+        self.assertTrue(aborted)
+        self.assertEqual(stored, 2)
+        self.assertEqual(len(calls), 2 + ft.MAX_CONSECUTIVE_FAILURES)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM tiles").fetchone()[0], 2)
+
+    def test_404_still_stores_nothing_without_failing(self):
+        res = self.run_fetch([(10, 1, 1)], lambda url: None)
+        self.assertEqual((res[1], res[2]), (1, 0))
 
 
 class UrlTest(unittest.TestCase):

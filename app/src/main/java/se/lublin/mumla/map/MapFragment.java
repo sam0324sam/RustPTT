@@ -30,7 +30,6 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import org.osmdroid.config.Configuration;
 import org.osmdroid.config.IConfigurationProvider;
-import org.osmdroid.tileprovider.MapTileProviderArray;
 import org.osmdroid.tileprovider.MapTileProviderBase;
 import org.osmdroid.tileprovider.modules.IArchiveFile;
 import org.osmdroid.tileprovider.modules.MBTilesFileArchive;
@@ -143,7 +142,13 @@ public class MapFragment extends Fragment {
     private final Map<String, PersonView> views = new HashMap<>();
     /** Tracks the user switched off; memory only. */
     private final Set<String> hiddenTracks = new HashSet<>();
+    /** The book's people as of the last book change; the tick reuses it instead of copying again. */
+    private List<LocationBook.Person> people = List.of();
     private final Runnable onBookChanged = () -> render(true);
+    /**
+     * Ages and presence move with the clock: re-check them every second, but redraw the map only
+     * when a label or colour actually changed. The countdown is just the button's text.
+     */
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
@@ -281,7 +286,11 @@ public class MapFragment extends Fragment {
                     return;
                 }
                 mapView.setTileProvider(tileProvider(app, TOPO_SOURCE, topo));
-                TilesOverlay pistes = new TilesOverlay(tileProvider(app, SNOW_SOURCE, snow), app);
+                MapTileProviderBase pistesProvider = tileProvider(app, SNOW_SOURCE, snow);
+                // setTileProvider wires this only for the base layer; without it a piste tile
+                // that finishes loading would not show until something else redraws the map.
+                pistesProvider.getTileRequestCompleteHandlers().add(mapView.getTileRequestCompleteHandler());
+                TilesOverlay pistes = new TilesOverlay(pistesProvider, app);
                 pistes.setLoadingBackgroundColor(Color.TRANSPARENT);
                 pistes.setLoadingLineColor(Color.TRANSPARENT);
                 mapView.getOverlays().add(0, pistes);
@@ -305,8 +314,10 @@ public class MapFragment extends Fragment {
         modules.add(cache);
         approximater.addProvider(cache);
         modules.add(approximater);
-        modules.add(new MapTileDownloader(source, new SqlTileWriter(), new NetworkAvailabliltyCheck(app)));
-        return new MapTileProviderArray(source, receiver, modules.toArray(new MapTileModuleProviderBase[0]));
+        NetworkAvailabliltyCheck network = new NetworkAvailabliltyCheck(app);
+        modules.add(new MapTileDownloader(source, new SqlTileWriter(), network));
+        return new DowngradeAwareTileProvider(source, receiver,
+                modules.toArray(new MapTileModuleProviderBase[0]), network);
     }
 
     /**
@@ -331,16 +342,22 @@ public class MapFragment extends Fragment {
     // ---- Members ----
 
     /**
-     * @param dataChanged the book changed: also refresh tracks and accuracy circles; otherwise only
-     *                    the time-dependent parts (colour, age text, track visibility).
+     * Updates the overlays and redraws the map only if something visible changed.
+     *
+     * @param dataChanged the book changed: re-read it and also refresh tracks and accuracy circles;
+     *                    otherwise only the time-dependent parts (colour, age text, track visibility).
      */
     private void render(boolean dataChanged) {
         if (mapView == null) return;
+        if (dataChanged) {
+            people = MapState.get().book().people();
+        }
+        boolean changed = dataChanged;
         long now = System.currentTimeMillis();
         ZoneId zone = ZoneId.systemDefault();
         Set<String> present = new HashSet<>();
         List<GeoPoint> positions = new ArrayList<>();
-        for (LocationBook.Person p : MapState.get().book().people()) {
+        for (LocationBook.Person p : people) {
             Mumble.RustpttFix fix = p.lastFix();
             if (fix == null) continue;
             present.add(p.name());
@@ -365,6 +382,7 @@ public class MapFragment extends Fragment {
                 pv.marker.setAnchor(0.5f, icon.anchorV());
                 pv.iconColor = color;
                 pv.iconText = text;
+                changed = true;
             }
             pv.accuracy.getFillPaint().setColor((color & 0x00FFFFFF) | 0x30000000);
             pv.accuracy.getOutlinePaint().setColor((color & 0x00FFFFFF) | 0x90000000);
@@ -382,8 +400,15 @@ public class MapFragment extends Fragment {
                 pv.track.setPoints(trackPoints);
                 pv.trackSize = trackPoints.size();
             }
-            pv.accuracy.setEnabled(pv.hasAccuracy);
-            pv.track.setEnabled(!hiddenTracks.contains(p.name()) && pv.trackSize >= 2);
+            if (pv.accuracy.isEnabled() != pv.hasAccuracy) {
+                pv.accuracy.setEnabled(pv.hasAccuracy);
+                changed = true;
+            }
+            boolean showTrack = !hiddenTracks.contains(p.name()) && pv.trackSize >= 2;
+            if (pv.track.isEnabled() != showTrack) {
+                pv.track.setEnabled(showTrack);
+                changed = true;
+            }
         }
         for (Iterator<Map.Entry<String, PersonView>> it = views.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, PersonView> e = it.next();
@@ -392,13 +417,17 @@ public class MapFragment extends Fragment {
                 accuracyLayer.remove(e.getValue().accuracy);
                 trackLayer.remove(e.getValue().track);
                 it.remove();
+                changed = true;
             }
         }
         if (!fittedToPeople && !positions.isEmpty()) {
             fittedToPeople = true;
             fitTo(positions);
+            changed = true;
         }
-        mapView.invalidate();
+        if (changed) {
+            mapView.invalidate();
+        }
     }
 
     private PersonView createPersonView(String name) {
