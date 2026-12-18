@@ -259,4 +259,53 @@
     <string name="pref_uploading_log">Uploading debug log…</string>
     <string name="pref_check_update_now">Check for Update Now</string>
     <string name="pref_check_update_now_sum">Ask the server for a newer APK (join a channel first)</string>
+
+    <!-- Phone map -->
+    <string name="drawer_map">Map</string>
+    <string name="map_attribution" translatable="false">© OpenStreetMap contributors · OpenTopoMap (CC-BY-SA) · OpenSnowMap (CC-BY-SA)</string>
+    <string name="map_locate_now">Locate now</string>
+    <string name="map_locate_now_cooldown">Locate now (%d)</string>
+    <string name="map_locate_now_sent">Asked everyone to report their position</string>
+    <string name="map_locate_now_failed">Not connected, could not send</string>
+    <string name="map_tracks">Tracks</string>
+    <string name="map_tracks_title">Today\'s tracks</string>
+    <string name="map_tracks_empty">No members on the map yet</string>
+    <string name="map_snippet">Battery %1$s · %2$s</string>
+    <string name="map_snippet_offline">Battery %1$s · %2$s · Offline</string>
+    <string name="map_battery_pct">%d%%</string>
+    <string name="map_unknown">—</string>
+    <string name="map_age_just_now">just now</string>
+    <plurals name="map_age_minutes">
+        <item quantity="one">%d minute ago</item>
+        <item quantity="other">%d minutes ago</item>
+    </plurals>
+    <plurals name="map_age_hours">
+        <item quantity="one">%d hour ago</item>
+        <item quantity="other">%d hours ago</item>
+    </plurals>
+    <string name="map_age_with_clock">%1$s (%2$s)</string>
+    <string name="map_online">Online</string>
+    <string name="map_offline">Offline</string>
+    <string name="map_yes">Yes</string>
+    <string name="map_no">No</string>
+    <string name="map_detail_line">%1$s: %2$s</string>
+    <string name="map_detail_status">Status</string>
+    <string name="map_detail_battery">Battery</string>
+    <string name="map_detail_charging">Charging</string>
+    <string name="map_detail_transport">Transport</string>
+    <string name="map_detail_rtt">RTT TCP / UDP</string>
+    <string name="map_detail_rtt_value">%1$s / %2$s</string>
+    <string name="map_detail_ms">%d ms</string>
+    <string name="map_detail_heartbeat">Heartbeat interval</string>
+    <string name="map_detail_seconds">%d s</string>
+    <string name="map_detail_last_seen">Last heartbeat</string>
+    <string name="map_detail_fix_time">Position time</string>
+    <string name="map_detail_source">Source</string>
+    <string name="map_detail_accuracy">Accuracy</string>
+    <string name="map_detail_meters">±%d m</string>
+    <string name="map_detail_no_health">No health report yet</string>
+    <string name="map_source_gps">GPS</string>
+    <string name="map_source_coarse">Coarse (network)</string>
+    <string name="map_source_last_known">Last known</string>
+    <string name="map_source_wifi">Wi-Fi, stationary</string>
 </resources>

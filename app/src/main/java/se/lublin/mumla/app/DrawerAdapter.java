@@ -28,6 +28,7 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import se.lublin.mumla.R;
+import se.lublin.mumla.service.DeviceRole;
 
 /**
  * Created by andrew on 01/08/13.
@@ -50,6 +51,8 @@ public class DrawerAdapter extends ArrayAdapter<DrawerAdapter.DrawerRow> {
     public static final int ITEM_FAVOURITES = 6;
     public static final int HEADER_GENERAL = 9;
     public static final int ITEM_SETTINGS = 10;
+    /** Phone only; radios never see the map. */
+    public static final int ITEM_MAP = 11;
 
     private static final int HEADER_TYPE = 0;
     private static final int ITEM_TYPE = 1;
@@ -89,6 +92,9 @@ public class DrawerAdapter extends ArrayAdapter<DrawerAdapter.DrawerRow> {
         add(new DrawerAdapter.DrawerHeader(HEADER_SERVERS, context.getString(R.string.drawer_header_servers)));
         add(new DrawerAdapter.DrawerItem(ITEM_FAVOURITES, context.getString(R.string.drawer_favorites), R.drawable.ic_action_favourite_on));
         add(new DrawerAdapter.DrawerHeader(HEADER_GENERAL, context.getString(R.string.general)));
+        if (DeviceRole.current(context) == DeviceRole.PHONE) {
+            add(new DrawerAdapter.DrawerItem(ITEM_MAP, context.getString(R.string.drawer_map), R.drawable.ic_action_map));
+        }
         add(new DrawerAdapter.DrawerItem(ITEM_SETTINGS, context.getString(R.string.action_settings), R.drawable.ic_action_settings));
     }
 

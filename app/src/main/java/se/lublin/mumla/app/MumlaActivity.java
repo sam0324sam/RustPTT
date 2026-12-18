@@ -92,10 +92,12 @@ import se.lublin.mumla.db.DatabaseCertificate;
 import se.lublin.mumla.db.DatabaseProvider;
 import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
+import se.lublin.mumla.map.MapFragment;
 import se.lublin.mumla.preference.MumlaCertificateGenerateTask;
 import se.lublin.mumla.preference.SettingsActivity;
 import se.lublin.mumla.servers.FavouriteServerListFragment;
 import se.lublin.mumla.servers.ServerEditFragment;
+import se.lublin.mumla.service.DeviceRole;
 import se.lublin.mumla.service.IMumlaService;
 import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.telemetry.TelemetryStore;
@@ -264,7 +266,10 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             if (isFinishing() || isDestroyed()) {
                 return;
             }
-            loadDrawerFragment(DrawerAdapter.ITEM_SERVER);
+            // A reconnect must not throw the user off the map; it resubscribes by itself.
+            if (!(getSupportFragmentManager().findFragmentById(R.id.content_frame) instanceof MapFragment)) {
+                loadDrawerFragment(DrawerAdapter.ITEM_SERVER);
+            }
 
             if (mDrawerAdapter != null) {
                 mDrawerAdapter.notifyDataSetChanged();
@@ -890,6 +895,13 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 Intent prefIntent = new Intent(this, SettingsActivity.class);
                 startActivity(prefIntent);
                 return;
+            case DrawerAdapter.ITEM_MAP:
+                // Phone only; opens without a connection and shows what the location book holds.
+                if (DeviceRole.current(this) != DeviceRole.PHONE) {
+                    return;
+                }
+                fragmentClass = MapFragment.class;
+                break;
             default:
                 return;
         }

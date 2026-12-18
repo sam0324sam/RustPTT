@@ -211,4 +211,50 @@
     <string name="pref_uploading_log">正在上傳除錯日誌…</string>
     <string name="pref_check_update_now">立即檢查更新</string>
     <string name="pref_check_update_now_sum">進入頻道後向伺服器檢查最新 APK 版本</string>
+
+    <!-- Phone map -->
+    <string name="drawer_map">地圖</string>
+    <string name="map_locate_now">馬上定位</string>
+    <string name="map_locate_now_cooldown">馬上定位（%d）</string>
+    <string name="map_locate_now_sent">已要求所有人馬上回報位置</string>
+    <string name="map_locate_now_failed">未連線，無法送出</string>
+    <string name="map_tracks">軌跡</string>
+    <string name="map_tracks_title">今天的軌跡</string>
+    <string name="map_tracks_empty">地圖上還沒有成員</string>
+    <string name="map_snippet">電量 %1$s · %2$s</string>
+    <string name="map_snippet_offline">電量 %1$s · %2$s · 離線</string>
+    <string name="map_battery_pct">%d%%</string>
+    <string name="map_unknown">—</string>
+    <string name="map_age_just_now">剛剛</string>
+    <plurals name="map_age_minutes">
+        <item quantity="other">%d 分鐘前</item>
+    </plurals>
+    <plurals name="map_age_hours">
+        <item quantity="other">%d 小時前</item>
+    </plurals>
+    <string name="map_age_with_clock">%1$s（%2$s）</string>
+    <string name="map_online">在線</string>
+    <string name="map_offline">離線</string>
+    <string name="map_yes">是</string>
+    <string name="map_no">否</string>
+    <string name="map_detail_line">%1$s：%2$s</string>
+    <string name="map_detail_status">狀態</string>
+    <string name="map_detail_battery">電量</string>
+    <string name="map_detail_charging">充電中</string>
+    <string name="map_detail_transport">傳輸</string>
+    <string name="map_detail_rtt">往返延遲 TCP／UDP</string>
+    <string name="map_detail_rtt_value">%1$s／%2$s</string>
+    <string name="map_detail_ms">%d 毫秒</string>
+    <string name="map_detail_heartbeat">心跳間隔</string>
+    <string name="map_detail_seconds">%d 秒</string>
+    <string name="map_detail_last_seen">最後心跳</string>
+    <string name="map_detail_fix_time">定位時間</string>
+    <string name="map_detail_source">來源</string>
+    <string name="map_detail_accuracy">誤差</string>
+    <string name="map_detail_meters">±%d 公尺</string>
+    <string name="map_detail_no_health">尚無健康回報</string>
+    <string name="map_source_gps">GPS</string>
+    <string name="map_source_coarse">粗略（網路）</string>
+    <string name="map_source_last_known">最後已知</string>
+    <string name="map_source_wifi">Wi-Fi 靜止</string>
 </resources>
