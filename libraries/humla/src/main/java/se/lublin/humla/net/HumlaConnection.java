@@ -124,6 +124,15 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     private volatile HumlaUDP mUDP;
     private volatile long mPendingRxMixerHandle = 0L;
     private ScheduledFuture<?> mPingTask;
+
+    /** Told when the next TCP heartbeat is expected, so location fixes can be timed to ride it. */
+    public interface HeartbeatListener {
+        /** @param elapsedRealtimeMs {@link SystemClock#elapsedRealtime()} of the expected next heartbeat */
+        void onNextHeartbeat(long elapsedRealtimeMs, int intervalS);
+    }
+
+    private volatile HeartbeatListener mHeartbeatListener;
+    private volatile RustpttPingAttacher mRustpttAttacher;
     private ScheduledFuture<?> mProbeTask;
     private ScheduledFuture<?> mVoiceUdpIdleTask;
     private final TransportController mTransport = new TransportController();
@@ -191,6 +200,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
                     KeepaliveLog.onSessionStart("synced interval=" + interval + "s standby=" + mTransport.isTcpStandby());
                     if (mPingExecutorService != null && !mPingExecutorService.isShutdown()) {
                         mPingTask = mPingExecutorService.scheduleWithFixedDelay(mPingRunnable, 0, interval, TimeUnit.SECONDS);
+                        notifyNextHeartbeat(interval * 1000L, interval);
                         Log.i(TAG, "Started keepalive ping scheduler (interval=" + interval + "s)");
                     }
                 } catch (RejectedExecutionException e) {
@@ -285,6 +295,10 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
         @Override
         public void messagePing(Mumble.Ping msg) {
+            RustpttPingAttacher attacher = mRustpttAttacher;
+            if (attacher != null) {
+                attacher.onPong(msg);
+            }
             mAwaitingTcpPong = false;
             mConsecutiveMissedTcpPings.set(0);
             mLastPongToken.incrementAndGet();
@@ -346,6 +360,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             }
 
             mLastPingTickMs = SystemClock.elapsedRealtime();
+            notifyNextHeartbeat(mPingIntervalSeconds * 1000L, mPingIntervalSeconds);
             KeepaliveLog.onPingTick(mPingIntervalSeconds, mTransport.isTcpStandby(), shouldForceTCP(),
                     mAwaitingTcpPong ? mConsecutiveMissedTcpPings.get() + 1 : mConsecutiveMissedTcpPings.get());
 
@@ -445,7 +460,44 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         pb.setUdpPingVar(mUdpRttVarUs.get() / 1000.0f);
         pb.setTcpPingAvg(mTcpRttAvgUs.get() / 1000.0f);
         pb.setTcpPingVar(mTcpRttVarUs.get() / 1000.0f);
+        RustpttPingAttacher attacher = mRustpttAttacher;
+        if (attacher != null) {
+            attacher.attach(pb);
+        }
         sendTCPMessage(pb.build(), HumlaTCPMessageType.Ping);
+    }
+
+    /** Best effort: the next heartbeat is expected delayMs from now. */
+    private void notifyNextHeartbeat(long delayMs, int intervalS) {
+        HeartbeatListener l = mHeartbeatListener;
+        if (l != null) {
+            l.onNextHeartbeat(SystemClock.elapsedRealtime() + delayMs, intervalS);
+        }
+    }
+
+    public void setRustpttPayloadProvider(RustpttPingPayloadProvider provider) {
+        mRustpttAttacher = provider != null ? new RustpttPingAttacher(provider) : null;
+    }
+
+    public void setHeartbeatListener(HeartbeatListener listener) {
+        mHeartbeatListener = listener;
+    }
+
+    /** Sends a TCP Ping (with any queued RustPTT payload) right now, on the ping thread. */
+    public void sendTcpPingNow() {
+        ScheduledExecutorService executor = mPingExecutorService;
+        if (executor == null || executor.isShutdown()) {
+            return;
+        }
+        try {
+            executor.execute(() -> {
+                if (mConnected && mSynchronized) {
+                    sendTcpPingPacket(getElapsed());
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            Log.w(TAG, "sendTcpPingNow rejected, in \"shutdown\"? ", e);
+        }
     }
 
     private void notifyWarningOnMain(final String warning) {
@@ -634,6 +686,10 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         mTransport.resetForNewConnection();
         mAwaitingTcpPong = false;
         mConsecutiveMissedTcpPings.set(0);
+        RustpttPingAttacher attacher = mRustpttAttacher;
+        if (attacher != null) {
+            attacher.reset();
+        }
         mStartTimestamp = System.nanoTime();
         mPingExecutorService = Executors.newSingleThreadScheduledExecutor();
     }
@@ -811,6 +867,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
                 long initialDelayMs = Math.max(0L, Math.min(clamped * 1000L, clamped * 1000L - sinceLastMs));
                 mPingTask = mPingExecutorService.scheduleWithFixedDelay(
                         mPingRunnable, initialDelayMs, clamped * 1000L, TimeUnit.MILLISECONDS);
+                notifyNextHeartbeat(initialDelayMs, clamped);
             } catch (RejectedExecutionException e) {
                 Log.w(TAG, "Failed to reschedule ping task", e);
             }
