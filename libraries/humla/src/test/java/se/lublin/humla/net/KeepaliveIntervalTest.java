@@ -7,8 +7,12 @@ import static org.junit.Assert.assertTrue;
 
 public class KeepaliveIntervalTest {
 
-    /** RustPTT-Server deploy default (mumble-server.ini timeout=300). */
-    private static final int SERVER_TIMEOUT_SECONDS = 300;
+    /**
+     * Minimum server timeout supported by cellular TCP standby. The 120s base interval is used before
+     * (or without) a keepalive probe reporting the real timeout, so it must survive here; RustPTT-Server
+     * defaults to 600.
+     */
+    private static final int SERVER_TIMEOUT_SECONDS = 270;
 
     @Test
     public void tcpStandbyIntervalIsNotClampedAway() {

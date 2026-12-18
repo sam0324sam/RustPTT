@@ -22,6 +22,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.telephony.TelephonyManager;
 import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -65,6 +66,8 @@ import se.lublin.humla.model.WhisperTarget;
 import se.lublin.humla.model.WhisperTargetList;
 import se.lublin.humla.net.HumlaConnection;
 import se.lublin.humla.net.HumlaTCPMessageType;
+import se.lublin.humla.net.KeepaliveLog;
+import se.lublin.humla.net.KeepaliveTuner;
 import se.lublin.humla.net.HumlaUDPMessageType;
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.humla.protocol.AudioHandler;
@@ -152,6 +155,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     private volatile boolean mLocalTalking = false;
     private static final long VOICE_WIFI_BOOST_HOLD_MS = 5000L;
     private Handler mHandler;
+    private KeepaliveTuner mKeepaliveTuner;
     private HumlaCallbacks mCallbacks;
 
     private volatile HumlaConnection mConnection;
@@ -278,16 +282,59 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         if (wifiOnly) {
             return HumlaConnection.PING_INTERVAL_WIFI_SECONDS;
         }
-        return shouldUseCellularTcpStandby(false)
-                ? HumlaConnection.PING_INTERVAL_CELLULAR_TCP_STANDBY_SECONDS
-                : HumlaConnection.PING_INTERVAL_CELLULAR_SECONDS;
+        if (!shouldUseCellularTcpStandby(false)) {
+            return HumlaConnection.PING_INTERVAL_CELLULAR_SECONDS;
+        }
+        KeepaliveTuner tuner = mKeepaliveTuner;
+        return tuner != null
+                ? tuner.mainIntervalS(cellularNetworkKey(), serverKey())
+                : HumlaConnection.PING_INTERVAL_CELLULAR_TCP_STANDBY_SECONDS;
     }
 
     private void applyTransportKeepalivePolicy(HumlaConnection conn) {
         boolean wifiOnly = isActiveNetworkWifiOnly();
+        boolean standby = shouldUseCellularTcpStandby(wifiOnly);
+        KeepaliveLog.event("NETWORK " + (wifiOnly ? "wifi" : "cellular " + cellularNetworkKey()));
         // Standby first so the longer interval never runs while UDP still needs its 25s NAT keepalive.
-        conn.setTcpStandby(shouldUseCellularTcpStandby(wifiOnly));
+        conn.setTcpStandby(standby);
         conn.setPingIntervalSeconds(resolveOptimalPingIntervalSeconds(wifiOnly));
+        updateKeepaliveTuner(conn, standby);
+    }
+
+    /** Learns the carrier's NAT idle limit while idling in cellular TCP standby (see KeepaliveTuner). */
+    private void updateKeepaliveTuner(HumlaConnection conn, boolean standby) {
+        KeepaliveTuner tuner = mKeepaliveTuner;
+        if (tuner == null) {
+            return;
+        }
+        if (standby && conn.isSynchronized()) {
+            tuner.start(conn, cellularNetworkKey(), serverKey());
+        } else {
+            tuner.stop();
+        }
+    }
+
+    /** Carrier the phone is registered on (MCC-MNC); roaming is learned separately per home SIM. */
+    private String cellularNetworkKey() {
+        try {
+            TelephonyManager tm = (TelephonyManager) getSystemService(TELEPHONY_SERVICE);
+            if (tm != null) {
+                String op = tm.getNetworkOperator();
+                String key = op == null || op.isEmpty() ? "unknown" : op;
+                if (tm.isNetworkRoaming()) {
+                    String sim = tm.getSimOperator();
+                    key += "/roam/" + (sim == null || sim.isEmpty() ? "unknown" : sim);
+                }
+                return key;
+            }
+        } catch (Exception ignored) {
+        }
+        return "unknown";
+    }
+
+    private String serverKey() {
+        Server server = mServer;
+        return server != null ? server.getHost() + ":" + server.getPort() : "unknown";
     }
 
     private void updateActiveConnectionPingInterval() {
@@ -422,6 +469,19 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     @Override
     public void onCreate() {
         super.onCreate();
+        KeepaliveLog.init(this);
+        final SharedPreferences keepalivePrefs = getSharedPreferences("humla_keepalive", MODE_PRIVATE);
+        mKeepaliveTuner = new KeepaliveTuner(new KeepaliveTuner.Store() {
+            @Override
+            public String load(String key) {
+                return keepalivePrefs.getString(key, null);
+            }
+
+            @Override
+            public void save(String key, String value) {
+                keepalivePrefs.edit().putString(key, value).apply();
+            }
+        }, () -> mHandler.post(this::updateActiveConnectionPingInterval));
         PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
         mWakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Humla:HumlaService");
         mWakeLock.setReferenceCounted(false);
@@ -540,6 +600,9 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     @Override
     public void onDestroy() {
         super.onDestroy();
+        if (mKeepaliveTuner != null) {
+            mKeepaliveTuner.stop();
+        }
         cancelPendingReconnect(true);
         mHandler.removeCallbacksAndMessages(null);
 
@@ -596,6 +659,9 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             // Stop pending reconnect callbacks without wiping exponential backoff delay;
             // delay is reset only upon successful synchronization, network restoration, or user cancel.
             cancelPendingReconnect(false);
+            if (mKeepaliveTuner != null) {
+                mKeepaliveTuner.stop();
+            }
             if (mConnection != null) {
                 mConnection.detachListener();
                 mConnection.disconnect();
@@ -690,6 +756,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         mConnectionState = ConnectionState.CONNECTED;
 
         Log.v(TAG, "Connected");
+        updateKeepaliveTuner(mConnection, mConnection.isTcpStandby());
         if (mWakeLock != null && !mWakeLock.isHeld()) {
             // Brief 10s wake window for initial channel join; active voice bursts manage WakeLock on-demand.
             mWakeLock.acquire(10_000L);
@@ -736,6 +803,17 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     public void onConnectionDisconnected(HumlaException e) {
         mAutoJoinGeneration++;
         mPendingAutoJoinChannel = LastChannelPolicy.NONE;
+        KeepaliveLog.event("DISCONNECTED "
+                + (e != null ? e.getReason().name() + ": " + e.getMessage() : "by user"));
+        HumlaConnection droppedConn = mConnection;
+        if (mKeepaliveTuner != null) {
+            mKeepaliveTuner.stop();
+            // Two missed pongs while idling in cellular TCP standby: the carrier NAT may have expired the flow.
+            if (e != null && e.getReason() == HumlaException.HumlaDisconnectReason.PING_TIMEOUT
+                    && droppedConn != null && droppedConn.isTcpStandby()) {
+                mKeepaliveTuner.onMainDropped(cellularNetworkKey(), droppedConn.getPingIntervalSeconds());
+            }
+        }
         if (e != null) {
             Log.e(TAG, "Connection lost: " + e.getMessage() + " (reason: " + e.getReason().name() + ")");
             mConnectionState = ConnectionState.CONNECTION_LOST;

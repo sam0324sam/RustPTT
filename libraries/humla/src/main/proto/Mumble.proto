@@ -69,6 +69,12 @@ message Ping {
 	optional float tcp_ping_avg = 10;
 	// TCP ping variance.
 	optional float tcp_ping_var = 11;
+
+	// RustPTT extension (RustPTT-Server): marks a keepalive probe connection that never
+	// authenticates and only exchanges probe pings.
+	optional bool rustptt_probe = 100;
+	// RustPTT extension: server inactivity timeout in seconds, sent in probe replies.
+	optional uint32 rustptt_timeout_s = 101;
 }
 
 // Sent by the server when it rejects the user connection.

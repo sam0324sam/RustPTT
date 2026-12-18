@@ -19,6 +19,7 @@ package se.lublin.humla.net;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import com.google.protobuf.ByteString;
@@ -62,19 +63,21 @@ import se.lublin.humla.util.HumlaException;
 
 public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP.UDPConnectionListener {
     private static final String TAG = HumlaConnection.class.getName();
-    // Paired with NAS RustPTT-Server timeout=300s (stock Murmur at timeout=75s still works for the 45s/25s modes,
-    // but cellular TCP standby needs timeout >= 250s):
+    // Paired with RustPTT-Server timeout=600s (stock Murmur at timeout=75s still works for the 45s/25s modes,
+    // but cellular TCP standby needs timeout >= 270s):
     // - Wi-Fi (45s): clears Qualcomm's 15s Wi-Fi active-tail timer (~66% radio sleep vs ~4% at 16s)
     // - Cellular (25s): preserves carrier 4G UDP NAT mappings (~30s) while allowing RRC_IDLE sleep
     public static final int PING_INTERVAL_WIFI_SECONDS = 45;
     public static final int PING_INTERVAL_CELLULAR_SECONDS = 25;
-    // Cellular TCP standby (RustPTT-Server timeout=300s): UDP is not kept alive, so only the carrier's
-    // TCP CGNAT mapping (typically several minutes) has to survive. 120s cuts LTE RRC wakeups ~5x vs 25s
-    // while 2 missed pings (240s) still stay under the server's 300s inactivity timeout.
+    // Cellular TCP standby: UDP is not kept alive, so only the carrier's TCP CGNAT mapping (typically
+    // several minutes) has to survive. 120s is the safe starting point (~5x fewer LTE RRC wakeups than 25s,
+    // 2 missed pings = 240s < 270s minimum server timeout); KeepaliveTuner then learns a longer interval
+    // per carrier, capped at (serverTimeout - 30) / 2 = 285s on RustPTT-Server's default 600s.
     public static final int PING_INTERVAL_CELLULAR_TCP_STANDBY_SECONDS = 120;
     public static final int PING_INTERVAL_SECONDS = PING_INTERVAL_CELLULAR_SECONDS;
     static final int MIN_PING_INTERVAL_SECONDS = 10;
-    static final int MAX_PING_INTERVAL_SECONDS = 180;
+    // Learned cellular standby intervals (KeepaliveLearner) are further capped by the server timeout.
+    static final int MAX_PING_INTERVAL_SECONDS = 600;
     private static final int MAX_MISSED_TCP_PINGS = 2;
     /** Return to cellular TCP standby after 10 seconds with no TX/RX voice activity. */
     static final long VOICE_UDP_IDLE_TIMEOUT_SECONDS = 10L;
@@ -136,6 +139,10 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     private volatile boolean mAwaitingTcpPong = false;
     private final AtomicInteger mConsecutiveMissedTcpPings = new AtomicInteger(0);
     private final AtomicLong mLastPongToken = new AtomicLong(0);
+    /** Notified on every TCP pong; see {@link #pingMainAndAwaitPong(long)}. */
+    private final Object mPongMonitor = new Object();
+    /** elapsedRealtime of the last scheduled keepalive tick, or 0 before the first. */
+    private volatile long mLastPingTickMs = 0L;
 
     // Core metrics (hot-path lock-free counters / EMA)
     private volatile long mLastUDPPing;
@@ -181,6 +188,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             synchronized (HumlaConnection.this) {
                 try {
                     int interval = mPingIntervalSeconds;
+                    KeepaliveLog.onSessionStart("synced interval=" + interval + "s standby=" + mTransport.isTcpStandby());
                     if (mPingExecutorService != null && !mPingExecutorService.isShutdown()) {
                         mPingTask = mPingExecutorService.scheduleWithFixedDelay(mPingRunnable, 0, interval, TimeUnit.SECONDS);
                         Log.i(TAG, "Started keepalive ping scheduler (interval=" + interval + "s)");
@@ -280,6 +288,9 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             mAwaitingTcpPong = false;
             mConsecutiveMissedTcpPings.set(0);
             mLastPongToken.incrementAndGet();
+            synchronized (mPongMonitor) {
+                mPongMonitor.notifyAll();
+            }
 
             mCryptState.setRemoteStats(msg.getGood(), msg.getLate(), msg.getLost(), msg.getResync());
             syncNativeUdpStats();
@@ -288,6 +299,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             long elapsed = getElapsed();
             long rttUs = Math.max(0L, elapsed - msg.getTimestamp());
             mLastTCPPing = rttUs;
+            KeepaliveLog.onPong(rttUs);
             mTcpPingCount.incrementAndGet();
             updateRttEma(mTcpRttAvgUs, mTcpRttVarUs, rttUs);
 
@@ -332,6 +344,10 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             if (!mConnected || !mSynchronized) {
                 return;
             }
+
+            mLastPingTickMs = SystemClock.elapsedRealtime();
+            KeepaliveLog.onPingTick(mPingIntervalSeconds, mTransport.isTcpStandby(), shouldForceTCP(),
+                    mAwaitingTcpPong ? mConsecutiveMissedTcpPings.get() + 1 : mConsecutiveMissedTcpPings.get());
 
             // TCP Ping Watchdog: detect half-open/zombie TCP sockets across Wi-Fi/4G handoffs
             if (mAwaitingTcpPong) {
@@ -495,6 +511,67 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     }
 
     /**
+     * Sends an extra TCP ping on the main connection and waits for the next pong. This is the
+     * control sample for a keepalive probe check: if the main connection answers but the probe
+     * does not, the probe's NAT entry expired; if neither answers, the network itself is bad.
+     * Blocking; call only from a background thread (never the ping executor or main thread).
+     *
+     * @return round-trip time in milliseconds, or -1 if no pong arrived within the timeout.
+     */
+    public long pingMainAndAwaitPong(long timeoutMs) throws InterruptedException {
+        ScheduledExecutorService executor = mPingExecutorService;
+        if (!mConnected || !mSynchronized || executor == null || executor.isShutdown()) {
+            return -1L;
+        }
+        final long baselineToken = mLastPongToken.get();
+        final long start = SystemClock.elapsedRealtime();
+        try {
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (mConnected && mSynchronized) {
+                        sendTcpPingPacket(getElapsed());
+                    }
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            return -1L;
+        }
+        synchronized (mPongMonitor) {
+            while (mLastPongToken.get() == baselineToken) {
+                long left = start + timeoutMs - SystemClock.elapsedRealtime();
+                if (left <= 0) {
+                    return -1L;
+                }
+                mPongMonitor.wait(left);
+            }
+        }
+        return SystemClock.elapsedRealtime() - start;
+    }
+
+    /**
+     * Opens a keepalive probe connection to the current server.
+     *
+     * @return the probe, or null if not connected, connected over Tor, or the server does not
+     *         support probing (stock Mumble).
+     * @throws IOException if the server could not be reached.
+     */
+    KeepaliveProbe openKeepaliveProbe(int timeoutMs) throws IOException {
+        String host = mHost;
+        int port = mPort;
+        if (!mConnected || !mSynchronized || host == null || port <= 0 || mTransport.isUseTor()) {
+            return null;
+        }
+        HumlaSSLSocketFactory factory;
+        try {
+            factory = createSocketFactory();
+        } catch (HumlaException e) {
+            throw new IOException("probe socket factory: " + e.getMessage(), e);
+        }
+        return KeepaliveProbe.open(factory, host, port, timeoutMs);
+    }
+
+    /**
      * Calculates the bandwidth required to send audio with the given parameters.
      * Includes packet overhead.
      */
@@ -620,6 +697,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             return;
         }
         Log.i(TAG, "Cellular TCP standby " + (tcpStandby ? "enabled" : "disabled"));
+        KeepaliveLog.event("STANDBY " + tcpStandby);
         HumlaUDP udp = mUDP;
         boolean udpRunning = udp != null && udp.isRunning();
         TransportController.StandbyTransition action =
@@ -698,6 +776,10 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         return mTransport.isTcpStandby();
     }
 
+    public int getPingIntervalSeconds() {
+        return mPingIntervalSeconds;
+    }
+
     static int clampPingIntervalSeconds(int seconds) {
         return Math.max(MIN_PING_INTERVAL_SECONDS, Math.min(MAX_PING_INTERVAL_SECONDS, seconds));
     }
@@ -717,12 +799,18 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             tcp.setSoTimeoutMs(computeTcpSoTimeoutMs(clamped));
         }
         Log.i(TAG, "Updated keepalive ping interval to " + clamped + "s");
+        KeepaliveLog.event("INTERVAL " + clamped + "s");
         if (mSynchronized && mPingExecutorService != null && !mPingExecutorService.isShutdown()) {
             if (mPingTask != null) {
                 mPingTask.cancel(false);
             }
             try {
-                mPingTask = mPingExecutorService.scheduleWithFixedDelay(mPingRunnable, clamped, clamped, TimeUnit.SECONDS);
+                // Count the time already idle since the last ping, so switching intervals never leaves
+                // a gap longer than the new interval (which could outlive the carrier NAT entry).
+                long sinceLastMs = mLastPingTickMs > 0 ? SystemClock.elapsedRealtime() - mLastPingTickMs : 0L;
+                long initialDelayMs = Math.max(0L, Math.min(clamped * 1000L, clamped * 1000L - sinceLastMs));
+                mPingTask = mPingExecutorService.scheduleWithFixedDelay(
+                        mPingRunnable, initialDelayMs, clamped * 1000L, TimeUnit.MILLISECONDS);
             } catch (RejectedExecutionException e) {
                 Log.w(TAG, "Failed to reschedule ping task", e);
             }
@@ -876,6 +964,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         }
         mError = e;
         Log.w(TAG, "Fatal connection exception (" + e.getReason() + "): " + e.getMessage(), e);
+        KeepaliveLog.event("FATAL " + e.getReason() + ": " + e.getMessage());
 
         disconnect();
 
