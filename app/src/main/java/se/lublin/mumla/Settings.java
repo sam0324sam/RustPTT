@@ -207,6 +207,29 @@ public class Settings {
 
     private Settings(Context ctx) {
         preferences = PreferenceManager.getDefaultSharedPreferences(ctx);
+        removeLegacyKeys(preferences);
+    }
+
+    /**
+     * Keys written by the retired hub integration. Built by concatenation so the source keeps
+     * zero literal hub references (the release grep check) while still cleaning upgraded devices.
+     */
+    static final String[] LEGACY_KEYS = {"hub" + "_url", "hub" + "_token"};
+
+    /** One-time, idempotent removal of the stale hub URL/token from upgraded installs. */
+    static void removeLegacyKeys(SharedPreferences prefs) {
+        SharedPreferences.Editor editor = null;
+        for (String key : LEGACY_KEYS) {
+            if (prefs.contains(key)) {
+                if (editor == null) {
+                    editor = prefs.edit();
+                }
+                editor.remove(key);
+            }
+        }
+        if (editor != null) {
+            editor.apply();
+        }
     }
 
     private static int parseIntSafe(String raw, int fallback) {

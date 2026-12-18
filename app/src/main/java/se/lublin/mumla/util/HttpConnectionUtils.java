@@ -37,7 +37,6 @@ public final class HttpConnectionUtils {
 
     private HttpConnectionUtils() {}
 
-
     /**
      * Drains (up to {@link #MAX_DRAIN_BYTES}) and closes the HTTP response body stream for a
      * connection whose response code has already been obtained.

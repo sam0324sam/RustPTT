@@ -45,7 +45,7 @@
 | **隊員 GPS 與地圖** | 無 | 定位點**附在 Mumble 心跳（Ping）裡**上傳到伺服器（Wi-Fi 省電跳過、4G 動態間隔、PTT 喚醒退避），不另開 HTTP 連線 |
 | **無 SIM 卡時區校準** | 依賴系統（無 SIM 卡常跳回 GMT+0） | **TimezoneGuardian** 開機、連網與每小時透過 IP 守護系統時區（支援手動鎖定） |
 | **省電與穩定度** | 麥克風長駐、熱路徑 GC 高、弱網易假連線 | **放開 PTT 0.4 秒後關閉麥克風 + 動態 Ping（Wi-Fi 45 s／4G 25 s／4G TCP 待機 120 s） + TCP Ping Watchdog + UDP 滑動視窗 fallback + 斷線常駐 FGS 保活** |
-| **可觀測性與維運** | 僅本地除錯，難追蹤現場異常 | **輕量 `TelemetryStore`（<32KB 環形緩衝）+ `HumlaCoreMetrics`** 隨心跳上報 `/api/health`，搭配自動 Crash 補傳與一鍵上傳 Log / OTA 更新 |
+| **可觀測性與維運** | 僅本地除錯，難追蹤現場異常 | **輕量 `TelemetryStore`（<32KB 環形緩衝）+ `HumlaCoreMetrics`** 隨 Mumble 心跳 Ping 上報給 RustPTT 伺服器，搭配自動 Crash 補傳與一鍵上傳 Log / OTA 更新 |
 | **小螢幕顯示與選單** | 面向高解析度手機，細體字糊成灰塊、選項繁雜 | **自動低解析度清晰模式（Cubic-11 像素字型 + 純黑高對比 + Adreno 軟體渲染防花屏）＋精簡防呆 PoC 設定（鎖定安全預設值）** |
 | **開機自啟與體積** | 需手動啟動、含舊編解碼與 30+ 語系 (~17.3 MB) | **開機自動啟動並自動連線**；純 Rust 核心 + 依賴瘦身 + R8 壓縮（APK 僅 **6.59 MiB**，含繁中字型與語音包） |
 | **編譯與品質護欄** | 需本機 Android Studio / Gradle | **GitHub Actions 自動跑 Rust／Android 單元測試 + Lint 後雲端編譯發布** ＋手機 Termux/ADB 遠端除錯指引 |

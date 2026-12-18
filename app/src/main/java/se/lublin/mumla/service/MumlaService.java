@@ -620,7 +620,7 @@ public class MumlaService extends HumlaService implements
         return mLogUploaderInstance;
     }
 
-    /** Server asks every reporter for its position now (RustPTT LOCATE_NOW fan-out). Runs on the TCP thread. */
+    /** Server asks every reporter for its position now (RustPTT LOCATE_NOW fan-out). Runs on the main thread. */
     private final HumlaTCPMessageListener mRustpttLocationHandler = new HumlaTCPMessageListener.Stub() {
         @Override
         public void messageRustpttLocation(Mumble.RustpttLocation msg) {
@@ -629,23 +629,23 @@ public class MumlaService extends HumlaService implements
             }
         }
 
-        /** Server answer to an OTA CHECK/GET. Runs on the TCP thread; AppUpdaterManager hands it off. */
+        /** Server answer to an OTA CHECK/GET. Runs on the main thread; AppUpdaterManager hands it off. */
         @Override
         public void messageRustpttOta(Mumble.RustpttOta msg) {
             AppUpdaterManager.onOtaMessage(msg);
         }
 
-        /** REQUEST asks for a log now; ACK answers one of our uploads. Runs on the TCP thread. */
+        /** REQUEST asks for a log now; ACK answers one of our uploads. Runs on the main thread. */
         @Override
         public void messageRustpttLog(Mumble.RustpttLog msg) {
             switch (msg.getKind()) {
                 case REQUEST:
-                    // Building and compressing the log is slow: never on the TCP read thread.
+                    // Building and compressing the log is slow: never on the main thread.
                     RemoteLogUploader.uploadDiagnosticLogAsync(MumlaService.this, logUploader(),
                             RemoteLogUploader.REASON_REMOTE, msg.getRequestId(), null);
                     break;
                 case ACK:
-                    // The next queued upload is sent from the ACK, so hand off the TCP thread.
+                    // The next queued upload is sent from the ACK, so hand off the main thread.
                     AppExecutors.io().execute(() -> logUploader().onMessage(msg));
                     break;
                 default:

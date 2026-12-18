@@ -68,7 +68,6 @@ public class ChannelChatFragment extends HumlaServiceFragment implements ChatTar
     private static final String TAG = ChannelChatFragment.class.getName();
 
     private static final Pattern LINK_PATTERN = Pattern.compile("(https?://\\S+)");
-    private static final String ROSTER_SUMMARY_MARKER = "【全員最近定位紀錄總表】";
 
     private final IHumlaObserver mServiceObserver = new HumlaObserver() {
 
@@ -226,23 +225,6 @@ public class ChannelChatFragment extends HumlaServiceFragment implements ChatTar
         }
 
         mChatAdapter.setNotifyOnChange(false);
-
-        // Prune older roster summary messages to prevent chat clutter and save memory
-        if (message instanceof IChatMessage.TextMessage) {
-            IChatMessage.TextMessage tm = (IChatMessage.TextMessage) message;
-            String text = tm.getMessage() != null ? tm.getMessage().getMessage() : null;
-            if (text != null && text.contains(ROSTER_SUMMARY_MARKER)) {
-                for (int i = mChatAdapter.getCount() - 1; i >= 0; i--) {
-                    IChatMessage item = mChatAdapter.getItem(i);
-                    if (item instanceof IChatMessage.TextMessage) {
-                        IMessage oldMsg = ((IChatMessage.TextMessage) item).getMessage();
-                        if (oldMsg != null && oldMsg.getMessage() != null && oldMsg.getMessage().contains(ROSTER_SUMMARY_MARKER)) {
-                            mChatAdapter.remove(item);
-                        }
-                    }
-                }
-            }
-        }
 
         mChatAdapter.add(message);
 
