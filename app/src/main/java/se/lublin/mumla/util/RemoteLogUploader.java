@@ -1,10 +1,6 @@
 package se.lublin.mumla.util;
 
 import android.content.Context;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
-import android.net.NetworkInfo;
 import android.os.Build;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -18,9 +14,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -29,8 +22,8 @@ import java.util.Locale;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
-import java.util.zip.GZIPOutputStream;
 
 import se.lublin.humla.IHumlaSession;
 import se.lublin.humla.model.HumlaCoreMetrics;
@@ -44,27 +37,24 @@ import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.telemetry.TelemetryStore;
 
 /**
- * Uploads compressed device diagnostic logs or pending crash reports to the user's NAS hub
- * (POST <hubUrl>/log).
+ * Builds device diagnostic logs and hands crash, manual and server-requested uploads to a
+ * {@link LogUploadClient}, which sends them over the Mumble connection.
  */
 public final class RemoteLogUploader {
     private static final String TAG = "RemoteLogUploader";
-    private static final int CONNECT_TIMEOUT_MS = 12_000;
-    private static final int READ_TIMEOUT_MS = 20_000;
+    public static final String REASON_CRASH = "crash";
+    public static final String REASON_MANUAL = "manual";
+    public static final String REASON_REMOTE = "remote";
     private static final int MAX_LOGCAT_LINES = 800;
     private static final long LOGCAT_TIMEOUT_MS = 5_000L;
     private static final int MAX_LOGCAT_BYTES = 512 * 1024;
 
     private static final Pattern SENSITIVE_KV_PATTERN = Pattern.compile(
-            "(?i)(X-Mumla-Token|Authorization|hubToken|hub_token|password|passwd|pwd|access_token|token)(\"?\\s*[:=]\\s*\"?)([^\\s\",;}\\]]+)(\"?)"
+            "(?i)(X-Mumla-Token|Authorization|password|passwd|pwd|access_token|token)(\"?\\s*[:=]\\s*\"?)([^\\s\",;}\\]]+)(\"?)"
     );
 
     private static final AtomicBoolean sUploadingCrashes = new AtomicBoolean(false);
     private static volatile String sCachedUsername = null;
-
-    public interface UploadCallback {
-        void onResult(boolean success, @NonNull String message);
-    }
 
     private RemoteLogUploader() {
     }
@@ -113,86 +103,81 @@ public final class RemoteLogUploader {
         return "Mumla_User";
     }
 
-    public static void uploadPendingCrashIfAny(@NonNull Context context) {
+    /**
+     * Queues every pending crash log for upload; a file is deleted only after the server ACKs it
+     * without an error, otherwise it stays for the next sync. Safe to call repeatedly: a pass
+     * already running is not doubled up. Files are read and compressed on a background thread.
+     */
+    public static void uploadPendingCrashIfAny(@NonNull Context context, @NonNull LogUploadClient client) {
         final Context appCtx = context.getApplicationContext();
-        final List<File> crashFiles = CrashLogHandler.getPendingCrashFiles(appCtx);
-        if (crashFiles.isEmpty()) {
-            return;
-        }
-        final Settings settings = Settings.getInstance(appCtx);
-        final String hubUrl = settings.getHubUrl();
-        if (hubUrl.isEmpty() || !isNetworkAvailable(appCtx)) {
+        if (CrashLogHandler.getPendingCrashFiles(appCtx).isEmpty()) {
             return;
         }
         if (!sUploadingCrashes.compareAndSet(false, true)) {
             return;
         }
         AppExecutors.io().execute(() -> {
-            try {
-                String username = resolveUsername(appCtx);
-                String token = settings.getHubToken();
-                for (File crashFile : CrashLogHandler.getPendingCrashFiles(appCtx)) {
-                    if (!crashFile.exists() || crashFile.length() == 0) {
+            List<File> files = CrashLogHandler.getPendingCrashFiles(appCtx);
+            final AtomicInteger outstanding = new AtomicInteger(files.size() + 1);
+            final Runnable finishOne = () -> {
+                if (outstanding.decrementAndGet() == 0) {
+                    sUploadingCrashes.set(false);
+                }
+            };
+            for (File crashFile : files) {
+                try {
+                    String text = redactSensitive(new String(readAllBytes(crashFile), StandardCharsets.UTF_8));
+                    byte[] gz = LogUploadClient.gzipTail(text, LogUploadClient.MAX_GZ);
+                    if (gz == null) {
+                        finishOne.run();
                         continue;
                     }
-                    try {
-                        byte[] content = readAllBytes(crashFile);
-                        boolean ok = postGzipLog(hubUrl, token, username, "crash", content);
-                        if (ok) {
+                    client.upload(REASON_CRASH, gz, "", error -> {
+                        if (error == null) {
                             //noinspection ResultOfMethodCallIgnored
                             crashFile.delete();
                             Log.i(TAG, "Pending crash log uploaded and cleared: " + crashFile.getName());
                         } else {
-                            // Stop retrying remaining files until next connectivity event
-                            break;
+                            Log.w(TAG, "Crash log " + crashFile.getName() + " kept: " + error);
                         }
-                    } catch (Exception e) {
-                        Log.w(TAG, "Failed to upload pending crash log: " + crashFile.getName(), e);
-                        break;
-                    }
+                        finishOne.run();
+                    });
+                } catch (Exception e) {
+                    Log.w(TAG, "Failed to prepare pending crash log: " + crashFile.getName(), e);
+                    finishOne.run();
                 }
-            } finally {
-                sUploadingCrashes.set(false);
             }
+            finishOne.run();
         });
     }
 
-    public static void uploadRecentLogsAsync(@NonNull Context context, @Nullable UploadCallback callback) {
+    /**
+     * Builds the diagnostic log and uploads it with the given reason ("manual" or "remote") on a
+     * background thread. {@code callback} gets null on success or an error text; it may run on
+     * any thread.
+     */
+    public static void uploadDiagnosticLogAsync(@NonNull Context context,
+                                                @NonNull LogUploadClient client,
+                                                @NonNull String reason,
+                                                @Nullable String requestId,
+                                                @Nullable LogUploadClient.Callback callback) {
         final Context appCtx = context.getApplicationContext();
-        final Settings settings = Settings.getInstance(appCtx);
-        final String hubUrl = settings.getHubUrl();
-        if (hubUrl.isEmpty()) {
-            deliver(callback, false, "未設定中繼伺服器 (hubUrl)");
-            return;
-        }
-        if (!isNetworkAvailable(appCtx)) {
-            deliver(callback, false, "目前無網路連線");
-            return;
-        }
-
         AppExecutors.io().execute(() -> {
             try {
-                String username = resolveUsername(appCtx);
-                String payload = buildDiagnosticLog(appCtx, username);
-                boolean ok = postGzipLog(
-                        hubUrl,
-                        settings.getHubToken(),
-                        username,
-                        "manual",
-                        payload.getBytes(StandardCharsets.UTF_8));
-                if (ok) {
-                    deliver(callback, true, "除錯日誌已上傳");
-                } else {
-                    TelemetryStore.getInstance(appCtx).recordEvent(TelemetryStore.EVENT_SYS_HUB_FAIL, 0, 1);
-                    deliver(callback, false, "上傳失敗，請檢查 hubUrl / hubToken");
+                String payload = buildDiagnosticLog(appCtx, resolveUsername(appCtx));
+                byte[] gz = LogUploadClient.gzipTail(payload, LogUploadClient.MAX_GZ);
+                if (gz == null) {
+                    if (callback != null) callback.done("too large");
+                    return;
                 }
+                client.upload(reason, gz, requestId, callback != null ? callback : error -> { });
             } catch (Exception e) {
-                Log.w(TAG, "Manual log upload failed", e);
-                TelemetryStore.getInstance(appCtx).recordEvent(TelemetryStore.EVENT_SYS_HUB_FAIL, 0, 2);
-                deliver(callback, false, "上傳失敗: " + e.getMessage());
+                Log.w(TAG, "Log upload (" + reason + ") failed", e);
+                if (callback != null) callback.done(String.valueOf(e.getMessage()));
             }
         });
     }
+
 
     private static String buildDiagnosticLog(@NonNull Context context, @NonNull String username) {
         StringBuilder sb = new StringBuilder(32 * 1024);
@@ -392,55 +377,6 @@ public final class RemoteLogUploader {
         return fallback;
     }
 
-    private static boolean postGzipLog(@NonNull String hubBaseUrl,
-                                       @NonNull String hubToken,
-                                       @NonNull String username,
-                                       @NonNull String reason,
-                                       @NonNull byte[] rawBytes) throws Exception {
-        String endpoint = HttpConnectionUtils.buildHubEndpoint(hubBaseUrl, "/log");
-        byte[] gzBytes = gzip(rawBytes);
-
-        String deviceTag = Build.MODEL + "_" + username;
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(endpoint).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(READ_TIMEOUT_MS);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "text/plain; charset=utf-8");
-            conn.setRequestProperty("Content-Encoding", "gzip");
-            conn.setRequestProperty("X-Device-Name", sanitizeHeader(deviceTag));
-            conn.setRequestProperty("X-App-Version", sanitizeHeader(BuildConfig.GIT_SHA));
-            conn.setRequestProperty("X-Log-Reason", sanitizeHeader(reason));
-            HttpConnectionUtils.applyHubToken(conn, hubToken);
-            conn.setFixedLengthStreamingMode(gzBytes.length);
-
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(gzBytes);
-                os.flush();
-            }
-
-            int code = conn.getResponseCode();
-            HttpConnectionUtils.drainResponseQuietly(conn, code);
-            if (code >= 200 && code < 300) {
-                return true;
-            }
-            Log.w(TAG, "Hub log upload returned HTTP " + code);
-            return false;
-        } finally {
-            HttpConnectionUtils.disconnectQuietly(conn);
-        }
-    }
-
-    private static byte[] gzip(byte[] input) throws Exception {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.min(input.length, 32 * 1024));
-        try (GZIPOutputStream gzos = new GZIPOutputStream(baos)) {
-            gzos.write(input);
-        }
-        return baos.toByteArray();
-    }
-
     private static byte[] readAllBytes(File file) throws Exception {
         ByteArrayOutputStream baos = new ByteArrayOutputStream((int) Math.min(file.length(), 65536));
         try (InputStream is = new FileInputStream(file)) {
@@ -451,33 +387,5 @@ public final class RemoteLogUploader {
             }
         }
         return baos.toByteArray();
-    }
-
-    public static boolean isNetworkAvailable(@NonNull Context context) {
-        try {
-            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm == null) return false;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                Network active = cm.getActiveNetwork();
-                if (active == null) return false;
-                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-                return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
-            } else {
-                NetworkInfo active = cm.getActiveNetworkInfo();
-                return active != null && active.isConnected();
-            }
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    private static String sanitizeHeader(String val) {
-        if (val == null) return "unknown";
-        return val.replaceAll("[^a-zA-Z0-9._-]", "_");
-    }
-
-    private static void deliver(@Nullable UploadCallback callback, boolean success, @NonNull String message) {
-        if (callback == null) return;
-        AppExecutors.mainHandler().post(() -> callback.onResult(success, message));
     }
 }

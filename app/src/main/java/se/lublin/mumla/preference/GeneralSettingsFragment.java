@@ -16,6 +16,7 @@ import se.lublin.mumla.R;
 import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.service.TimezoneGuardianManager;
 import se.lublin.mumla.update.OtaClient;
+import se.lublin.mumla.util.AppExecutors;
 import se.lublin.mumla.util.AppUpdaterManager;
 import se.lublin.mumla.util.RemoteLogUploader;
 
@@ -49,12 +50,17 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
         Preference uploadLogPref = findPreference("action_upload_debug_log");
         if (uploadLogPref != null) {
             uploadLogPref.setOnPreferenceClickListener(preference -> {
+                MumlaService service = MumlaService.getInstance();
+                if (service == null || !service.isConnected()) {
+                    Toast.makeText(requireContext(), "請先連線", Toast.LENGTH_SHORT).show();
+                    return true;
+                }
                 Toast.makeText(requireContext(), R.string.pref_uploading_log, Toast.LENGTH_SHORT).show();
-                RemoteLogUploader.uploadRecentLogsAsync(requireContext(), (success, message) -> {
-                    if (isAdded()) {
-                        Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
-                    }
-                });
+                final Context appCtx = requireContext().getApplicationContext();
+                service.uploadDebugLog(RemoteLogUploader.REASON_MANUAL, error ->
+                        AppExecutors.mainHandler().post(() -> Toast.makeText(appCtx,
+                                error == null ? "除錯日誌已上傳" : "上傳失敗: " + error,
+                                Toast.LENGTH_LONG).show()));
                 return true;
             });
         }

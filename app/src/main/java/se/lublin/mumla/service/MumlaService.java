@@ -69,6 +69,7 @@ import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppExecutors;
 import se.lublin.mumla.util.AppUpdaterManager;
 import se.lublin.mumla.util.PttSoundManager;
+import se.lublin.mumla.util.LogUploadClient;
 import se.lublin.mumla.util.RemoteLogUploader;
 import se.lublin.mumla.util.VoiceAnnouncementPlayer;
 
@@ -609,6 +610,16 @@ public class MumlaService extends HumlaService implements
         super.onDestroy();
     }
 
+    /** Log uploads over the Mumble connection (crash, manual, server-requested). */
+    private LogUploadClient mLogUploaderInstance;
+
+    private synchronized LogUploadClient logUploader() {
+        if (mLogUploaderInstance == null) {
+            mLogUploaderInstance = new LogUploadClient(this::sendRustpttLog);
+        }
+        return mLogUploaderInstance;
+    }
+
     /** Server asks every reporter for its position now (RustPTT LOCATE_NOW fan-out). Runs on the TCP thread. */
     private final HumlaTCPMessageListener mRustpttLocationHandler = new HumlaTCPMessageListener.Stub() {
         @Override
@@ -622,6 +633,24 @@ public class MumlaService extends HumlaService implements
         @Override
         public void messageRustpttOta(Mumble.RustpttOta msg) {
             AppUpdaterManager.onOtaMessage(msg);
+        }
+
+        /** REQUEST asks for a log now; ACK answers one of our uploads. Runs on the TCP thread. */
+        @Override
+        public void messageRustpttLog(Mumble.RustpttLog msg) {
+            switch (msg.getKind()) {
+                case REQUEST:
+                    // Building and compressing the log is slow: never on the TCP read thread.
+                    RemoteLogUploader.uploadDiagnosticLogAsync(MumlaService.this, logUploader(),
+                            RemoteLogUploader.REASON_REMOTE, msg.getRequestId(), null);
+                    break;
+                case ACK:
+                    // The next queued upload is sent from the ACK, so hand off the TCP thread.
+                    AppExecutors.io().execute(() -> logUploader().onMessage(msg));
+                    break;
+                default:
+                    break;
+            }
         }
     };
 
@@ -660,7 +689,7 @@ public class MumlaService extends HumlaService implements
         // Ensure proximity lock is never left active (handset mode removed)
         setProximitySensorOn(false);
 
-        RemoteLogUploader.uploadPendingCrashIfAny(this);
+        RemoteLogUploader.uploadPendingCrashIfAny(this, logUploader());
     }
 
     @Override
@@ -668,6 +697,7 @@ public class MumlaService extends HumlaService implements
         stopTalkingAndCleanup();
         super.onConnectionDisconnected(e);
         AppUpdaterManager.onDisconnected();
+        logUploader().onDisconnected();
 
         setProximitySensorOn(false);
 
@@ -861,6 +891,21 @@ public class MumlaService extends HumlaService implements
         }
         connection.sendTCPMessage(msg, HumlaTCPMessageType.RustpttOta);
         return true;
+    }
+
+    /** Sends a log message to the server; false when there is no synchronized connection. */
+    public boolean sendRustpttLog(Mumble.RustpttLog msg) {
+        HumlaConnection connection = getConnection();
+        if (connection == null || !connection.isSynchronized()) {
+            return false;
+        }
+        connection.sendTCPMessage(msg, HumlaTCPMessageType.RustpttLog);
+        return true;
+    }
+
+    /** Uploads the diagnostic log over the connection; {@code cb} gets null or an error text. */
+    public void uploadDebugLog(String reason, LogUploadClient.Callback cb) {
+        RemoteLogUploader.uploadDiagnosticLogAsync(this, logUploader(), reason, "", cb);
     }
 
     /**
