@@ -209,6 +209,7 @@ public class MumlaService extends HumlaService implements
 
             mErrorShown = false;
             updateHardwareLed(true);
+            GpsBeaconManager.getInstance(MumlaService.this).onConnectionStateChanged();
         }
 
         @Override
@@ -223,6 +224,7 @@ public class MumlaService extends HumlaService implements
             mNotification.setActionsShown(true);
             mNotification.show();
             updateHardwareLed(true);
+            GpsBeaconManager.getInstance(MumlaService.this).onConnectionStateChanged();
         }
 
         @Override
@@ -230,6 +232,8 @@ public class MumlaService extends HumlaService implements
             mActiveRemoteSpeakers.clear();
             stopTalkingAndCleanup();
             updateHardwareLed(true);
+            // Keeps GPS sampling (GPS only, queued) while auto-reconnecting; stops it when logged out.
+            GpsBeaconManager.getInstance(MumlaService.this).onConnectionStateChanged();
 
             TelemetryStore telemetry = TelemetryStore.getInstance(MumlaService.this);
             if (e != null) {

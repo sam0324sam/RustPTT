@@ -2,6 +2,8 @@ package se.lublin.mumla.service;
 
 import org.junit.Test;
 
+import se.lublin.humla.HumlaService;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -96,6 +98,36 @@ public class GpsBeaconNoSkyTest {
     public void gpsWakesNowWhenTheLeadIsLongerThanTheWaitForTheHeartbeat() {
         // 25s heartbeat on 4G with a 45s lead: start immediately, never schedule in the past.
         assertEquals(80_000L, GpsBeaconManager.alignedWakeAtMs(100_000L, 45, 80_000L));
+    }
+
+    @Test
+    public void connectedAlarmUsesTheHeartbeatLead() {
+        // Heartbeat in 90s, lead 45s: wake in 45s.
+        assertEquals(45_000L, GpsBeaconManager.nextAlarmDelayMs(true, 10_000L, 100_000L, 45, 120));
+        // Lead longer than the wait for the heartbeat: wake now.
+        assertEquals(0L, GpsBeaconManager.nextAlarmDelayMs(true, 80_000L, 100_000L, 45, 25));
+    }
+
+    @Test
+    public void disconnectedAlarmUsesTheLearnedHeartbeatInterval() {
+        assertEquals(120_000L, GpsBeaconManager.nextAlarmDelayMs(false, 10_000L, 100_000L, 45, 120));
+        assertEquals(25_000L, GpsBeaconManager.nextAlarmDelayMs(false, 10_000L, 0L, 20, 25));
+    }
+
+    @Test
+    public void disconnectedAlarmWithoutLearnedIntervalUses300s() {
+        assertEquals(300_000L, GpsBeaconManager.nextAlarmDelayMs(false, 10_000L, 0L, 45, 0));
+    }
+
+    @Test
+    public void offlineSamplingOnlyWhileTryingToConnect() {
+        assertTrue(GpsBeaconManager.wantsOfflineSampling(HumlaService.ConnectionState.CONNECTING, false));
+        assertTrue(GpsBeaconManager.wantsOfflineSampling(HumlaService.ConnectionState.CONNECTION_LOST, true));
+        // Lost and not reconnecting (e.g. rejected credentials), connected, or logged out: no offline ticks.
+        assertFalse(GpsBeaconManager.wantsOfflineSampling(HumlaService.ConnectionState.CONNECTION_LOST, false));
+        assertFalse(GpsBeaconManager.wantsOfflineSampling(HumlaService.ConnectionState.CONNECTED, false));
+        assertFalse(GpsBeaconManager.wantsOfflineSampling(HumlaService.ConnectionState.DISCONNECTED, false));
+        assertFalse(GpsBeaconManager.wantsOfflineSampling(null, true));
     }
 
     @Test

@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import se.lublin.humla.HumlaService;
 import se.lublin.humla.model.HumlaCoreMetrics;
 import se.lublin.humla.model.IUser;
 import se.lublin.humla.net.HumlaConnection;
@@ -58,6 +59,8 @@ import se.lublin.mumla.util.AppExecutors;
  *    drains until the server acks them. The heartbeat never waits for GPS.
  * 4. PTT sends a heartbeat early when fixes are queued; the server's REPORT_NOW samples immediately
  *    (ignoring intervals and backoff) and sends a heartbeat once the fix is done or timed out.
+ * 5. While logged in but not connected, the same alarm ticks at the last heartbeat interval (300 s if
+ *    none was learned) and samples GPS only, so the track is queued and sent after reconnecting.
  */
 public class GpsBeaconManager {
     private static final String TAG = "GpsBeaconManager";
@@ -93,8 +96,15 @@ public class GpsBeaconManager {
     private static final float STATIONARY_DISTANCE_METERS = 30.0f;
     private static final String MASKED_BSSID = "02:00:00:00:00:00";
 
+    /** Offline wake-up period when no heartbeat interval has been learned yet. */
+    static final long OFFLINE_DEFAULT_INTERVAL_MS = 300 * 1000L;
+
     private static final String ACTION_ALIGNED_WAKE = "se.lublin.mumla.action.GPS_ALIGNED_WAKE";
     private static final int ALIGNED_WAKE_REQUEST_CODE = 1002;
+    // What the single pending wake alarm is for. One PendingIntent serves both, so they never coexist.
+    private static final int WAKE_NONE = 0;
+    private static final int WAKE_ALIGNED = 1;
+    private static final int WAKE_OFFLINE = 2;
     /** "No sample yet": far enough in the past that every interval has elapsed, without overflow. */
     private static final long NEVER = Long.MIN_VALUE / 4;
 
@@ -118,6 +128,7 @@ public class GpsBeaconManager {
     private volatile MumlaService mService;
     private boolean mStarted = false;
     private BroadcastReceiver mAlignedWakeReceiver;
+    private int mWakeMode = WAKE_NONE;
 
     // Heartbeat alignment. Written on the ping thread: mHeartbeatIntervalS, mLastModemActivityElapsedMs.
     private volatile int mHeartbeatIntervalS = 0;
@@ -260,7 +271,7 @@ public class GpsBeaconManager {
         if (!mStarted) return;
         mStarted = false;
         unregisterNetworkCallbacks();
-        cancelAlignedWake();
+        cancelWake();
         unregisterAlignedWakeReceiver();
         mMainHandler.removeCallbacks(mWifiLostRunnable);
         cancelActiveFix();
@@ -330,25 +341,97 @@ public class GpsBeaconManager {
     }
 
     private void planAlignedSample(long heartbeatElapsedMs) {
-        if (!mStarted) return;
+        // A notification posted just before the connection dropped: the offline ticks own the alarm now.
+        if (!mStarted || isOffline()) return;
         mNextHeartbeatElapsedMs = heartbeatElapsedMs;
         maybeInjectXtra();
         if (!isAlignedSampleDue(heartbeatElapsedMs)) {
             // Conditions are re-checked at the next heartbeat; no wake-up for a heartbeat we would skip.
-            cancelAlignedWake();
+            cancelWake();
             return;
         }
-        scheduleAlignedWake(alignedWakeAtMs(heartbeatElapsedMs, mLeadTime.leadSeconds(),
-                SystemClock.elapsedRealtime()));
+        long now = SystemClock.elapsedRealtime();
+        armWake(WAKE_ALIGNED, now + nextAlarmDelayMs(true, now, heartbeatElapsedMs, mLeadTime.leadSeconds(),
+                mHeartbeatIntervalS));
     }
 
     /** Main thread, from the alarm broadcast (which holds a wakelock until this returns). */
-    private void onAlignedWake() {
-        if (!mStarted || mFixInProgress) return;
+    private void onWakeAlarm() {
+        int mode = mWakeMode;
+        mWakeMode = WAKE_NONE;
+        if (!mStarted) return;
+        if (isOffline()) {
+            onOfflineTick();
+            return;
+        }
+        if (mode == WAKE_OFFLINE || mFixInProgress) return;
         long heartbeatElapsedMs = mNextHeartbeatElapsedMs;
         if (!isAlignedSampleDue(heartbeatElapsedMs)) return;
         startSample(heartbeatElapsedMs, "heartbeat in "
-                + Math.max(0L, heartbeatElapsedMs - SystemClock.elapsedRealtime()) / 1000L + "s");
+                + Math.max(0L, heartbeatElapsedMs - SystemClock.elapsedRealtime()) / 1000L + "s", false);
+    }
+
+    /**
+     * Logged in but not connected (connecting / auto-reconnecting): keep sampling so the track is not lost;
+     * the queue (200 points) is sent once the connection is back. GPS only: no network location, no XTRA
+     * unless on Wi-Fi, never a reconnect, so this never wakes 4G by itself.
+     */
+    private void onOfflineTick() {
+        long now = SystemClock.elapsedRealtime();
+        if (!mFixInProgress && mSamplingPolicy.shouldSample(now, mLastSampleAnchorMs, nextAllowedMs(), false)) {
+            startSample(now, "offline", true);
+        }
+        armWake(WAKE_OFFLINE, now + nextAlarmDelayMs(false, now, 0L, 0, mHeartbeatIntervalS));
+    }
+
+    /**
+     * Main thread: the connection state changed. While offline, start the offline ticks (once: repeated
+     * reconnect attempts must not keep pushing the alarm out). Connected: the heartbeat notifications take
+     * over the alarm. Logged out: no alarm.
+     */
+    public void onConnectionStateChanged() {
+        mMainHandler.post(() -> {
+            if (!mStarted) return;
+            if (isOffline()) {
+                if (mWakeMode != WAKE_OFFLINE) {
+                    long now = SystemClock.elapsedRealtime();
+                    long delayMs = nextAlarmDelayMs(false, now, 0L, 0, mHeartbeatIntervalS);
+                    Log.i(TAG, "Not connected; GPS-only offline sampling every " + (delayMs / 1000L) + "s.");
+                    armWake(WAKE_OFFLINE, now + delayMs);
+                }
+            } else if (mWakeMode == WAKE_OFFLINE || !isConnected()) {
+                cancelWake();
+            }
+        });
+    }
+
+    private boolean isOffline() {
+        MumlaService service = mService;
+        return service != null && wantsOfflineSampling(service.getConnectionState(), service.isReconnecting());
+    }
+
+    private boolean isConnected() {
+        MumlaService service = mService;
+        return service != null && service.isConnected();
+    }
+
+    /** Offline sampling runs while the service wants a connection but has none. */
+    static boolean wantsOfflineSampling(HumlaService.ConnectionState state, boolean reconnecting) {
+        return state == HumlaService.ConnectionState.CONNECTING
+                || (state == HumlaService.ConnectionState.CONNECTION_LOST && reconnecting);
+    }
+
+    /**
+     * Delay until the next wake alarm. Connected: GPS on {@code leadSeconds} before the heartbeat due at
+     * {@code heartbeatElapsedMs} (now if that is already past). Disconnected: the last learned heartbeat
+     * interval, or {@link #OFFLINE_DEFAULT_INTERVAL_MS} when none was learned.
+     */
+    static long nextAlarmDelayMs(boolean connected, long nowMs, long heartbeatElapsedMs, int leadSeconds,
+                                 int learnedIntervalS) {
+        if (connected) {
+            return alignedWakeAtMs(heartbeatElapsedMs, leadSeconds, nowMs) - nowMs;
+        }
+        return learnedIntervalS > 0 ? learnedIntervalS * 1000L : OFFLINE_DEFAULT_INTERVAL_MS;
     }
 
     private boolean isAlignedSampleDue(long heartbeatElapsedMs) {
@@ -375,7 +458,8 @@ public class GpsBeaconManager {
      * ELAPSED_REALTIME_WAKEUP + allow-while-idle: fires (and wakes the CPU) in deep sleep and in Doze,
      * unlike the heartbeat's own executor, whose clock stops while the CPU sleeps.
      */
-    private void scheduleAlignedWake(long atElapsedMs) {
+    private void armWake(int mode, long atElapsedMs) {
+        mWakeMode = mode;
         AlarmManager am = (AlarmManager) mContext.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
         PendingIntent pi = alignedWakeIntent(PendingIntent.FLAG_UPDATE_CURRENT);
@@ -391,7 +475,8 @@ public class GpsBeaconManager {
         }
     }
 
-    private void cancelAlignedWake() {
+    private void cancelWake() {
+        mWakeMode = WAKE_NONE;
         AlarmManager am = (AlarmManager) mContext.getSystemService(Context.ALARM_SERVICE);
         PendingIntent pi = alignedWakeIntent(PendingIntent.FLAG_NO_CREATE);
         if (am != null && pi != null) {
@@ -404,7 +489,7 @@ public class GpsBeaconManager {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (intent != null && ACTION_ALIGNED_WAKE.equals(intent.getAction())) {
-                    onAlignedWake();
+                    onWakeAlarm();
                 }
             }
         };
@@ -421,9 +506,10 @@ public class GpsBeaconManager {
         }
     }
 
-    private void startSample(long anchorMs, String reason) {
+    /** @param gpsOnly offline: no network location provider, so the sample never uses mobile data */
+    private void startSample(long anchorMs, String reason, boolean gpsOnly) {
         mLastSampleAnchorMs = anchorMs;
-        performLocationSample(reason);
+        performLocationSample(reason, gpsOnly);
     }
 
     /** Immediate sample that still honours the 60 s minimum and the interval / backoff rules. */
@@ -432,7 +518,7 @@ public class GpsBeaconManager {
         if (mFixInProgress || !mSamplingPolicy.shouldSample(now, mLastSampleAnchorMs, nextAllowedMs(), false)) {
             return;
         }
-        startSample(now, reason);
+        startSample(now, reason, isOffline());
     }
 
     private void sendHeartbeatNow() {
@@ -501,7 +587,7 @@ public class GpsBeaconManager {
         Log.i(TAG, "Immediate GPS beacon requested: " + reasonTag);
         mMainHandler.post(() -> {
             if (!mStarted || mFixInProgress) return;
-            startSample(SystemClock.elapsedRealtime(), reasonTag);
+            startSample(SystemClock.elapsedRealtime(), reasonTag, isOffline());
         });
     }
 
@@ -518,7 +604,7 @@ public class GpsBeaconManager {
                 return;
             }
             Log.i(TAG, "REPORT_NOW: sampling immediately.");
-            startSample(SystemClock.elapsedRealtime(), "REPORT_NOW");
+            startSample(SystemClock.elapsedRealtime(), "REPORT_NOW", false);
             if (!mFixInProgress) {
                 // Wi-Fi, no permission or providers off: the sample finished synchronously.
                 finishReportNow();
@@ -543,7 +629,10 @@ public class GpsBeaconManager {
         mMainHandler.post(() -> {
             if (!mStarted) return;
             long now = SystemClock.elapsedRealtime();
-            mLastModemActivityElapsedMs = now;
+            if (isConnected()) {
+                // A PTT only wakes the modem when there is a connection to talk on.
+                mLastModemActivityElapsedMs = now;
+            }
             FixQueue queue = mFixQueue;
             int queued = queue != null ? queue.size() : 0;
             if (shouldPingOnPtt(now, mLastPttPingElapsedMs, queued)) {
@@ -673,7 +762,7 @@ public class GpsBeaconManager {
     // ---------------------------------------------------------------------------------------------
 
     @SuppressLint("MissingPermission")
-    private void performLocationSample(String reason) {
+    private void performLocationSample(String reason, boolean gpsOnly) {
         if (!hasLocationPermission()) {
             Log.w(TAG, "Location permission missing; skipping GPS sample.");
             return;
@@ -704,7 +793,9 @@ public class GpsBeaconManager {
         boolean gpsEnabled = false;
         boolean netEnabled = false;
         try { gpsEnabled = lm.isProviderEnabled(LocationManager.GPS_PROVIDER); } catch (Exception ignored) {}
-        try { netEnabled = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER); } catch (Exception ignored) {}
+        if (!gpsOnly) {
+            try { netEnabled = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER); } catch (Exception ignored) {}
+        }
 
         if (!gpsEnabled && !netEnabled) {
             Log.w(TAG, "Both GPS and Network providers disabled; checking lastKnown fallback.");
