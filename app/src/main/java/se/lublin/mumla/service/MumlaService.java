@@ -67,6 +67,7 @@ import se.lublin.mumla.app.PocketLockActivity;
 import se.lublin.mumla.service.ipc.TalkBroadcastReceiver;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppExecutors;
+import se.lublin.mumla.map.MapState;
 import se.lublin.mumla.util.AppUpdaterManager;
 import se.lublin.mumla.util.PttSoundManager;
 import se.lublin.mumla.util.LogUploadClient;
@@ -626,6 +627,9 @@ public class MumlaService extends HumlaService implements
         public void messageRustpttLocation(Mumble.RustpttLocation msg) {
             if (msg.getKind() == Mumble.RustpttLocation.Kind.REPORT_NOW) {
                 GpsBeaconManager.getInstance(MumlaService.this).reportNow();
+            } else if (msg.getKind() == Mumble.RustpttLocation.Kind.SNAPSHOT
+                    || msg.getKind() == Mumble.RustpttLocation.Kind.UPDATE) {
+                MapState.get().onLocationMessage(msg);
             }
         }
 
@@ -690,6 +694,8 @@ public class MumlaService extends HumlaService implements
         setProximitySensorOn(false);
 
         RemoteLogUploader.uploadPendingCrashIfAny(this, logUploader());
+        MapState.get().setSender(this::sendRustpttLocation);
+        MapState.get().subscription().onConnected();
     }
 
     @Override
@@ -698,6 +704,7 @@ public class MumlaService extends HumlaService implements
         super.onConnectionDisconnected(e);
         AppUpdaterManager.onDisconnected();
         logUploader().onDisconnected();
+        MapState.get().subscription().onDisconnected();
 
         setProximitySensorOn(false);
 
@@ -900,6 +907,16 @@ public class MumlaService extends HumlaService implements
             return false;
         }
         connection.sendTCPMessage(msg, HumlaTCPMessageType.RustpttLog);
+        return true;
+    }
+
+    /** Sends a location message (subscribe, locate-now) to the server; false when not synchronized. */
+    public boolean sendRustpttLocation(Mumble.RustpttLocation msg) {
+        HumlaConnection connection = getConnection();
+        if (connection == null || !connection.isSynchronized()) {
+            return false;
+        }
+        connection.sendTCPMessage(msg, HumlaTCPMessageType.RustpttLocation);
         return true;
     }
 
