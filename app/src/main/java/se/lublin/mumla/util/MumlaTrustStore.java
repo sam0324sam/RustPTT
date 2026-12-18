@@ -19,6 +19,7 @@ package se.lublin.mumla.util;
 
 import android.content.Context;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -55,10 +56,15 @@ public class MumlaTrustStore {
         File dir = context.getFilesDir();
         File tmpFile = new File(dir, STORE_TMP_FILE);
         File targetFile = new File(dir, STORE_FILE);
+        // Serialize to memory first: BouncyCastle's BKS store() closes the stream it is given,
+        // so syncing the file descriptor afterwards failed with SyncFailedException and no new
+        // certificate could ever be trusted.
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        store.store(buffer, STORE_PASS.toCharArray());
         boolean committed = false;
         try {
             try (FileOutputStream fos = new FileOutputStream(tmpFile, false)) {
-                store.store(fos, STORE_PASS.toCharArray());
+                fos.write(buffer.toByteArray());
                 fos.flush();
                 fos.getFD().sync();
             }

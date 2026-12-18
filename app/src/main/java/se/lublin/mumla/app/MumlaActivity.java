@@ -349,7 +349,9 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                             UiBackgroundExecutor.execute(() -> {
                                 boolean saved = false;
                                 try {
-                                    String alias = lastServer.getHost();
+                                    // One entry per host:port, so two servers on the same host
+                                    // (e.g. a test server on another port) don't replace each other.
+                                    String alias = lastServer.getHost() + ":" + lastServer.getPort();
                                     KeyStore trustStore = MumlaTrustStore.getTrustStore(appContext);
                                     trustStore.setCertificateEntry(alias, x509);
                                     MumlaTrustStore.saveTrustStore(appContext, trustStore);
