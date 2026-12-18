@@ -162,6 +162,21 @@ public class HumlaNetworkListener implements HumlaTCPMessageListener, HumlaUDPMe
     }
 
     @Override
+    public void messageRustpttLocation(Mumble.RustpttLocation msg) {
+
+    }
+
+    @Override
+    public void messageRustpttOta(Mumble.RustpttOta msg) {
+
+    }
+
+    @Override
+    public void messageRustpttLog(Mumble.RustpttLog msg) {
+
+    }
+
+    @Override
     public void messageUDPPing(byte[] data) {
 
     }

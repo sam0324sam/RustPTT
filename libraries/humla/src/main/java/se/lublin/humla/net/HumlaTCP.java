@@ -47,8 +47,7 @@ import se.lublin.humla.util.HumlaException;
 public class HumlaTCP extends HumlaNetworkThread {
     private static final String TAG = HumlaTCP.class.getName();
     private static final int MAX_PACKET_SIZE = 8 * 1024 * 1024; // 8MB upper bound to prevent OOM
-    private static final HumlaTCPMessageType[] MESSAGE_TYPES = HumlaTCPMessageType.values();
-
+    
     private final HumlaSSLSocketFactory mSocketFactory;
     private volatile Server mServer;
     private volatile String mHost;
@@ -173,9 +172,7 @@ public class HumlaTCP extends HumlaNetworkThread {
                 }
 
                 final HumlaTCPMessageType tcpMessageType =
-                        (messageType >= 0 && messageType < MESSAGE_TYPES.length)
-                                ? MESSAGE_TYPES[messageType]
-                                : null;
+                        HumlaTCPMessageType.fromWireId(messageType);
 
                 final byte[] data;
                 if (tcpMessageType == HumlaTCPMessageType.UDPTunnel) {
@@ -296,7 +293,7 @@ public class HumlaTCP extends HumlaNetworkThread {
                 }
                 try {
                     synchronized (mWriteLock) {
-                        out.writeShort(messageType.ordinal());
+                        out.writeShort(messageType.wireId());
                         out.writeInt(message.getSerializedSize());
                         message.writeTo(out);
                         out.flush();
@@ -331,7 +328,7 @@ public class HumlaTCP extends HumlaNetworkThread {
                 }
                 try {
                     synchronized (mWriteLock) {
-                        out.writeShort(messageType.ordinal());
+                        out.writeShort(messageType.wireId());
                         out.writeInt(length);
                         out.write(payload, 0, length);
                         out.flush();

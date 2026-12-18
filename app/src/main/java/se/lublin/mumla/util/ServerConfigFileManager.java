@@ -286,6 +286,9 @@ public final class ServerConfigFileManager {
             if (root.has("hubToken")) {
                 settings.setHubToken(root.optString("hubToken", ""));
             }
+            if (root.has("deviceRole")) {
+                settings.setDeviceRole(root.optString("deviceRole", ""));
+            }
 
             JSONArray serversArray = root.optJSONArray("servers");
             if (serversArray == null || serversArray.length() == 0) {
@@ -455,6 +458,10 @@ public final class ServerConfigFileManager {
             JSONObject root = new JSONObject();
             root.put("defaultServer", defaultName != null && !defaultName.isEmpty() ? defaultName : existing.get(0).getHost());
             root.put("defaultChannelId", 3);
+            String deviceRole = settings.getDeviceRole();
+            if (!deviceRole.isEmpty()) {
+                root.put("deviceRole", deviceRole);
+            }
 
             JSONArray arr = new JSONArray();
             for (Server s : existing) {

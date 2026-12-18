@@ -1249,6 +1249,12 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
                 return Mumble.SuggestConfig.parseFrom(data);
             case VoiceTarget:
                 return Mumble.VoiceTarget.parseFrom(data);
+            case RustpttLocation:
+                return Mumble.RustpttLocation.parseFrom(data);
+            case RustpttOta:
+                return Mumble.RustpttOta.parseFrom(data);
+            case RustpttLog:
+                return Mumble.RustpttLog.parseFrom(data);
             default:
                 throw new InvalidProtocolBufferException("Unknown TCP data passed.");
         }
@@ -1338,6 +1344,15 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
                 break;
             case VoiceTarget:
                 handler.messageVoiceTarget((Mumble.VoiceTarget) msg);
+                break;
+            case RustpttLocation:
+                handler.messageRustpttLocation((Mumble.RustpttLocation) msg);
+                break;
+            case RustpttOta:
+                handler.messageRustpttOta((Mumble.RustpttOta) msg);
+                break;
+            case RustpttLog:
+                handler.messageRustpttLog((Mumble.RustpttLog) msg);
                 break;
         }
     }

@@ -34,6 +34,7 @@ import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.R;
 import se.lublin.mumla.Settings;
 import se.lublin.mumla.db.MumlaDatabase;
+import se.lublin.mumla.service.DeviceRole;
 import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.MumlaTrustStore;
@@ -92,6 +93,7 @@ public class ServerConnectTask extends AsyncTask<Server, Void, Intent> {
         connectIntent.putExtra(HumlaService.EXTRAS_TRUST_STORE_PASSWORD, MumlaTrustStore.getTrustStorePassword());
         connectIntent.putExtra(HumlaService.EXTRAS_TRUST_STORE_FORMAT, MumlaTrustStore.getTrustStoreFormat());
         connectIntent.putExtra(HumlaService.EXTRAS_HALF_DUPLEX, mSettings.isHalfDuplex());
+        connectIntent.putExtra(HumlaService.EXTRAS_RUSTPTT_ROLE, DeviceRole.current(mAppContext));
         connectIntent.putExtra(HumlaService.EXTRAS_ENABLE_PREPROCESSOR, mSettings.isPreprocessorEnabled());
         connectIntent.putExtra(HumlaService.EXTRAS_ECHO_CANCELLATION_METHOD, mSettings.getEchoCancellationMethod());
         if (server.isSaved()) {

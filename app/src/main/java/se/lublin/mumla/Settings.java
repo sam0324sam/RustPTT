@@ -100,6 +100,8 @@ public class Settings {
     public static final String LOW_RES_CLARITY_OFF = "off";
 
     public static final String PREF_HUB_URL = "hub_url";
+    /** "" (unset: decided by the device model), "radio" or "phone". */
+    public static final String PREF_DEVICE_ROLE = "device_role";
     public static final String PREF_HUB_TOKEN = "hub_token";
     public static final String PREF_AUTO_CHECK_UPDATE = "auto_check_update";
     public static final boolean DEFAULT_AUTO_CHECK_UPDATE = true;
@@ -467,6 +469,15 @@ public class Settings {
 
     public void setPeerWifiLocationEnabled(boolean enabled) {
         preferences.edit().putBoolean(PREF_PEER_WIFI_LOCATION, enabled).apply();
+    }
+
+    public String getDeviceRole() {
+        String role = preferences.getString(PREF_DEVICE_ROLE, "");
+        return role != null ? role.trim() : "";
+    }
+
+    public void setDeviceRole(String role) {
+        preferences.edit().putString(PREF_DEVICE_ROLE, role != null ? role.trim() : "").apply();
     }
 
     public String getHubUrl() {

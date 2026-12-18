@@ -117,6 +117,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     /** The trust store's format. */
     public static final String EXTRAS_TRUST_STORE_FORMAT = "trust_store_format";
     public static final String EXTRAS_HALF_DUPLEX = "half_duplex";
+    /** RustPTT device role announced on Authenticate: 0 = undeclared, 1 = radio, 2 = phone. */
+    public static final String EXTRAS_RUSTPTT_ROLE = "rustptt_role";
     /** A list of users that should be local muted upon connection. */
     public static final String EXTRAS_LOCAL_MUTE_HISTORY = "local_mute_history";
     /** A list of users that should be local ignored upon connection. */
@@ -136,6 +138,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     private boolean mCellularTcpStandbyPref;
     private boolean mUseTor;
     private boolean mHalfDuplexPref;
+    private int mRustpttRole;
     private String mClientName;
     private List<String> mAccessTokens;
     private String mTrustStore;
@@ -737,6 +740,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         // Modern Opus-only walkie-talkie client (legacy CELT7/11 codecs removed)
         auth.setOpus(true);
         auth.addAllTokens(mAccessTokens);
+        auth.setRustpttRole(mRustpttRole);
 
         mConnection.sendTCPMessage(version.build(), HumlaTCPMessageType.Version);
         mConnection.sendTCPMessage(auth.build(), HumlaTCPMessageType.Authenticate);
@@ -1074,6 +1078,9 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         if (extras.containsKey(EXTRAS_TRUST_STORE_FORMAT)) {
             mTrustStoreFormat = extras.getString(EXTRAS_TRUST_STORE_FORMAT);
             reconnectNeeded = true;
+        }
+        if (extras.containsKey(EXTRAS_RUSTPTT_ROLE)) {
+            mRustpttRole = extras.getInt(EXTRAS_RUSTPTT_ROLE, 0);
         }
         if (extras.containsKey(EXTRAS_HALF_DUPLEX)) {
             mHalfDuplexPref = extras.getBoolean(EXTRAS_HALF_DUPLEX);

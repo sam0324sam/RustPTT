@@ -47,6 +47,9 @@ public interface HumlaTCPMessageListener {
     public void messageRequestBlob(Mumble.RequestBlob msg);
     public void messageSuggestConfig(Mumble.SuggestConfig msg);
     public void messageVoiceTarget(Mumble.VoiceTarget msg);
+    public void messageRustpttLocation(Mumble.RustpttLocation msg);
+    public void messageRustpttOta(Mumble.RustpttOta msg);
+    public void messageRustpttLog(Mumble.RustpttLog msg);
 
     /**
      * Reads incoming protobuf TCP messages and performs the necessary action(s).
@@ -82,5 +85,8 @@ public interface HumlaTCPMessageListener {
         public void messageRequestBlob(Mumble.RequestBlob msg) {}
         public void messageSuggestConfig(Mumble.SuggestConfig msg) {}
         public void messageVoiceTarget(Mumble.VoiceTarget msg) {}
+        public void messageRustpttLocation(Mumble.RustpttLocation msg) {}
+        public void messageRustpttOta(Mumble.RustpttOta msg) {}
+        public void messageRustpttLog(Mumble.RustpttLog msg) {}
     }
 }
