@@ -224,6 +224,74 @@ public class OtaClientTest {
     }
 
     @Test
+    public void recheckDuringDownloadResumesFromPartSize() throws Exception {
+        client.download(info());
+        client.onMessage(dataMsg(0, apk, 0, CHUNK));
+        assertEquals(CHUNK, part().length());
+        // The stream stalls; the user presses the button again.
+        sent.clear();
+
+        client.check();
+        client.onMessage(infoMsg(CURRENT + 1, sha, APK_SIZE));
+
+        assertEquals(2, sent.size());
+        assertEquals(Mumble.RustpttOta.Kind.CHECK, sent.get(0).getKind());
+        Mumble.RustpttOta get = sent.get(1);
+        assertEquals(Mumble.RustpttOta.Kind.GET, get.getKind());
+        assertEquals(sha, get.getSha256());
+        assertEquals(part().length(), get.getOffset());
+        // Resuming is silent: no second download prompt.
+        assertTrue(listener.infos.isEmpty());
+
+        // A stale chunk from the replaced stream is dropped; the new stream completes the file.
+        client.onMessage(dataMsg(0, apk, 0, CHUNK));
+        assertEquals(CHUNK, part().length());
+        streamFrom(CHUNK);
+
+        assertReadyAndComplete();
+    }
+
+    @Test
+    public void infoResumesExistingPartAfterReconnect() throws Exception {
+        writePart(300_000);
+
+        client.onMessage(infoMsg(CURRENT + 1, sha, APK_SIZE));
+
+        assertEquals(300_000, onlySentGet().getOffset());
+        assertTrue(listener.infos.isEmpty());
+        streamFrom(300_000);
+        assertReadyAndComplete();
+    }
+
+    @Test
+    public void existingVerifiedApkIsReused() throws Exception {
+        assertTrue(dir.mkdirs());
+        File existing = new File(dir, "ota-" + sha + ".apk");
+        Files.write(existing.toPath(), apk);
+
+        client.download(info());
+
+        assertTrue(sent.isEmpty());
+        assertEquals(existing, listener.ready);
+        assertTrue(listener.failures.isEmpty());
+        assertArrayEquals(apk, Files.readAllBytes(existing.toPath()));
+    }
+
+    @Test
+    public void corruptExistingApkIsDeletedAndDownloaded() throws Exception {
+        assertTrue(dir.mkdirs());
+        File existing = new File(dir, "ota-" + sha + ".apk");
+        Files.write(existing.toPath(), new byte[] {1, 2, 3});
+
+        client.download(info());
+
+        assertEquals(0, onlySentGet().getOffset());
+        assertFalse(existing.exists());
+        streamFrom(0);
+        assertReadyAndComplete();
+    }
+
+    @Test
     public void ignoresDataWithUnexpectedOffset() throws Exception {
         client.download(info());
         onlySentGet();

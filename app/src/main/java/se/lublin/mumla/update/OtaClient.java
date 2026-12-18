@@ -138,7 +138,48 @@ public final class OtaClient {
         Info info = new Info(m.getVersionCode(), m.getVersionName(),
                 m.getSha256().toLowerCase(Locale.US), m.getSize());
         boolean offered = info.size() > 0 && !info.sha256().isEmpty();
-        mListener.onInfo(info, offered && info.versionCode() > mCurrentVersionCode);
+        boolean newer = offered && info.versionCode() > mCurrentVersionCode;
+        if (newer && partFile(info.sha256()).exists()) {
+            // The user already chose this version: a download is running (maybe stalled) or was
+            // cut off. Ask again from the .part size; the server replaces its old stream and the
+            // offset check drops that stream's stale chunks.
+            Log.i(TAG, "INFO for the .part in progress, resuming " + info.sha256());
+            startDownload(info);
+            return;
+        }
+        mListener.onInfo(info, newer);
+    }
+
+    private File partFile(String sha) {
+        return new File(mDir, "ota-" + sha + ".part");
+    }
+
+    private File apkFile(String sha) {
+        return new File(mDir, "ota-" + sha + ".apk");
+    }
+
+    /** Hands over an APK verified earlier (e.g. the user cancelled the installer). */
+    private boolean reuseVerifiedApk(Info info, String sha) {
+        File apk = apkFile(sha);
+        if (!apk.isFile()) {
+            return false;
+        }
+        String actual;
+        try {
+            actual = sha256Hex(apk);
+        } catch (IOException e) {
+            Log.w(TAG, "Cannot hash " + apk.getName(), e);
+            actual = "";
+        }
+        if (!actual.equals(sha)) {
+            Log.w(TAG, "Discarding " + apk.getName() + ": SHA-256 " + actual);
+            deleteQuietly(apk);
+            return false;
+        }
+        Log.i(TAG, "Reusing verified " + apk.getName());
+        mListener.onProgress(info.size(), info.size());
+        mListener.onReady(apk);
+        return true;
     }
 
     private void startDownload(Info info) {
@@ -153,7 +194,10 @@ public final class OtaClient {
             mListener.onFailed(FAIL_IO);
             return;
         }
-        File part = new File(mDir, "ota-" + sha + ".part");
+        if (reuseVerifiedApk(info, sha)) {
+            return;
+        }
+        File part = partFile(sha);
         long have = part.length(); // 0 when missing
         if (have > info.size()) {
             Log.w(TAG, "Discarding oversized " + part.getName() + ": " + have + " > " + info.size());
@@ -254,7 +298,7 @@ public final class OtaClient {
             mListener.onFailed(FAIL_BAD_SHA256);
             return;
         }
-        File apk = new File(mDir, "ota-" + expected + ".apk");
+        File apk = apkFile(expected);
         deleteQuietly(apk);
         if (!part.renameTo(apk)) {
             Log.w(TAG, "Cannot rename " + part.getName() + " to " + apk.getName());

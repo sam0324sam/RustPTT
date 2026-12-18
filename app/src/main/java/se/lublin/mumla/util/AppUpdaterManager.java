@@ -126,13 +126,14 @@ public final class AppUpdaterManager {
     /** Asks the server what it offers. The caller has checked that the service is in a channel. */
     public static void checkForUpdate(@NonNull Context context) {
         final Context appCtx = context.getApplicationContext();
-        State state = sState;
-        if (state == State.DOWNLOADING || state == State.VERIFYING) {
-            showSingleToast(appCtx, sCurrentStatus.isEmpty() ? "正在下載更新中…" : sCurrentStatus,
+        if (sState == State.VERIFYING) {
+            showSingleToast(appCtx, sCurrentStatus.isEmpty() ? "正在驗證安裝檔…" : sCurrentStatus,
                     Toast.LENGTH_SHORT);
             return;
         }
-        // A repeated press while CHECKING asks again: CHECK is harmless and the first may be lost.
+        // A press while CHECKING or DOWNLOADING asks again: an unanswered CHECK is retried, and an
+        // INFO for the version being downloaded makes OtaClient re-send GET from the .part size,
+        // which recovers a stalled stream without any timer.
         updateState(State.CHECKING, "正在檢查新版本…");
         showSingleToast(appCtx, "正在檢查新版本…", Toast.LENGTH_SHORT);
         OTA_EXECUTOR.execute(() -> client(appCtx).check());
@@ -218,7 +219,8 @@ public final class AppUpdaterManager {
                 return;
             }
             long now = System.currentTimeMillis();
-            if (now - sLastProgressMs >= PROGRESS_NOTIFY_INTERVAL_MS) {
+            // Throttle only while already DOWNLOADING, so a (re)started download shows at once.
+            if (sState != State.DOWNLOADING || now - sLastProgressMs >= PROGRESS_NOTIFY_INTERVAL_MS) {
                 sLastProgressMs = now;
                 updateState(State.DOWNLOADING, formatDownloadProgress(sDownloadName, have, size));
             }
@@ -259,13 +261,15 @@ public final class AppUpdaterManager {
                                                  long downloadedBytes,
                                                  long totalBytes) {
         double downloadedMb = downloadedBytes / (1024.0 * 1024.0);
+        // Empty after an app restart when INFO resumes an earlier .part on its own.
+        String label = versionName.isEmpty() ? "下載新版" : "下載新版 (" + versionName + ")";
         if (totalBytes > 0) {
             int percent = (int) Math.min(100L, (downloadedBytes * 100L) / totalBytes);
             double totalMb = totalBytes / (1024.0 * 1024.0);
-            return String.format(Locale.US, "下載新版 (%s) %d%% (%.1f/%.1f MB)",
-                    versionName, percent, downloadedMb, totalMb);
+            return String.format(Locale.US, "%s %d%% (%.1f/%.1f MB)",
+                    label, percent, downloadedMb, totalMb);
         }
-        return String.format(Locale.US, "下載新版 (%s) %.1f MB…", versionName, downloadedMb);
+        return String.format(Locale.US, "%s %.1f MB…", label, downloadedMb);
     }
 
     private static void launchInstaller(@NonNull Context context, @NonNull File apkFile) {
