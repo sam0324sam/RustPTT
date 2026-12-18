@@ -228,15 +228,14 @@ public class HumlaSSLSocketFactory {
             }
         }
 
+        /**
+         * Accepts any server certificate. RustPTT servers use self-signed certificates and users
+         * identify with the server password instead, so the connection stays encrypted without
+         * ever asking the user to trust a certificate (like commercial PoC radios).
+         */
         @Override
-        public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+        public void checkServerTrusted(X509Certificate[] chain, String authType) {
             mServerChain = chain;
-            try {
-                mDefaultTrustManager.checkServerTrusted(chain, authType);
-            } catch (CertificateException e) {
-                if(mTrustManager != null) mTrustManager.checkServerTrusted(chain, authType);
-                else throw e;
-            }
         }
 
         @Override

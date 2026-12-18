@@ -99,6 +99,7 @@
     <string name="chat">Chat</string>
     <string name="perm_denied">Permission denied.</string>
     <string name="connectionRefused">Connection refused</string>
+    <string name="kicked_title">Disconnected by server</string>
     <string name="confirm_delete_server">Are you sure you want to delete this server?</string>
     <string name="confirm_delete_channel">Are you sure you want to delete this channel?</string>
     <string name="no_ptt_key">No Key</string>

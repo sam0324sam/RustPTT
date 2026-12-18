@@ -1123,6 +1123,30 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                                 s.markErrorShown();
                             }
                         });
+                    } else if (error != null &&
+                            error.getReason() == HumlaException.HumlaDisconnectReason.USER_REMOVE) {
+                        // Kicked, e.g. the same name logged in on another device. Auto-reconnect is
+                        // off; reconnecting here is the user's choice (it takes the name back).
+                        Mumble.UserRemove removal = error.getUserRemove();
+                        builder.setTitle(R.string.kicked_title);
+                        builder.setMessage(removal != null && !removal.getReason().isEmpty()
+                                ? removal.getReason() : error.getMessage());
+                        builder.setPositiveButton(R.string.reconnect, (dialog, which) -> {
+                            IMumlaService s = getService();
+                            Server target = s != null ? s.getTargetServer() : null;
+                            if (s != null) {
+                                s.markErrorShown();
+                            }
+                            if (target != null) {
+                                connectToServer(target);
+                            }
+                        });
+                        builder.setNegativeButton(android.R.string.cancel, (dialog, which) -> {
+                            IMumlaService s = getService();
+                            if (s != null) {
+                                s.markErrorShown();
+                            }
+                        });
                     } else {
                         String msg = error != null ? error.getMessage() : getString(R.string.unknown);
                         builder.setMessage(msg);

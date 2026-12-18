@@ -241,7 +241,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     private final Runnable mReconnectRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!mAutoReconnect) {
+            if (!mAutoReconnect || !mReconnecting) {
                 return;
             }
             if (mConnectionState == ConnectionState.CONNECTED || mConnectionState == ConnectionState.CONNECTING) {
@@ -546,7 +546,9 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                                     }
                                 } else {
                                     mActiveNetwork = network;
-                                    if (mAutoReconnect && mConnectionState != ConnectionState.CONNECTING) {
+                                    // Only resume a pending reconnect: after a kick, a bad password or a
+                                    // user disconnect there is none, and a network change must not revive it.
+                                    if (mAutoReconnect && mReconnecting && mConnectionState != ConnectionState.CONNECTING) {
                                         Log.i(TAG, "Network restored. Resetting backoff and triggering immediate reconnect!");
                                         mReconnectDelay = INITIAL_RECONNECT_DELAY;
                                         mHandler.removeCallbacks(mReconnectRunnable);
@@ -818,12 +820,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             Log.e(TAG, "Connection lost: " + e.getMessage() + " (reason: " + e.getReason().name() + ")");
             mConnectionState = ConnectionState.CONNECTION_LOST;
 
-            // Do not hammer reconnect loop when waiting for user approval of an untrusted TLS cert
-            if (e.getReason() == HumlaException.HumlaDisconnectReason.TLS_HANDSHAKE_FAILED) {
-                setReconnecting(false);
-            } else {
-                setReconnecting(mAutoReconnect);
-            }
+            setReconnecting(mAutoReconnect && !needsUserAction(e));
         } else {
             Log.v(TAG, "Disconnected cleanly by user action");
             mConnectionState = ConnectionState.DISCONNECTED;
@@ -879,6 +876,35 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     @Override
     public void logError(String message) {
         mCallbacks.onLogError(message);
+    }
+
+    /**
+     * Disconnects that retrying cannot fix: being kicked (e.g. the same name logged in on another
+     * device — reconnecting would kick that device back, and the two would fight forever), a wrong
+     * password or username, or a TLS failure. These stop auto-reconnect and wait for the user.
+     * "Username in use" keeps retrying: older servers refuse until a ghost session times out.
+     */
+    static boolean needsUserAction(HumlaException e) {
+        switch (e.getReason()) {
+            case USER_REMOVE:
+            case TLS_HANDSHAKE_FAILED:
+                return true;
+            case REJECT:
+                Mumble.Reject reject = e.getReject();
+                if (reject == null) {
+                    return false;
+                }
+                switch (reject.getType()) {
+                    case WrongServerPW:
+                    case WrongUserPW:
+                    case InvalidUsername:
+                        return true;
+                    default:
+                        return false;
+                }
+            default:
+                return false;
+        }
     }
 
     private void cancelPendingReconnect(boolean resetDelay) {
