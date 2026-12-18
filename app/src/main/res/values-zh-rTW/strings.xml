@@ -212,7 +212,7 @@
     <string name="pref_upload_debug_log_sum">將近期 logcat 上傳至 NAS（自動同步至私有 GitHub 倉）。</string>
     <string name="pref_uploading_log">正在上傳除錯日誌…</string>
     <string name="pref_check_update_now">立即檢查更新</string>
-    <string name="pref_check_update_now_sum">透過 NAS 中繼檢查最新 APK 版本</string>
+    <string name="pref_check_update_now_sum">進入頻道後向伺服器檢查最新 APK 版本</string>
     <string name="pref_auto_check_update">開機自動檢查更新</string>
     <string name="pref_auto_check_update_sum">啟動連網後自動檢查新版 APK 並提示安裝。</string>
     <string name="pref_hub_url">NAS 中繼網址</string>

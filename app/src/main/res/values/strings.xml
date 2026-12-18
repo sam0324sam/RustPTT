@@ -260,7 +260,7 @@
     <string name="pref_upload_debug_log_sum">Send recent logcat to NAS hub (auto-synced to private GitHub repo).</string>
     <string name="pref_uploading_log">Uploading debug log…</string>
     <string name="pref_check_update_now">Check for Update Now</string>
-    <string name="pref_check_update_now_sum">Check NAS hub for newer APK release</string>
+    <string name="pref_check_update_now_sum">Ask the server for a newer APK (join a channel first)</string>
     <string name="pref_auto_check_update">Auto-Check Update on Boot</string>
     <string name="pref_auto_check_update_sum">Check for newer APK via NAS hub on startup and prompt to install.</string>
     <string name="pref_hub_url">NAS Hub URL</string>

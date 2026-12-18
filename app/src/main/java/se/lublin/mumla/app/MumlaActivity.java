@@ -461,7 +461,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
         mDatabase = new MumlaSQLiteDatabase(this);
         scheduleBackgroundStartupSync(true);
-        AppUpdaterManager.scheduleStartupTasks(this);
+        AppUpdaterManager.cleanupOnStartup(this);
 
         mDrawerLayout = findViewById(R.id.drawer_layout);
         mMainContentContainer = (ViewGroup) mDrawerLayout.getChildAt(0);

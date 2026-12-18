@@ -1,26 +1,44 @@
 package se.lublin.mumla.preference;
 
+import android.content.Context;
 import android.os.Bundle;
 import android.widget.Toast;
 
+import androidx.annotation.NonNull;
 import androidx.preference.Preference;
+
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
+import java.util.Locale;
 
 import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.R;
+import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.service.TimezoneGuardianManager;
+import se.lublin.mumla.update.OtaClient;
 import se.lublin.mumla.util.AppUpdaterManager;
 import se.lublin.mumla.util.RemoteLogUploader;
 
 public class GeneralSettingsFragment extends MumlaPreferenceFragment {
     private Preference mCheckUpdatePref;
-    private final AppUpdaterManager.UpdateListener mUpdateListener = (state, statusMessage) -> {
-        if (!isAdded() || mCheckUpdatePref == null) {
-            return;
+    private final AppUpdaterManager.UpdateListener mUpdateListener = new AppUpdaterManager.UpdateListener() {
+        @Override
+        public void onStateChanged(@NonNull AppUpdaterManager.State state, @NonNull String statusMessage) {
+            if (!isAdded() || mCheckUpdatePref == null) {
+                return;
+            }
+            if (state == AppUpdaterManager.State.IDLE || statusMessage.isEmpty()) {
+                mCheckUpdatePref.setSummary(getDefaultUpdateSummary());
+            } else {
+                mCheckUpdatePref.setSummary(statusMessage);
+            }
         }
-        if (state == AppUpdaterManager.State.IDLE || statusMessage.isEmpty()) {
-            mCheckUpdatePref.setSummary(getDefaultUpdateSummary());
-        } else {
-            mCheckUpdatePref.setSummary(statusMessage);
+
+        @Override
+        public void onUpdateOffered(@NonNull OtaClient.Info info) {
+            if (isAdded()) {
+                askToDownload(info);
+            }
         }
     };
 
@@ -45,7 +63,12 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
         if (mCheckUpdatePref != null) {
             mCheckUpdatePref.setSummary(getDefaultUpdateSummary());
             mCheckUpdatePref.setOnPreferenceClickListener(preference -> {
-                AppUpdaterManager.checkAndDownloadUpdate(requireContext(), true, null);
+                MumlaService service = MumlaService.getInstance();
+                if (service == null || !service.isInChannel()) {
+                    Toast.makeText(requireContext(), "請先進入頻道", Toast.LENGTH_SHORT).show();
+                    return true;
+                }
+                AppUpdaterManager.checkForUpdate(requireContext());
                 return true;
             });
         }
@@ -83,6 +106,19 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
     public void onDestroyView() {
         mCheckUpdatePref = null;
         super.onDestroyView();
+    }
+
+    private void askToDownload(@NonNull OtaClient.Info info) {
+        String message = String.format(Locale.US, "新版本：%s\n大小：%.1f MB\n\n是否下載？",
+                info.versionName(), info.size() / (1024.0 * 1024.0));
+        Context appContext = requireContext().getApplicationContext();
+        new MaterialAlertDialogBuilder(requireContext())
+                .setTitle("發現新版本")
+                .setMessage(message)
+                .setPositiveButton("下載", (dialog, which) ->
+                        AppUpdaterManager.download(appContext, info))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     private String getDefaultUpdateSummary() {

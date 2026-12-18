@@ -55,6 +55,7 @@ import se.lublin.humla.model.IUser;
 import se.lublin.humla.model.Message;
 import se.lublin.humla.model.TalkState;
 import se.lublin.humla.net.HumlaConnection;
+import se.lublin.humla.net.HumlaTCPMessageType;
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.humla.protocol.HumlaTCPMessageListener;
 import se.lublin.humla.util.HumlaException;
@@ -66,6 +67,7 @@ import se.lublin.mumla.app.PocketLockActivity;
 import se.lublin.mumla.service.ipc.TalkBroadcastReceiver;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppExecutors;
+import se.lublin.mumla.util.AppUpdaterManager;
 import se.lublin.mumla.util.PttSoundManager;
 import se.lublin.mumla.util.RemoteLogUploader;
 import se.lublin.mumla.util.VoiceAnnouncementPlayer;
@@ -615,6 +617,12 @@ public class MumlaService extends HumlaService implements
                 GpsBeaconManager.getInstance(MumlaService.this).reportNow();
             }
         }
+
+        /** Server answer to an OTA CHECK/GET. Runs on the TCP thread; AppUpdaterManager hands it off. */
+        @Override
+        public void messageRustpttOta(Mumble.RustpttOta msg) {
+            AppUpdaterManager.onOtaMessage(msg);
+        }
     };
 
     @Override
@@ -659,6 +667,7 @@ public class MumlaService extends HumlaService implements
     public void onConnectionDisconnected(HumlaException e) {
         stopTalkingAndCleanup();
         super.onConnectionDisconnected(e);
+        AppUpdaterManager.onDisconnected();
 
         setProximitySensorOn(false);
 
@@ -833,6 +842,25 @@ public class MumlaService extends HumlaService implements
             return false;
         }
         return mAlsaProbe.isPlaybackRunning();
+    }
+
+    /** True when connected, synchronized and in a channel: the only state that allows OTA. */
+    public boolean isInChannel() {
+        try {
+            return isConnectionEstablished() && isSynchronized() && getSessionChannel() != null;
+        } catch (IllegalStateException e) {
+            return false;
+        }
+    }
+
+    /** Sends an OTA request to the server; false when there is no synchronized connection. */
+    public boolean sendRustpttOta(Mumble.RustpttOta msg) {
+        HumlaConnection connection = getConnection();
+        if (connection == null || !connection.isSynchronized()) {
+            return false;
+        }
+        connection.sendTCPMessage(msg, HumlaTCPMessageType.RustpttOta);
+        return true;
     }
 
     /**
