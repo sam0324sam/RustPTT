@@ -296,10 +296,9 @@ public class GpsBeaconManager {
                     mMainHandler.post(() -> {
                         if (!mStarted) return;
                         mWifiStationary = true;
-                        if (mFixInProgress) {
+                        if (cancelFixOnWifiConnected(mFixInProgress, mReportNowPending)) {
                             Log.i(TAG, "Wi-Fi connected; cancelling active GPS fix.");
                             cancelActiveFix();
-                            finishReportNow();
                         }
                         maybeInjectXtra();
                     });
@@ -341,9 +340,13 @@ public class GpsBeaconManager {
     }
 
     private void planAlignedSample(long heartbeatElapsedMs) {
-        // A notification posted just before the connection dropped: the offline ticks own the alarm now.
-        if (!mStarted || isOffline()) return;
+        if (!mStarted) return;
+        // Always remember the heartbeat: the ServerSync notice reaches the main looper before
+        // onConnected flips the state to CONNECTED, and the connected transition plans it from here.
         mNextHeartbeatElapsedMs = heartbeatElapsedMs;
+        // Still CONNECTING (see above), or a notice posted just before the connection dropped: the
+        // offline ticks own the alarm until the state change runs.
+        if (isOffline()) return;
         maybeInjectXtra();
         if (!isAlignedSampleDue(heartbeatElapsedMs)) {
             // Conditions are re-checked at the next heartbeat; no wake-up for a heartbeat we would skip.
@@ -399,10 +402,20 @@ public class GpsBeaconManager {
                     Log.i(TAG, "Not connected; GPS-only offline sampling every " + (delayMs / 1000L) + "s.");
                     armWake(WAKE_OFFLINE, now + delayMs);
                 }
+            } else if (shouldPlanAlignedOnConnect(isConnected(), mNextHeartbeatElapsedMs,
+                    SystemClock.elapsedRealtime())) {
+                // Replaces any offline wake (one PendingIntent). Whichever of this and the heartbeat
+                // notice runs first, the later one plans with the same heartbeat time.
+                planAlignedSample(mNextHeartbeatElapsedMs);
             } else if (mWakeMode == WAKE_OFFLINE || !isConnected()) {
                 cancelWake();
             }
         });
+    }
+
+    /** On a connected transition, plan the aligned sample for a heartbeat notice that is still ahead. */
+    static boolean shouldPlanAlignedOnConnect(boolean connected, long nextHeartbeatElapsedMs, long nowMs) {
+        return connected && nextHeartbeatElapsedMs > nowMs;
     }
 
     private boolean isOffline() {
@@ -606,7 +619,7 @@ public class GpsBeaconManager {
             Log.i(TAG, "REPORT_NOW: sampling immediately.");
             startSample(SystemClock.elapsedRealtime(), "REPORT_NOW", false);
             if (!mFixInProgress) {
-                // Wi-Fi, no permission or providers off: the sample finished synchronously.
+                // No permission or providers off: the sample finished synchronously.
                 finishReportNow();
             }
         });
@@ -663,6 +676,16 @@ public class GpsBeaconManager {
     static boolean shouldPingOnPtt(long nowMs, long lastPttPingMs, int queued) {
         if (queued <= 0) return false;
         return lastPttPingMs <= 0L || nowMs - lastPttPingMs >= PTT_PING_MIN_INTERVAL_MS;
+    }
+
+    /** On Wi-Fi the GPS stays off (the last fix stands for the position) unless REPORT_NOW is pending. */
+    static boolean skipGpsOnWifi(boolean wifiConnected, boolean reportNowPending) {
+        return wifiConnected && !reportNowPending;
+    }
+
+    /** Wi-Fi coming up ends a running fix, except one that answers a REPORT_NOW. */
+    static boolean cancelFixOnWifiConnected(boolean fixInProgress, boolean reportNowPending) {
+        return fixInProgress && !reportNowPending;
     }
 
     /** XTRA / time injection must not wake 4G on its own: only on Wi-Fi or right after a heartbeat or PTT. */
@@ -769,22 +792,18 @@ public class GpsBeaconManager {
         }
         LocationManager lm = (LocationManager) mContext.getSystemService(Context.LOCATION_SERVICE);
 
-        // Never wake hardware GPS while connected to Wi-Fi
-        if (isWifiConnected()) {
+        // Never wake hardware GPS while connected to Wi-Fi, except for REPORT_NOW (a fresh fix was asked for)
+        boolean onWifi = isWifiConnected();
+        if (skipGpsOnWifi(onWifi, mReportNowPending)) {
             mWifiStationary = true;
             if (mLastAccurateLocation != null) {
                 enqueueWifiStationary(mLastAccurateLocation);
-            } else if (mReportNowPending && lm != null) {
-                Location last = getBestLastKnownLocation(lm);
-                if (last != null) {
-                    enqueueFix(last, SRC_LAST_KNOWN);
-                }
             } else {
                 Log.i(TAG, "Wi-Fi connected; skipping GPS search.");
             }
             return;
         }
-        mWifiStationary = false;
+        mWifiStationary = onWifi;
 
         if (mFixInProgress || lm == null) {
             return;

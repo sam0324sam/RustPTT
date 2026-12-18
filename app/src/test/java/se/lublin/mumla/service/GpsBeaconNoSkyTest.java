@@ -131,6 +131,35 @@ public class GpsBeaconNoSkyTest {
     }
 
     @Test
+    public void connectPlansTheAlignedSampleForAPendingHeartbeat() {
+        // The ServerSync heartbeat notice reached the main looper before onConnected (state still CONNECTING):
+        // the connected transition must plan it, or the first sample slips a whole heartbeat interval.
+        assertTrue(GpsBeaconManager.shouldPlanAlignedOnConnect(true, 100_000L, 10_000L));
+    }
+
+    @Test
+    public void connectDoesNotPlanAPastOrUnknownHeartbeat() {
+        assertFalse(GpsBeaconManager.shouldPlanAlignedOnConnect(true, 10_000L, 10_000L));
+        assertFalse(GpsBeaconManager.shouldPlanAlignedOnConnect(true, 0L, 10_000L));
+        assertFalse(GpsBeaconManager.shouldPlanAlignedOnConnect(false, 100_000L, 10_000L));
+    }
+
+    @Test
+    public void wifiSkipsGpsUnlessReportNowIsPending() {
+        assertTrue(GpsBeaconManager.skipGpsOnWifi(true, false));
+        // REPORT_NOW ("locate now") wants a fresh fix even on Wi-Fi.
+        assertFalse(GpsBeaconManager.skipGpsOnWifi(true, true));
+        assertFalse(GpsBeaconManager.skipGpsOnWifi(false, false));
+    }
+
+    @Test
+    public void wifiConnectingNeverCancelsAReportNowFix() {
+        assertTrue(GpsBeaconManager.cancelFixOnWifiConnected(true, false));
+        assertFalse(GpsBeaconManager.cancelFixOnWifiConnected(true, true));
+        assertFalse(GpsBeaconManager.cancelFixOnWifiConnected(false, false));
+    }
+
+    @Test
     public void xtraOnlyWhenOnWifiOrModemJustWokeUp() {
         long now = 500_000L;
         assertTrue(GpsBeaconManager.isModemLikelyAwake(true, now, 0L));
