@@ -170,6 +170,27 @@ public class FixQueueTest {
     }
 
     @Test
+    public void outOfOrderSaveExecutionStillPersistsLatestState() {
+        MemStore s = new MemStore();
+        java.util.ArrayList<Runnable> pending = new java.util.ArrayList<>();
+        FixQueue q = new FixQueue(s, pending::add);
+        addAt(q, 1000);
+        addAt(q, 2000);
+        q.onFixAck(q.pendingFixes(1).get(0).getSeq());
+        addAt(q, 3000);
+        java.util.Collections.reverse(pending);
+        for (Runnable r : pending) {
+            r.run();
+        }
+        // Run again so a task queued earlier than the final state is also covered.
+        FixQueue q2 = newQueue(s);
+        assertEquals(2, q2.size());
+        assertEquals(2000L, q2.pendingFixes(2).get(0).getTimeMs());
+        addAt(q2, 4000);
+        assertEquals(4L, q2.pendingFixes(5).get(2).getSeq());
+    }
+
+    @Test
     public void saveRunsOnTheIoExecutor() {
         MemStore s = new MemStore();
         java.util.ArrayList<Runnable> pending = new java.util.ArrayList<>();

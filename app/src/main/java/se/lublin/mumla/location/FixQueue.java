@@ -122,6 +122,8 @@ public final class FixQueue implements RustpttPingPayloadProvider {
     private final Store mStore;
     private final Executor mIo;
     private final Object mLock = new Object();
+    private final Object mWriteLock = new Object();
+    private final java.util.concurrent.atomic.AtomicBoolean mDirty = new java.util.concurrent.atomic.AtomicBoolean();
     private final ArrayList<Entry> mQueue = new ArrayList<>();
     private long mSeq;
     private Entry mLastAdded;
@@ -162,8 +164,6 @@ public final class FixQueue implements RustpttPingPayloadProvider {
         int lonE7 = (int) Math.round(lon * 1e7);
         Integer accDm = accM != null ? Integer.valueOf(Math.round(accM * 10f)) : null;
         Integer alt = altM != null ? Integer.valueOf((int) Math.round(altM)) : null;
-        final long seqToSave;
-        final String json;
         synchronized (mLock) {
             Entry last = mLastAdded;
             if (source == 2 && last != null && last.timeMs == timeMs
@@ -176,10 +176,8 @@ public final class FixQueue implements RustpttPingPayloadProvider {
             while (mQueue.size() > MAX_QUEUE) {
                 mQueue.remove(0);
             }
-            seqToSave = mSeq;
-            json = serializeLocked();
         }
-        persist(json, seqToSave);
+        persistSoon();
         return true;
     }
 
@@ -209,16 +207,14 @@ public final class FixQueue implements RustpttPingPayloadProvider {
 
     @Override
     public void onFixAck(long ackSeq) {
-        final String json;
         synchronized (mLock) {
             int before = mQueue.size();
             mQueue.removeIf(e -> e.seq <= ackSeq);
             if (mQueue.size() == before) {
                 return;
             }
-            json = serializeLocked();
         }
-        persist(json, -1);
+        persistSoon();
     }
 
     private String serializeLocked() {
@@ -233,10 +229,24 @@ public final class FixQueue implements RustpttPingPayloadProvider {
         return arr.toString();
     }
 
-    private void persist(final String json, final long seq) {
+    /**
+     * Queues one save; bursts coalesce. The task snapshots the state current at run time, so the
+     * order in which io tasks execute can never leave a stale queue or an older seq on disk.
+     */
+    private void persistSoon() {
+        if (!mDirty.compareAndSet(false, true)) {
+            return;
+        }
         mIo.execute(() -> {
-            mStore.save(json);
-            if (seq >= 0) {
+            synchronized (mWriteLock) {
+                mDirty.set(false);
+                String json;
+                long seq;
+                synchronized (mLock) {
+                    json = serializeLocked();
+                    seq = mSeq;
+                }
+                mStore.save(json);
                 mStore.saveSeq(seq);
             }
         });
