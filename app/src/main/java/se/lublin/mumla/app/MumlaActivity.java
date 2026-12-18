@@ -147,6 +147,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     private static final int PERMISSIONS_REQUEST_RECORD_AUDIO = 1;
     private static final int PERMISSIONS_REQUEST_POST_NOTIFICATIONS = 2;
     private static final int PERMISSIONS_REQUEST_LOCATION = 3;
+    private static final int PERMISSIONS_REQUEST_BACKGROUND_LOCATION = 4;
     private Server mServerPendingPerm = null;
     private Server mPendingReconnectServer = null;
     private int mPendingDrawerFragmentId = -1;
@@ -971,6 +972,22 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             }
         }
 
+        // Phones must locate from the background too ("Allow all the time"). Android 10+ only, asked once,
+        // and only after foreground location is granted (Android 11+ refuses both in one request).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !mSettings.isBackgroundLocationAsked()
+                && (ContextCompat.checkSelfPermission(MumlaActivity.this,
+                Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(MumlaActivity.this,
+                Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+                && ContextCompat.checkSelfPermission(MumlaActivity.this,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            mSettings.setBackgroundLocationAsked();
+            ActivityCompat.requestPermissions(MumlaActivity.this,
+                    new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION},
+                    PERMISSIONS_REQUEST_BACKGROUND_LOCATION);
+            return;
+        }
+
         if (mServerPendingPerm == null) {
             Log.w(TAG, "No pending server after getting permissions");
             TelemetryStore.getInstance(this).recordEvent("UI-502", 1, 0);
@@ -1012,6 +1029,11 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                                            @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
 
+        if (requestCode == PERMISSIONS_REQUEST_BACKGROUND_LOCATION) {
+            // Granted or not (the settings page may also come back with no result): carry on connecting.
+            connectToServerWithPerm();
+            return;
+        }
         if (grantResults.length == 0) {
             return;
         }

@@ -35,6 +35,7 @@ import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.util.Log;
 
+import androidx.annotation.RequiresApi;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 
@@ -254,30 +255,49 @@ public class MumlaConnectionNotification {
         }
     }
 
+    /**
+     * Foreground service type masks to try on API 34+, best first: microphone (media playback without
+     * the mic grant), with location added only while a location permission is granted. Each later
+     * entry drops one type, so a refusal caused by one type does not cost the others.
+     */
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    static int[] foregroundServiceTypeCandidates(boolean micGranted, boolean locationGranted) {
+        int mic = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        int media = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+        int location = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+        if (micGranted && locationGranted) {
+            return new int[]{mic | location, mic, media | location, media};
+        }
+        if (micGranted) {
+            return new int[]{mic, media};
+        }
+        if (locationGranted) {
+            return new int[]{media | location, media};
+        }
+        return new int[]{media};
+    }
+
     private void startForegroundSafely(Notification notification) {
         TelemetryStore telemetry = TelemetryStore.getInstance(mService);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             boolean hasMicPermission = ContextCompat.checkSelfPermission(
                     mService, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
-            if (hasMicPermission) {
+            // API 34+ throws SecurityException for a location FGS without a location grant at this moment.
+            boolean hasLocationPermission = ContextCompat.checkSelfPermission(
+                    mService, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                    || ContextCompat.checkSelfPermission(
+                    mService, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+            for (int types : foregroundServiceTypeCandidates(hasMicPermission, hasLocationPermission)) {
                 try {
-                    mService.startForeground(NotificationIds.CONNECTION, notification,
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                    mService.startForeground(NotificationIds.CONNECTION, notification, types);
                     mForegroundActive = true;
-                    telemetry.incrementCounter("fgs_start_mic_total");
+                    telemetry.incrementCounter((types & ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) != 0
+                            ? "fgs_start_mic_total" : "fgs_start_media_total");
                     return;
                 } catch (SecurityException | IllegalStateException e) {
-                    Log.w(TAG, "Failed to start MICROPHONE FGS, falling back to MEDIA_PLAYBACK", e);
+                    Log.w(TAG, "Failed to start FGS with types 0x" + Integer.toHexString(types)
+                            + ", trying the next fallback", e);
                 }
-            }
-            try {
-                mService.startForeground(NotificationIds.CONNECTION, notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-                mForegroundActive = true;
-                telemetry.incrementCounter("fgs_start_media_total");
-                return;
-            } catch (SecurityException | IllegalStateException e) {
-                Log.w(TAG, "Failed to start MEDIA_PLAYBACK FGS, posting regular notification instead", e);
             }
         } else {
             try {

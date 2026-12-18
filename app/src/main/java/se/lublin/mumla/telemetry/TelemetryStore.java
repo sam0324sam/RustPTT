@@ -316,6 +316,17 @@ public final class TelemetryStore {
         return counter != null ? counter.get() : 0L;
     }
 
+    /** Average of a latency recorded with {@link #recordLatencyMs}, or 0 when nothing was recorded. */
+    public long getLatencyAvgMs(@NonNull String name) {
+        LatencyStats stats = mLatencies.get(name);
+        return stats != null ? stats.avgMs() : 0L;
+    }
+
+    /** Seconds since this process created the store. */
+    public long getUptimeSeconds() {
+        return Math.max(0L, (mClock.elapsedRealtime() - mStartElapsedMs) / 1000L);
+    }
+
     public void recordLatencyMs(String name, long durationMs) {
         if (name == null || name.isEmpty()) {
             return;

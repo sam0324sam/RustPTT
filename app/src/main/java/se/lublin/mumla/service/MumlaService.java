@@ -54,6 +54,9 @@ import se.lublin.humla.model.IMessage;
 import se.lublin.humla.model.IUser;
 import se.lublin.humla.model.Message;
 import se.lublin.humla.model.TalkState;
+import se.lublin.humla.net.HumlaConnection;
+import se.lublin.humla.protobuf.Mumble;
+import se.lublin.humla.protocol.HumlaTCPMessageListener;
 import se.lublin.humla.util.HumlaException;
 import se.lublin.humla.util.HumlaObserver;
 import se.lublin.mumla.BuildConfig;
@@ -600,6 +603,26 @@ public class MumlaService extends HumlaService implements
         super.onDestroy();
     }
 
+    /** Server asks every reporter for its position now (RustPTT LOCATE_NOW fan-out). Runs on the TCP thread. */
+    private final HumlaTCPMessageListener mRustpttLocationHandler = new HumlaTCPMessageListener.Stub() {
+        @Override
+        public void messageRustpttLocation(Mumble.RustpttLocation msg) {
+            if (msg.getKind() == Mumble.RustpttLocation.Kind.REPORT_NOW) {
+                GpsBeaconManager.getInstance(MumlaService.this).reportNow();
+            }
+        }
+    };
+
+    @Override
+    protected void onConnectionCreated(HumlaConnection connection) {
+        super.onConnectionCreated(connection);
+        // Every reconnect builds a new HumlaConnection, so the location wiring is redone each time.
+        GpsBeaconManager gps = GpsBeaconManager.getInstance(this);
+        connection.setRustpttPayloadProvider(gps.payloadProvider());
+        connection.setHeartbeatListener(gps.heartbeatListener());
+        connection.addTCPMessageHandlers(mRustpttLocationHandler);
+    }
+
     @Override
     public void onConnectionSynchronized() {
         try {
@@ -625,7 +648,6 @@ public class MumlaService extends HumlaService implements
         // Ensure proximity lock is never left active (handset mode removed)
         setProximitySensorOn(false);
 
-        GpsBeaconManager.getInstance(this).onServerSynchronized();
         RemoteLogUploader.uploadPendingCrashIfAny(this);
     }
 

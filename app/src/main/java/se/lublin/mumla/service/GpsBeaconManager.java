@@ -2,8 +2,12 @@ package se.lublin.mumla.service;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.SharedPreferences;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.location.GnssStatus;
 import android.location.Location;
@@ -23,41 +27,37 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
 
-import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.Iterator;
+import java.util.Collections;
 import java.util.List;
-import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-import se.lublin.humla.IHumlaSession;
 import se.lublin.humla.model.HumlaCoreMetrics;
 import se.lublin.humla.model.IUser;
+import se.lublin.humla.net.HumlaConnection;
+import se.lublin.humla.net.RustpttPingPayloadProvider;
+import se.lublin.humla.protobuf.Mumble;
 import se.lublin.mumla.Settings;
+import se.lublin.mumla.location.FixConverger;
+import se.lublin.mumla.location.FixQueue;
+import se.lublin.mumla.location.HealthSnapshot;
+import se.lublin.mumla.location.LeadTimeEstimator;
+import se.lublin.mumla.location.SamplingPolicy;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppExecutors;
-import se.lublin.mumla.util.HttpConnectionUtils;
-import se.lublin.mumla.util.RemoteLogUploader;
 
 /**
- * Lightweight, low-power GPS beacon uploader for ski walkie-talkies.
- *
- * Architecture (decoupled from Mumble voice chat):
- * 1. Samples GPS (with Network fallback, XTRA injection, GNSS open-sky dynamic extend,
- *    and Wi-Fi zero-GPS power saving) at adaptive intervals.
- * 2. Persists up to 30 unsent track points in SharedPreferences off the main thread,
- *    tagged with monotonic seqIds so concurrent queue overflow never deletes newly added points.
- * 3. HTTP POSTs batched JSON points + optional compact telemetry metrics directly to
- *    <hubUrl>/gps with X-Mumla-Token so phones can view live markers, tracks, & health.
+ * Low-power GPS sampler for ski walkie-talkies. Fixes ride the Mumble TCP heartbeat:
+ * 1. {@link HumlaConnection} reports when the next heartbeat is due. An exact allow-while-idle alarm
+ *    switches GPS on {@link LeadTimeEstimator#leadSeconds()} earlier so the fix can ride that heartbeat.
+ * 2. {@link SamplingPolicy} (60 s minimum, plus the Wi-Fi / no-sky / failure / battery / stationary
+ *    intervals of {@link #computeNextBeaconIntervalMs()}) decides whether a heartbeat gets a sample.
+ * 3. GPS fixes are refined by {@link FixConverger} and stored in {@link FixQueue}, which every heartbeat
+ *    drains until the server acks them. The heartbeat never waits for GPS.
+ * 4. PTT sends a heartbeat early when fixes are queued; the server's REPORT_NOW samples immediately
+ *    (ignoring intervals and backoff) and sends a heartbeat once the fix is done or timed out.
  */
 public class GpsBeaconManager {
     private static final String TAG = "GpsBeaconManager";
@@ -75,9 +75,13 @@ public class GpsBeaconManager {
     static final float NO_SKY_MIN_USABLE_CN0 = 20.0f;
     public static final long XTRA_INJECTION_INTERVAL_MS = 6 * 3600 * 1000L;
     public static final long EPHEMERIS_STALE_MS = 2 * 3600 * 1000L;
-    public static final long INITIAL_DELAY_MS = 15 * 1000L;
     public static final long WIFI_LOST_RETRY_DELAY_MS = 10 * 1000L;
     public static final long PTT_WAKE_COOLDOWN_MS = 2 * 60 * 1000L;
+    /** A PTT sends an early heartbeat (when fixes are queued) at most this often. */
+    public static final long PTT_PING_MIN_INTERVAL_MS = 60 * 1000L;
+    /** After a heartbeat or PTT the modem stays awake this long, so XTRA downloads cost no extra radio wake-up. */
+    static final long MODEM_AWAKE_WINDOW_MS = 10 * 1000L;
+    /** Overall fix timeout, also when the fix is aligned to a heartbeat. */
     public static final long GPS_FIX_TIMEOUT_MS = 45 * 1000L;
     public static final long GPS_COLD_FIX_TIMEOUT_MS = 90 * 1000L;
     public static final long GPS_OUTDOOR_EXTEND_MS = 90 * 1000L;
@@ -87,63 +91,67 @@ public class GpsBeaconManager {
     private static final int OUTDOOR_SKY_MIN_SATS = 4;
     private static final float OUTDOOR_SKY_MIN_CN0 = 25.0f;
     private static final float STATIONARY_DISTANCE_METERS = 30.0f;
-    private static final int MAX_PENDING_QUEUE = 30;
     private static final String MASKED_BSSID = "02:00:00:00:00:00";
 
-    private static final String PREFS_NAME = "mumla_gps_beacon_prefs";
-    private static final String KEY_PENDING_QUEUE = "pending_gps_points_v2";
+    private static final String ACTION_ALIGNED_WAKE = "se.lublin.mumla.action.GPS_ALIGNED_WAKE";
+    private static final int ALIGNED_WAKE_REQUEST_CODE = 1002;
+    /** "No sample yet": far enough in the past that every interval has elapsed, without overflow. */
+    private static final long NEVER = Long.MIN_VALUE / 4;
 
-    private static final class QueuedPoint {
-        final long seqId;
-        final JSONObject payload;
-
-        QueuedPoint(long seqId, JSONObject payload) {
-            this.seqId = seqId;
-            this.payload = payload;
-        }
-    }
+    static final String SRC_GPS = "GPS";
+    static final String SRC_GPS_COARSE = "GPS粗略";
+    static final String SRC_NETWORK = "網路定位";
+    static final String SRC_LAST_KNOWN = "最後已知";
+    static final String SRC_CACHED = "快取定位";
+    static final String SRC_WIFI_STATIONARY = "Wi-Fi靜止";
 
     private static volatile GpsBeaconManager sInstance;
 
     private final Context mContext;
-    private final SharedPreferences mPrefs;
     private final Handler mMainHandler;
-
-    private final Object mQueueLock = new Object();
-    private final Object mFlushLock = new Object();
-    private final List<QueuedPoint> mPendingQueue = new ArrayList<>();
-    private long mNextSeqId = 1L;
-    private volatile boolean mQueueLoaded = false;
+    /** Single thread: builds the queue (reads SharedPreferences) and performs all of its disk writes. */
+    private final ExecutorService mFixQueueIo;
+    private volatile FixQueue mFixQueue;
+    private final SamplingPolicy mSamplingPolicy = new SamplingPolicy();
+    private LeadTimeEstimator mLeadTime = new LeadTimeEstimator(false);
 
     private volatile MumlaService mService;
     private boolean mStarted = false;
+    private BroadcastReceiver mAlignedWakeReceiver;
+
+    // Heartbeat alignment. Written on the ping thread: mHeartbeatIntervalS, mLastModemActivityElapsedMs.
+    private volatile int mHeartbeatIntervalS = 0;
+    private volatile long mLastModemActivityElapsedMs = 0L;
+    private long mNextHeartbeatElapsedMs = 0L;
+    /** Heartbeat time (aligned samples) or start time (immediate samples) of the last sample. */
+    private long mLastSampleAnchorMs = NEVER;
+    private long mLastPttPingElapsedMs = 0L;
+    private boolean mReportNowPending = false;
 
     private Location mLastAccurateLocation;
     private long mLastGpsFixElapsedMs = 0L;
     private int mConsecutiveColdFailures = 0;
     private int mConsecutiveNoSkyFailures = 0;
-    private long mScheduledIntervalMs = 0L;
     private long mLastXtraInjectionMs = 0L;
     private long mLastPttWakeElapsedMs = 0L;
     private boolean mOutdoorStationary = false;
     private boolean mWifiStationary = false;
+    private long mLastWifiReportedFixTimeMs = 0L;
     private volatile boolean mHadWifi = false;
-    private boolean mHasLastFallback = false;
-    private double mLastFallbackLat = 0.0;
-    private double mLastFallbackLng = 0.0;
-    private int mLastFallbackBat = -1;
-    private boolean mLastFallbackCharging = false;
 
     private volatile int mLatestBatteryPercent = 100;
     private volatile boolean mLatestIsCharging = false;
 
     private volatile boolean mFixInProgress = false;
     private boolean mFixExtended = false;
+    private boolean mFixUsesGps = false;
     private long mFixStartedElapsedMs = 0L;
-    private String mPendingImmediateReason = null;
     private LocationListener mActiveListener;
     private Location mActiveNetworkFix;
-    private Location mActiveCoarseGpsFix;
+    private FixConverger mConverger;
+    /** Most accurate GPS fix of the active search (the Location behind {@code mConverger.best()}). */
+    private Location mBestGpsFix;
+    private Runnable mConvergeDeadlineRunnable;
     private Runnable mFixTimeoutRunnable;
     private Runnable mNoSkyEarlyAbortRunnable;
     private PowerManager.WakeLock mFixWakeLock;
@@ -154,36 +162,46 @@ public class GpsBeaconManager {
     private int mPeakEphSats = 0;
     private float mPeakMaxCn0 = 0f;
     private ConnectivityManager.NetworkCallback mWifiNetworkCallback;
-    private ConnectivityManager.NetworkCallback mInternetNetworkCallback;
 
     private final Runnable mWifiLostRunnable = new Runnable() {
         @Override
         public void run() {
             if (!mStarted || isWifiConnected()) return;
             mHadWifi = false;
-            Log.i(TAG, "Wi-Fi lost for 10s (likely moved outdoors); resetting backoff and triggering GPS fix.");
+            Log.i(TAG, "Wi-Fi lost for 10s (likely moved outdoors); resetting backoff and sampling GPS.");
             mConsecutiveColdFailures = 0;
             mConsecutiveNoSkyFailures = 0;
             mWifiStationary = false;
             if (isEphemerisStale()) {
                 mLastXtraInjectionMs = 0L;
             }
-            mMainHandler.removeCallbacks(mPeriodicBeaconRunnable);
-            mMainHandler.post(mPeriodicBeaconRunnable);
+            sampleNowIfAllowed("Wi-Fi lost");
         }
     };
 
-    private final Runnable mPeriodicBeaconRunnable = new Runnable() {
+    private final RustpttPingPayloadProvider mPayloadProvider = new RustpttPingPayloadProvider() {
         @Override
-        public void run() {
-            if (!mStarted) return;
-            performLocationSample(false, null);
-            long nextIntervalMs = computeNextBeaconIntervalMs();
-            mScheduledIntervalMs = nextIntervalMs;
-            Log.i(TAG, "Next GPS sample scheduled in " + (nextIntervalMs / 60000L) + "m.");
-            mMainHandler.postDelayed(this, nextIntervalMs);
+        public List<Mumble.RustpttFix> pendingFixes(int max) {
+            FixQueue q = mFixQueue;
+            return q != null ? q.pendingFixes(max) : Collections.emptyList();
+        }
+
+        @Override
+        public Mumble.RustpttHealth health() {
+            FixQueue q = mFixQueue;
+            return q != null ? q.health() : buildHealth();
+        }
+
+        @Override
+        public void onFixAck(long ackSeq) {
+            FixQueue q = mFixQueue;
+            if (q != null) {
+                q.onFixAck(ackSeq);
+            }
         }
     };
+
+    private final HumlaConnection.HeartbeatListener mHeartbeatListener = this::onNextHeartbeat;
 
     public static GpsBeaconManager getInstance(Context context) {
         if (sInstance == null) {
@@ -198,9 +216,30 @@ public class GpsBeaconManager {
 
     private GpsBeaconManager(Context context) {
         mContext = context;
-        mPrefs = mContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         mMainHandler = AppExecutors.mainHandler();
-        AppExecutors.io().execute(this::ensureQueueLoadedSync);
+        mFixQueueIo = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "MumlaFixQueue");
+            t.setDaemon(true);
+            t.setPriority(Thread.NORM_PRIORITY - 1);
+            return t;
+        });
+        mFixQueueIo.execute(() -> {
+            FixQueue queue = new FixQueue(new FixQueue.PrefsStore(
+                    mContext.getSharedPreferences(FixQueue.PREFS_NAME, Context.MODE_PRIVATE)), mFixQueueIo);
+            queue.setHealthSupplier(this::buildHealth);
+            mFixQueue = queue;
+            Log.i(TAG, "Fix queue loaded (queued=" + queue.size() + ")");
+        });
+    }
+
+    /** Payload (queued fixes + health) for every TCP heartbeat; set on each new connection. */
+    public RustpttPingPayloadProvider payloadProvider() {
+        return mPayloadProvider;
+    }
+
+    /** Heartbeat timing listener; set on each new connection. */
+    public HumlaConnection.HeartbeatListener heartbeatListener() {
+        return mHeartbeatListener;
     }
 
     public synchronized void start(MumlaService service) {
@@ -210,24 +249,22 @@ public class GpsBeaconManager {
         }
         mStarted = true;
         mHadWifi = isWifiConnected();
+        mLeadTime = new LeadTimeEstimator(DeviceRole.current(mContext) == DeviceRole.RADIO && !mHadWifi);
         registerNetworkCallbacks();
-        int queuedCount;
-        synchronized (mQueueLock) {
-            queuedCount = mPendingQueue.size();
-        }
-        Log.i(TAG, "GpsBeaconManager started (HTTP Hub mode, queued=" + queuedCount + ", wifi=" + mHadWifi + ")");
-        mMainHandler.removeCallbacks(mPeriodicBeaconRunnable);
-        mMainHandler.postDelayed(mPeriodicBeaconRunnable, INITIAL_DELAY_MS);
-        flushPendingQueueAsync();
+        registerAlignedWakeReceiver();
+        Log.i(TAG, "GpsBeaconManager started (heartbeat-aligned, lead=" + mLeadTime.leadSeconds()
+                + "s, wifi=" + mHadWifi + ")");
     }
 
     public synchronized void stop() {
         if (!mStarted) return;
         mStarted = false;
         unregisterNetworkCallbacks();
-        mMainHandler.removeCallbacksAndMessages(null);
+        cancelAlignedWake();
+        unregisterAlignedWakeReceiver();
+        mMainHandler.removeCallbacks(mWifiLostRunnable);
         cancelActiveFix();
-        mScheduledIntervalMs = 0L;
+        mReportNowPending = false;
         mService = null;
         Log.i(TAG, "GpsBeaconManager stopped.");
     }
@@ -251,7 +288,9 @@ public class GpsBeaconManager {
                         if (mFixInProgress) {
                             Log.i(TAG, "Wi-Fi connected; cancelling active GPS fix.");
                             cancelActiveFix();
+                            finishReportNow();
                         }
+                        maybeInjectXtra();
                     });
                 }
 
@@ -263,26 +302,6 @@ public class GpsBeaconManager {
                 }
             };
             cm.registerNetworkCallback(wifiReq, mWifiNetworkCallback);
-
-            NetworkRequest internetReq = new NetworkRequest.Builder()
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    .build();
-            mInternetNetworkCallback = new ConnectivityManager.NetworkCallback() {
-                @Override
-                public void onAvailable(Network network) {
-                    if (!mStarted) return;
-                    boolean hasPending;
-                    synchronized (mQueueLock) {
-                        hasPending = !mPendingQueue.isEmpty();
-                    }
-                    if (hasPending) {
-                        flushPendingQueueAsync();
-                    }
-                    // Also trigger pending crash report upload when connectivity returns
-                    RemoteLogUploader.uploadPendingCrashIfAny(mContext);
-                }
-            };
-            cm.registerNetworkCallback(internetReq, mInternetNetworkCallback);
         } catch (Exception e) {
             Log.w(TAG, "Failed to register network callbacks: " + e.getMessage());
         }
@@ -296,13 +315,159 @@ public class GpsBeaconManager {
             } catch (Exception ignored) {}
             mWifiNetworkCallback = null;
         }
-        if (mInternetNetworkCallback != null) {
-            try {
-                if (cm != null) cm.unregisterNetworkCallback(mInternetNetworkCallback);
-            } catch (Exception ignored) {}
-            mInternetNetworkCallback = null;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Heartbeat alignment
+    // ---------------------------------------------------------------------------------------------
+
+    /** Ping thread: the next TCP heartbeat is expected at {@code heartbeatElapsedMs}. */
+    private void onNextHeartbeat(long heartbeatElapsedMs, int intervalS) {
+        mHeartbeatIntervalS = intervalS;
+        // Called as a heartbeat goes out (and at session start), so the modem is awake right now.
+        mLastModemActivityElapsedMs = SystemClock.elapsedRealtime();
+        mMainHandler.post(() -> planAlignedSample(heartbeatElapsedMs));
+    }
+
+    private void planAlignedSample(long heartbeatElapsedMs) {
+        if (!mStarted) return;
+        mNextHeartbeatElapsedMs = heartbeatElapsedMs;
+        maybeInjectXtra();
+        if (!isAlignedSampleDue(heartbeatElapsedMs)) {
+            // Conditions are re-checked at the next heartbeat; no wake-up for a heartbeat we would skip.
+            cancelAlignedWake();
+            return;
+        }
+        scheduleAlignedWake(alignedWakeAtMs(heartbeatElapsedMs, mLeadTime.leadSeconds(),
+                SystemClock.elapsedRealtime()));
+    }
+
+    /** Main thread, from the alarm broadcast (which holds a wakelock until this returns). */
+    private void onAlignedWake() {
+        if (!mStarted || mFixInProgress) return;
+        long heartbeatElapsedMs = mNextHeartbeatElapsedMs;
+        if (!isAlignedSampleDue(heartbeatElapsedMs)) return;
+        startSample(heartbeatElapsedMs, "heartbeat in "
+                + Math.max(0L, heartbeatElapsedMs - SystemClock.elapsedRealtime()) / 1000L + "s");
+    }
+
+    private boolean isAlignedSampleDue(long heartbeatElapsedMs) {
+        return mSamplingPolicy.shouldSample(heartbeatElapsedMs, mLastSampleAnchorMs, nextAllowedMs(), false);
+    }
+
+    private long nextAllowedMs() {
+        return mLastSampleAnchorMs + computeNextBeaconIntervalMs();
+    }
+
+    /** When GPS must be switched on for a heartbeat due at {@code heartbeatElapsedMs}; never in the past. */
+    static long alignedWakeAtMs(long heartbeatElapsedMs, int leadSeconds, long nowElapsedMs) {
+        return Math.max(nowElapsedMs, heartbeatElapsedMs - leadSeconds * 1000L);
+    }
+
+    private PendingIntent alignedWakeIntent(int flags) {
+        Intent intent = new Intent(ACTION_ALIGNED_WAKE);
+        intent.setPackage(mContext.getPackageName());
+        return PendingIntent.getBroadcast(mContext, ALIGNED_WAKE_REQUEST_CODE, intent,
+                flags | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /**
+     * ELAPSED_REALTIME_WAKEUP + allow-while-idle: fires (and wakes the CPU) in deep sleep and in Doze,
+     * unlike the heartbeat's own executor, whose clock stops while the CPU sleeps.
+     */
+    private void scheduleAlignedWake(long atElapsedMs) {
+        AlarmManager am = (AlarmManager) mContext.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        PendingIntent pi = alignedWakeIntent(PendingIntent.FLAG_UPDATE_CURRENT);
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()) {
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, atElapsedMs, pi);
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, atElapsedMs, pi);
+            }
+        } catch (SecurityException e) {
+            Log.w(TAG, "Exact alarm refused; using an inexact wake-up: " + e.getMessage());
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, atElapsedMs, pi);
         }
     }
+
+    private void cancelAlignedWake() {
+        AlarmManager am = (AlarmManager) mContext.getSystemService(Context.ALARM_SERVICE);
+        PendingIntent pi = alignedWakeIntent(PendingIntent.FLAG_NO_CREATE);
+        if (am != null && pi != null) {
+            am.cancel(pi);
+        }
+    }
+
+    private void registerAlignedWakeReceiver() {
+        mAlignedWakeReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent != null && ACTION_ALIGNED_WAKE.equals(intent.getAction())) {
+                    onAlignedWake();
+                }
+            }
+        };
+        ContextCompat.registerReceiver(mContext, mAlignedWakeReceiver, new IntentFilter(ACTION_ALIGNED_WAKE),
+                ContextCompat.RECEIVER_NOT_EXPORTED);
+    }
+
+    private void unregisterAlignedWakeReceiver() {
+        if (mAlignedWakeReceiver != null) {
+            try {
+                mContext.unregisterReceiver(mAlignedWakeReceiver);
+            } catch (Exception ignored) {}
+            mAlignedWakeReceiver = null;
+        }
+    }
+
+    private void startSample(long anchorMs, String reason) {
+        mLastSampleAnchorMs = anchorMs;
+        performLocationSample(reason);
+    }
+
+    /** Immediate sample that still honours the 60 s minimum and the interval / backoff rules. */
+    private void sampleNowIfAllowed(String reason) {
+        long now = SystemClock.elapsedRealtime();
+        if (mFixInProgress || !mSamplingPolicy.shouldSample(now, mLastSampleAnchorMs, nextAllowedMs(), false)) {
+            return;
+        }
+        startSample(now, reason);
+    }
+
+    private void sendHeartbeatNow() {
+        MumlaService service = mService;
+        HumlaConnection connection = service != null ? service.getConnection() : null;
+        if (connection != null) {
+            connection.sendTcpPingNow();
+        }
+    }
+
+    /** Ping thread: health snapshot for the heartbeat. Must never throw (it would stop the pings). */
+    private Mumble.RustpttHealth buildHealth() {
+        try {
+            TelemetryStore telemetry = TelemetryStore.getInstance(mContext);
+            MumlaService service = mService;
+            HumlaCoreMetrics metrics = service != null ? service.getCoreMetricsSnapshot() : null;
+            return HealthSnapshot.build(mLatestBatteryPercent, mLatestIsCharging, telemetry.getUptimeSeconds(),
+                            metrics, mHeartbeatIntervalS)
+                    .toBuilder()
+                    .setPttLatencyMs(clampToInt(telemetry.getLatencyAvgMs("ptt_keydown_to_tx_ms")))
+                    .setReconnects(clampToInt(telemetry.getCounter("reconnect_attempt_total")))
+                    .build();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Health snapshot failed: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private static int clampToInt(long v) {
+        return (int) Math.max(0L, Math.min(v, Integer.MAX_VALUE));
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // External triggers
+    // ---------------------------------------------------------------------------------------------
 
     private boolean isEphemerisStale() {
         return mLastAccurateLocation == null
@@ -326,10 +491,6 @@ public class GpsBeaconManager {
         return getCurrentWifiBssid() != null;
     }
 
-    public void onServerSynchronized() {
-        flushPendingQueueAsync();
-    }
-
     public void updateBatteryStatus(int percent, boolean isCharging) {
         mLatestBatteryPercent = percent;
         mLatestIsCharging = isCharging;
@@ -338,34 +499,111 @@ public class GpsBeaconManager {
     public void triggerImmediateBeacon(String reasonTag) {
         if (!mStarted) return;
         Log.i(TAG, "Immediate GPS beacon requested: " + reasonTag);
-        mMainHandler.post(() -> performLocationSample(true, reasonTag));
+        mMainHandler.post(() -> {
+            if (!mStarted || mFixInProgress) return;
+            startSample(SystemClock.elapsedRealtime(), reasonTag);
+        });
     }
 
     /**
-     * If GPS is currently in indoor/cold-failure backoff on 4G, a PTT transmission
-     * signals the user is actively operating the walkie-talkie: reset backoff and
-     * immediately attempt a GPS fix (throttled by a 2-minute cooldown).
+     * Server REPORT_NOW: locate right away ignoring interval and backoff (with convergence), then send a
+     * heartbeat as soon as the fix is done or has timed out.
+     */
+    public void reportNow() {
+        mMainHandler.post(() -> {
+            if (!mStarted) return;
+            mReportNowPending = true;
+            if (mFixInProgress) {
+                Log.i(TAG, "REPORT_NOW during an active fix; heartbeat follows when it ends.");
+                return;
+            }
+            Log.i(TAG, "REPORT_NOW: sampling immediately.");
+            startSample(SystemClock.elapsedRealtime(), "REPORT_NOW");
+            if (!mFixInProgress) {
+                // Wi-Fi, no permission or providers off: the sample finished synchronously.
+                finishReportNow();
+            }
+        });
+    }
+
+    private void finishReportNow() {
+        if (!mReportNowPending) return;
+        mReportNowPending = false;
+        Log.i(TAG, "REPORT_NOW done; sending heartbeat now.");
+        sendHeartbeatNow();
+    }
+
+    /**
+     * PTT means the modem is awake: send queued fixes right away (at most once a minute). If GPS is in
+     * indoor/cold-failure backoff on 4G, the user is actively operating the radio: reset the backoff and
+     * attempt a GPS fix now (throttled by a 2-minute cooldown).
      */
     public void onPttActivity() {
         if (!mStarted) return;
         mMainHandler.post(() -> {
-            if (!mStarted || mFixInProgress || mConsecutiveColdFailures <= 0) return;
-            if (isWifiConnected()) return;
+            if (!mStarted) return;
             long now = SystemClock.elapsedRealtime();
+            mLastModemActivityElapsedMs = now;
+            FixQueue queue = mFixQueue;
+            int queued = queue != null ? queue.size() : 0;
+            if (shouldPingOnPtt(now, mLastPttPingElapsedMs, queued)) {
+                mLastPttPingElapsedMs = now;
+                Log.i(TAG, "PTT with " + queued + " queued fix(es); sending heartbeat now.");
+                sendHeartbeatNow();
+            }
+            maybeInjectXtra();
+
+            if (mFixInProgress || mConsecutiveColdFailures <= 0) return;
+            if (isWifiConnected()) return;
             if (mLastPttWakeElapsedMs > 0L && (now - mLastPttWakeElapsedMs) < PTT_WAKE_COOLDOWN_MS) {
                 return;
             }
             mLastPttWakeElapsedMs = now;
             Log.i(TAG, "PTT activity during GPS backoff (coldFailures=" + mConsecutiveColdFailures
-                    + "); resetting backoff and starting GPS fix immediately.");
+                    + "); resetting backoff and starting GPS fix.");
             mConsecutiveColdFailures = 0;
             mConsecutiveNoSkyFailures = 0;
             if (isEphemerisStale()) {
                 mLastXtraInjectionMs = 0L;
             }
-            mMainHandler.removeCallbacks(mPeriodicBeaconRunnable);
-            mMainHandler.post(mPeriodicBeaconRunnable);
+            sampleNowIfAllowed("PTT");
         });
+    }
+
+    /** PTT heartbeat throttle: only with queued fixes, and at most once per {@link #PTT_PING_MIN_INTERVAL_MS}. */
+    static boolean shouldPingOnPtt(long nowMs, long lastPttPingMs, int queued) {
+        if (queued <= 0) return false;
+        return lastPttPingMs <= 0L || nowMs - lastPttPingMs >= PTT_PING_MIN_INTERVAL_MS;
+    }
+
+    /** XTRA / time injection must not wake 4G on its own: only on Wi-Fi or right after a heartbeat or PTT. */
+    static boolean isModemLikelyAwake(boolean wifiConnected, long nowMs, long lastModemActivityMs) {
+        return wifiConnected || (lastModemActivityMs > 0L && nowMs - lastModemActivityMs <= MODEM_AWAKE_WINDOW_MS);
+    }
+
+    @SuppressLint("MissingPermission")
+    private void maybeInjectXtra() {
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - mLastXtraInjectionMs < XTRA_INJECTION_INTERVAL_MS) return;
+        if (!hasLocationPermission()) return;
+        if (!isModemLikelyAwake(isWifiConnected(), SystemClock.elapsedRealtime(), mLastModemActivityElapsedMs)) {
+            return;
+        }
+        LocationManager lm = (LocationManager) mContext.getSystemService(Context.LOCATION_SERVICE);
+        if (lm == null) return;
+        try {
+            if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) return;
+        } catch (Exception e) {
+            return;
+        }
+        mLastXtraInjectionMs = nowMs;
+        try {
+            lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_time_injection", null);
+            lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_xtra_injection", null);
+            Log.i(TAG, "Triggered GPS XTRA & time injection.");
+        } catch (Exception e) {
+            Log.w(TAG, "XTRA/time injection failed: " + e.getMessage());
+        }
     }
 
     public String getConnectedUserName() {
@@ -388,6 +626,7 @@ public class GpsBeaconManager {
         return (def != null && !def.trim().isEmpty()) ? def.trim() : "WalkieTalkie";
     }
 
+    /** Minimum time from the last sample to the next one; the source of SamplingPolicy's nextAllowedMs. */
     private long computeNextBeaconIntervalMs() {
         if (!mLatestIsCharging && mLatestBatteryPercent <= 10) {
             return CRITICAL_BATTERY_INTERVAL_MS;
@@ -429,18 +668,28 @@ public class GpsBeaconManager {
         }
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Fix acquisition
+    // ---------------------------------------------------------------------------------------------
+
     @SuppressLint("MissingPermission")
-    private void performLocationSample(boolean forceImmediate, String reasonTag) {
+    private void performLocationSample(String reason) {
         if (!hasLocationPermission()) {
             Log.w(TAG, "Location permission missing; skipping GPS sample.");
             return;
         }
+        LocationManager lm = (LocationManager) mContext.getSystemService(Context.LOCATION_SERVICE);
 
         // Never wake hardware GPS while connected to Wi-Fi
         if (isWifiConnected()) {
             mWifiStationary = true;
             if (mLastAccurateLocation != null) {
-                enqueueAndUpload(mLastAccurateLocation, "Wi-Fi靜止", reasonTag);
+                enqueueWifiStationary(mLastAccurateLocation);
+            } else if (mReportNowPending && lm != null) {
+                Location last = getBestLastKnownLocation(lm);
+                if (last != null) {
+                    enqueueFix(last, SRC_LAST_KNOWN);
+                }
             } else {
                 Log.i(TAG, "Wi-Fi connected; skipping GPS search.");
             }
@@ -448,15 +697,9 @@ public class GpsBeaconManager {
         }
         mWifiStationary = false;
 
-        if (mFixInProgress) {
-            if (reasonTag != null && !reasonTag.isEmpty()) {
-                mPendingImmediateReason = reasonTag;
-            }
+        if (mFixInProgress || lm == null) {
             return;
         }
-
-        LocationManager lm = (LocationManager) mContext.getSystemService(Context.LOCATION_SERVICE);
-        if (lm == null) return;
 
         boolean gpsEnabled = false;
         boolean netEnabled = false;
@@ -467,17 +710,19 @@ public class GpsBeaconManager {
             Log.w(TAG, "Both GPS and Network providers disabled; checking lastKnown fallback.");
             Location last = getBestLastKnownLocation(lm);
             if (last != null) {
-                enqueueAndUpload(last, "快取定位", reasonTag);
+                enqueueFix(last, SRC_CACHED);
             }
             return;
         }
 
+        long startedElapsedMs = SystemClock.elapsedRealtime();
         mFixInProgress = true;
         mFixExtended = false;
-        mFixStartedElapsedMs = SystemClock.elapsedRealtime();
-        mPendingImmediateReason = reasonTag;
+        mFixUsesGps = gpsEnabled;
+        mFixStartedElapsedMs = startedElapsedMs;
+        mConverger = new FixConverger(startedElapsedMs);
+        mBestGpsFix = null;
         mActiveNetworkFix = null;
-        mActiveCoarseGpsFix = null;
         mPeakVisibleSats = 0;
         mPeakUsedSats = 0;
         mPeakSignalSats = 0;
@@ -487,24 +732,18 @@ public class GpsBeaconManager {
         boolean staleEphemeris = isEphemerisStale();
         long timeoutMs = staleEphemeris ? GPS_COLD_FIX_TIMEOUT_MS : GPS_FIX_TIMEOUT_MS;
 
-        Log.i(TAG, "Starting location fix (gps=" + gpsEnabled + ", net=" + netEnabled
-                + ", wifi=false, stale=" + staleEphemeris
-                + ", timeout=" + (timeoutMs / 1000L) + "s, coldFailures=" + mConsecutiveColdFailures + ")");
+        Log.i(TAG, "Starting location fix (" + reason + ", gps=" + gpsEnabled + ", net=" + netEnabled
+                + ", stale=" + staleEphemeris + ", timeout=" + (timeoutMs / 1000L) + "s, lead="
+                + mLeadTime.leadSeconds() + "s, coldFailures=" + mConsecutiveColdFailures + ")");
 
         acquireFixWakeLock(timeoutMs + 10_000L);
 
         mActiveListener = new LocationListener() {
             @Override
             public void onLocationChanged(Location loc) {
-                if (loc == null) return;
+                if (loc == null || !mFixInProgress) return;
                 if (LocationManager.GPS_PROVIDER.equals(loc.getProvider())) {
-                    if (loc.hasAccuracy() && loc.getAccuracy() > 120f) {
-                        if (mActiveCoarseGpsFix == null || loc.getAccuracy() < mActiveCoarseGpsFix.getAccuracy()) {
-                            mActiveCoarseGpsFix = loc;
-                        }
-                        return;
-                    }
-                    onFixResolved(loc, "GPS", mPendingImmediateReason);
+                    onGpsFix(loc);
                 } else {
                     mActiveNetworkFix = loc;
                 }
@@ -517,17 +756,7 @@ public class GpsBeaconManager {
 
         try {
             if (gpsEnabled) {
-                long nowMs = System.currentTimeMillis();
-                if (nowMs - mLastXtraInjectionMs >= XTRA_INJECTION_INTERVAL_MS) {
-                    mLastXtraInjectionMs = nowMs;
-                    try {
-                        lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_time_injection", null);
-                        lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_xtra_injection", null);
-                        Log.i(TAG, "Triggered GPS XTRA & time injection.");
-                    } catch (Exception e) {
-                        Log.w(TAG, "XTRA/time injection failed: " + e.getMessage());
-                    }
-                }
+                maybeInjectXtra();
                 registerGnssStatusMonitor(lm);
                 lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, mActiveListener, Looper.getMainLooper());
             }
@@ -537,50 +766,11 @@ public class GpsBeaconManager {
         } catch (Exception e) {
             Log.w(TAG, "Failed to request location updates: " + e.getMessage());
             cancelActiveFix();
+            finishReportNow();
             return;
         }
 
-        mFixTimeoutRunnable = () -> {
-            if (!mFixInProgress) return;
-            // Dynamic open-sky extension: if clearly outdoors with strong satellite signals, extend once by 90s
-            if (!mFixExtended && mPeakSignalSats >= OUTDOOR_SKY_MIN_SATS && mPeakMaxCn0 >= OUTDOOR_SKY_MIN_CN0) {
-                mFixExtended = true;
-                Log.i(TAG, "Outdoor sky detected (sig=" + mPeakSignalSats + ", maxCn0=" + Math.round(mPeakMaxCn0)
-                        + ", eph=" + mPeakEphSats + "); extending GPS fix by " + (GPS_OUTDOOR_EXTEND_MS / 1000L) + "s.");
-                acquireFixWakeLock(GPS_OUTDOOR_EXTEND_MS + 10_000L);
-                mMainHandler.postDelayed(mFixTimeoutRunnable, GPS_OUTDOOR_EXTEND_MS);
-                return;
-            }
-            String effectiveReason = mPendingImmediateReason;
-            final long fixStartedElapsedMs = mFixStartedElapsedMs;
-            if (mActiveCoarseGpsFix != null) {
-                // Successful (coarse) fix: onFixResolved owns any rescheduling on this path.
-                onFixResolved(mActiveCoarseGpsFix, "GPS粗略", effectiveReason);
-                return;
-            } else if (mActiveNetworkFix != null) {
-                mConsecutiveColdFailures++;
-                updateNoSkyFailureCount();
-                onFixResolved(mActiveNetworkFix, "網路定位", effectiveReason);
-            } else {
-                mConsecutiveColdFailures++;
-                updateNoSkyFailureCount();
-                Location fallback = getBestLastKnownLocation(lm);
-                if (fallback != null) {
-                    onFixResolved(fallback, "最後已知", effectiveReason);
-                } else {
-                    Log.w(TAG, "GPS fix timed out with no fallback (coldFailures=" + mConsecutiveColdFailures
-                            + ", noSkyFailures=" + mConsecutiveNoSkyFailures
-                            + ", sats=" + mPeakUsedSats + "/" + mPeakVisibleSats
-                            + ", sig=" + mPeakSignalSats + ", maxCn0=" + Math.round(mPeakMaxCn0)
-                            + ", eph=" + mPeakEphSats + ")");
-                    TelemetryStore telemetry = TelemetryStore.getInstance(mContext);
-                    telemetry.incrementCounter("gps_timeout_total");
-                    telemetry.recordEvent(TelemetryStore.EVENT_SYS_GPS_TIMEOUT, mConsecutiveColdFailures, mPeakVisibleSats);
-                    cancelActiveFix();
-                }
-            }
-            rescheduleIfBackoffGrew(fixStartedElapsedMs);
-        };
+        mFixTimeoutRunnable = () -> onFixTimeout(lm);
         mMainHandler.postDelayed(mFixTimeoutRunnable, timeoutMs);
 
         if (gpsEnabled && timeoutMs > GPS_NO_SKY_EARLY_ABORT_MS) {
@@ -588,7 +778,7 @@ public class GpsBeaconManager {
                 mNoSkyEarlyAbortRunnable = null;
                 Runnable timeout = mFixTimeoutRunnable;
                 if (!mFixInProgress || timeout == null) return;
-                if (!shouldAbortNoSkyEarly(mPeakSignalSats, mPeakMaxCn0, mActiveCoarseGpsFix != null, mFixExtended)) {
+                if (!shouldAbortNoSkyEarly(mPeakSignalSats, mPeakMaxCn0, mBestGpsFix != null, mFixExtended)) {
                     return;
                 }
                 Log.i(TAG, "No sky after " + (GPS_NO_SKY_EARLY_ABORT_MS / 1000L) + "s (sig=" + mPeakSignalSats
@@ -598,6 +788,83 @@ public class GpsBeaconManager {
             };
             mMainHandler.postDelayed(mNoSkyEarlyAbortRunnable, GPS_NO_SKY_EARLY_ABORT_MS);
         }
+    }
+
+    /** Every GPS fix goes through the converger; a usable fix ends the search within 8 s. */
+    private void onGpsFix(Location loc) {
+        FixConverger.Fix fix = new FixConverger.Fix(loc.getTime(), loc.getLatitude(), loc.getLongitude(),
+                // A fix without accuracy was always taken as precise; keep that.
+                loc.hasAccuracy() ? loc.getAccuracy() : 0f,
+                loc.hasAltitude() ? loc.getAltitude() : null,
+                FixConverger.SOURCE_GPS);
+        FixConverger.Decision decision = mConverger.offer(SystemClock.elapsedRealtime(), fix);
+        if (mConverger.best() == fix) {
+            mBestGpsFix = new Location(loc);
+        }
+        if (mConvergeDeadlineRunnable == null && fix.accM() <= FixConverger.USABLE_ACC_M) {
+            // The converger only decides when offered a fix; this ends the search if GPS goes quiet.
+            mConvergeDeadlineRunnable = () -> {
+                mConvergeDeadlineRunnable = null;
+                if (mFixInProgress && mBestGpsFix != null) {
+                    onFixResolved(mBestGpsFix, SRC_GPS);
+                }
+            };
+            mMainHandler.postDelayed(mConvergeDeadlineRunnable, FixConverger.MAX_WAIT_AFTER_USABLE_MS);
+        }
+        if (decision == FixConverger.Decision.DONE) {
+            onFixResolved(mBestGpsFix, SRC_GPS);
+        }
+    }
+
+    private void onFixTimeout(LocationManager lm) {
+        if (!mFixInProgress) return;
+        if (mBestGpsFix != null && isUsableGpsFix(mBestGpsFix)) {
+            // Still converging when the overall timeout hit: take the best usable fix.
+            onFixResolved(mBestGpsFix, SRC_GPS);
+            return;
+        }
+        // Dynamic open-sky extension: if clearly outdoors with strong satellite signals, extend once by 90s
+        if (!mFixExtended && mPeakSignalSats >= OUTDOOR_SKY_MIN_SATS && mPeakMaxCn0 >= OUTDOOR_SKY_MIN_CN0) {
+            mFixExtended = true;
+            Log.i(TAG, "Outdoor sky detected (sig=" + mPeakSignalSats + ", maxCn0=" + Math.round(mPeakMaxCn0)
+                    + ", eph=" + mPeakEphSats + "); extending GPS fix by " + (GPS_OUTDOOR_EXTEND_MS / 1000L) + "s.");
+            acquireFixWakeLock(GPS_OUTDOOR_EXTEND_MS + 10_000L);
+            mMainHandler.postDelayed(mFixTimeoutRunnable, GPS_OUTDOOR_EXTEND_MS);
+            return;
+        }
+        if (mBestGpsFix != null) {
+            onFixResolved(mBestGpsFix, SRC_GPS_COARSE);
+        } else if (mActiveNetworkFix != null) {
+            mConsecutiveColdFailures++;
+            updateNoSkyFailureCount();
+            onFixResolved(mActiveNetworkFix, SRC_NETWORK);
+        } else {
+            mConsecutiveColdFailures++;
+            updateNoSkyFailureCount();
+            Location fallback = getBestLastKnownLocation(lm);
+            if (fallback != null) {
+                onFixResolved(fallback, SRC_LAST_KNOWN);
+            } else {
+                Log.w(TAG, "GPS fix timed out with no fallback (coldFailures=" + mConsecutiveColdFailures
+                        + ", noSkyFailures=" + mConsecutiveNoSkyFailures
+                        + ", sats=" + mPeakUsedSats + "/" + mPeakVisibleSats
+                        + ", sig=" + mPeakSignalSats + ", maxCn0=" + Math.round(mPeakMaxCn0)
+                        + ", eph=" + mPeakEphSats + ")");
+                TelemetryStore telemetry = TelemetryStore.getInstance(mContext);
+                telemetry.incrementCounter("gps_timeout_total");
+                telemetry.recordEvent(TelemetryStore.EVENT_SYS_GPS_TIMEOUT, mConsecutiveColdFailures, mPeakVisibleSats);
+                boolean usedGps = mFixUsesGps;
+                cancelActiveFix();
+                if (usedGps) {
+                    mLeadTime.onTimeout();
+                }
+                finishReportNow();
+            }
+        }
+    }
+
+    private static boolean isUsableGpsFix(Location loc) {
+        return !loc.hasAccuracy() || loc.getAccuracy() <= FixConverger.USABLE_ACC_M;
     }
 
     private void updateNoSkyFailureCount() {
@@ -624,39 +891,6 @@ public class GpsBeaconManager {
     static boolean shouldAbortNoSkyEarly(int peakSignalSats, float peakMaxCn0, boolean hasCoarseGpsFix,
                                          boolean fixExtended) {
         return !fixExtended && !hasCoarseGpsFix && isNoSkySample(peakSignalSats, peakMaxCn0);
-    }
-
-    /**
-     * The periodic runnable computes its next interval while the fix is still in flight, so the
-     * failure counters it sees lag one sample. After a failed fix settles, if the backoff interval
-     * grew, push the pending sample out to (fix start + new interval). A shrinking interval is left
-     * alone: resets (GPS recovery, PTT, Wi-Fi lost) already reschedule, and keeping the longer wait
-     * never causes back-to-back searches.
-     */
-    private void rescheduleIfBackoffGrew(long fixStartedElapsedMs) {
-        if (!mStarted) return;
-        long nextIntervalMs = computeNextBeaconIntervalMs();
-        long delayMs = computeBackoffRescheduleDelayMs(mScheduledIntervalMs, nextIntervalMs,
-                fixStartedElapsedMs, SystemClock.elapsedRealtime());
-        if (delayMs < 0L) return;
-        mScheduledIntervalMs = nextIntervalMs;
-        Log.i(TAG, "Backoff grew after sample (coldFailures=" + mConsecutiveColdFailures
-                + ", noSkyFailures=" + mConsecutiveNoSkyFailures + "); next GPS sample in "
-                + (delayMs / 60000L) + "m (interval " + (nextIntervalMs / 60000L) + "m).");
-        mMainHandler.removeCallbacks(mPeriodicBeaconRunnable);
-        mMainHandler.postDelayed(mPeriodicBeaconRunnable, delayMs);
-    }
-
-    /**
-     * Returns the delay until the next periodic sample, or -1 when no reschedule is needed.
-     * Only reschedules when the interval grew, anchored at the start of the fix that just ended,
-     * and never sooner than {@link #BEACON_INTERVAL_MS}.
-     */
-    static long computeBackoffRescheduleDelayMs(long scheduledIntervalMs, long nextIntervalMs,
-                                                long fixStartedElapsedMs, long nowElapsedMs) {
-        if (scheduledIntervalMs <= 0L || nextIntervalMs <= scheduledIntervalMs) return -1L;
-        long elapsedMs = fixStartedElapsedMs > 0L ? Math.max(0L, nowElapsedMs - fixStartedElapsedMs) : 0L;
-        return Math.max(BEACON_INTERVAL_MS, nextIntervalMs - elapsedMs);
     }
 
     private void acquireFixWakeLock(long maxDurationMs) {
@@ -728,16 +962,24 @@ public class GpsBeaconManager {
         mGnssStatusCallback = null;
     }
 
-    private void onFixResolved(Location loc, String sourceTag, String reasonTag) {
-        boolean wasColdBackoff = (mConsecutiveColdFailures > 0);
+    private void onFixResolved(Location loc, String sourceTag) {
         long fixDurationMs = mFixStartedElapsedMs > 0L
                 ? Math.max(0L, SystemClock.elapsedRealtime() - mFixStartedElapsedMs) : 0L;
+        boolean usedGps = mFixUsesGps;
         int usedSats = mPeakUsedSats;
         int visibleSats = mPeakVisibleSats;
         int sigSats = mPeakSignalSats;
         int ephSats = mPeakEphSats;
         int maxCn0 = Math.round(mPeakMaxCn0);
         cancelActiveFix();
+
+        if (usedGps) {
+            if (SRC_GPS.equals(sourceTag)) {
+                mLeadTime.onFixTook((int) ((fixDurationMs + 999L) / 1000L));
+            } else {
+                mLeadTime.onTimeout();
+            }
+        }
 
         TelemetryStore telemetry = TelemetryStore.getInstance(mContext);
         telemetry.incrementCounter("gps_sample_total");
@@ -747,9 +989,10 @@ public class GpsBeaconManager {
 
         Log.i(TAG, "Location resolved via " + sourceTag
                 + " (acc=" + (loc.hasAccuracy() ? Math.round(loc.getAccuracy()) + "m" : "n/a")
-                + ", sats=" + usedSats + "/" + visibleSats
-                + ", sig=" + sigSats + ", maxCn0=" + maxCn0 + ", eph=" + ephSats + ")");
-        if ("GPS".equals(sourceTag) || "GPS粗略".equals(sourceTag)) {
+                + ", took=" + (fixDurationMs / 1000L) + "s, sats=" + usedSats + "/" + visibleSats
+                + ", sig=" + sigSats + ", maxCn0=" + maxCn0 + ", eph=" + ephSats
+                + ", nextLead=" + mLeadTime.leadSeconds() + "s)");
+        if (SRC_GPS.equals(sourceTag) || SRC_GPS_COARSE.equals(sourceTag)) {
             mConsecutiveColdFailures = 0;
             mConsecutiveNoSkyFailures = 0;
             if (mLastAccurateLocation != null) {
@@ -760,22 +1003,16 @@ public class GpsBeaconManager {
             }
             mLastAccurateLocation = new Location(loc);
             mLastGpsFixElapsedMs = SystemClock.elapsedRealtime();
-            if (wasColdBackoff && mStarted) {
-                long nextIntervalMs = computeNextBeaconIntervalMs();
-                Log.i(TAG, "Recovered from cold backoff; rescheduling next GPS sample in " + (nextIntervalMs / 60000L) + "m.");
-                mScheduledIntervalMs = nextIntervalMs;
-                mMainHandler.removeCallbacks(mPeriodicBeaconRunnable);
-                mMainHandler.postDelayed(mPeriodicBeaconRunnable, nextIntervalMs);
-            }
         }
-        enqueueAndUpload(loc, sourceTag, reasonTag);
+        enqueueFix(loc, sourceTag);
+        finishReportNow();
     }
 
     @SuppressLint("MissingPermission")
     private void cancelActiveFix() {
         mFixInProgress = false;
+        mFixUsesGps = false;
         mFixStartedElapsedMs = 0L;
-        mPendingImmediateReason = null;
         if (mFixTimeoutRunnable != null) {
             mMainHandler.removeCallbacks(mFixTimeoutRunnable);
             mFixTimeoutRunnable = null;
@@ -783,6 +1020,10 @@ public class GpsBeaconManager {
         if (mNoSkyEarlyAbortRunnable != null) {
             mMainHandler.removeCallbacks(mNoSkyEarlyAbortRunnable);
             mNoSkyEarlyAbortRunnable = null;
+        }
+        if (mConvergeDeadlineRunnable != null) {
+            mMainHandler.removeCallbacks(mConvergeDeadlineRunnable);
+            mConvergeDeadlineRunnable = null;
         }
         unregisterGnssStatusMonitor();
         if (mActiveListener != null) {
@@ -793,7 +1034,8 @@ public class GpsBeaconManager {
             mActiveListener = null;
         }
         mActiveNetworkFix = null;
-        mActiveCoarseGpsFix = null;
+        mConverger = null;
+        mBestGpsFix = null;
         releaseFixWakeLock();
     }
 
@@ -811,195 +1053,55 @@ public class GpsBeaconManager {
         return best;
     }
 
-    private void enqueueAndUpload(Location loc, String sourceTag, String reasonTag) {
-        final String user = getConnectedUserName();
+    // ---------------------------------------------------------------------------------------------
+    // Queue
+    // ---------------------------------------------------------------------------------------------
+
+    /** Protocol source of a fix: 0 = GPS, 1 = coarse GPS (or network), 2 = last known, 3 = Wi-Fi stationary. */
+    static int sourceForTag(String sourceTag) {
+        if (SRC_GPS.equals(sourceTag)) return 0;
+        if (SRC_GPS_COARSE.equals(sourceTag) || SRC_NETWORK.equals(sourceTag)) return 1;
+        if (SRC_WIFI_STATIONARY.equals(sourceTag)) return 3;
+        return 2;
+    }
+
+    /** On Wi-Fi the last GPS fix stands for the position; queue it once, not every 30 minutes. */
+    private void enqueueWifiStationary(Location loc) {
+        if (loc.getTime() == mLastWifiReportedFixTimeMs) {
+            Log.d(TAG, "Wi-Fi stationary: last GPS fix already queued.");
+            return;
+        }
+        mLastWifiReportedFixTimeMs = loc.getTime();
+        enqueueFix(loc, SRC_WIFI_STATIONARY);
+    }
+
+    private void enqueueFix(Location loc, String sourceTag) {
+        final long timeMs = loc.getTime();
         final double lat = loc.getLatitude();
-        final double lng = loc.getLongitude();
-        final long ts = System.currentTimeMillis();
-        final int bat = mLatestBatteryPercent;
-        final boolean charging = mLatestIsCharging;
-        final boolean hasAlt = loc.hasAltitude();
-        final double alt = hasAlt ? loc.getAltitude() : 0.0;
-        final boolean hasAcc = loc.hasAccuracy();
-        final float acc = hasAcc ? loc.getAccuracy() : 0f;
-
-        if ("最後已知".equals(sourceTag) && (reasonTag == null || reasonTag.isEmpty())) {
-            if (mHasLastFallback
-                    && Math.abs(lat - mLastFallbackLat) < 1e-5
-                    && Math.abs(lng - mLastFallbackLng) < 1e-5
-                    && bat == mLastFallbackBat
-                    && charging == mLastFallbackCharging) {
-                Log.d(TAG, "Skipping duplicate 最後已知 beacon (same coords & battery=" + bat + "%)");
-                return;
-            }
-            mHasLastFallback = true;
-            mLastFallbackLat = lat;
-            mLastFallbackLng = lng;
-            mLastFallbackBat = bat;
-            mLastFallbackCharging = charging;
-        } else if ("GPS".equals(sourceTag) || "GPS粗略".equals(sourceTag)) {
-            mHasLastFallback = false;
-        }
-
-        // Perform JSON serialization, SharedPreferences persistence, and HTTP upload off the main thread
-        AppExecutors.io().execute(() -> {
-            ensureQueueLoadedSync();
-
-            JSONObject point = new JSONObject();
-            try {
-                point.put("user", user);
-                point.put("lat", lat);
-                point.put("lng", lng);
-                point.put("ts", ts);
-                point.put("bat", bat);
-                point.put("charging", charging);
-                point.put("src", sourceTag);
-                if (hasAlt) point.put("alt", alt);
-                if (hasAcc) point.put("acc", acc);
-                if (reasonTag != null && !reasonTag.isEmpty()) point.put("note", reasonTag);
-            } catch (Exception e) {
-                return;
-            }
-
-            synchronized (mQueueLock) {
-                long seqId = mNextSeqId++;
-                mPendingQueue.add(new QueuedPoint(seqId, point));
-                while (mPendingQueue.size() > MAX_PENDING_QUEUE) {
-                    mPendingQueue.remove(0);
-                    TelemetryStore.getInstance(mContext).incrementCounter("gps_queue_dropped_total");
+        final double lon = loc.getLongitude();
+        final Float accM = loc.hasAccuracy() ? loc.getAccuracy() : null;
+        final Double altM = loc.hasAltitude() ? loc.getAltitude() : null;
+        final int source = sourceForTag(sourceTag);
+        FixQueue queue = mFixQueue;
+        if (queue != null) {
+            addToQueue(queue, timeMs, lat, lon, accM, altM, source, sourceTag);
+        } else {
+            // Still loading: the single queue thread runs this right after the queue exists.
+            mFixQueueIo.execute(() -> {
+                FixQueue loaded = mFixQueue;
+                if (loaded != null) {
+                    addToQueue(loaded, timeMs, lat, lon, accM, altM, source, sourceTag);
                 }
-                savePendingQueueLocked();
-            }
-
-            flushPendingQueueSync();
-        });
-    }
-
-    private void flushPendingQueueAsync() {
-        AppExecutors.io().execute(this::flushPendingQueueSync);
-    }
-
-    private void flushPendingQueueSync() {
-        synchronized (mFlushLock) {
-            ensureQueueLoadedSync();
-
-            List<QueuedPoint> batch;
-            synchronized (mQueueLock) {
-                if (mPendingQueue.isEmpty()) return;
-                batch = new ArrayList<>(mPendingQueue);
-            }
-
-            Settings settings = Settings.getInstance(mContext);
-            String hubUrl = settings.getHubUrl();
-            if (hubUrl == null || hubUrl.trim().isEmpty()) {
-                Log.w(TAG, "Hub URL not configured; keeping " + batch.size() + " GPS point(s) queued.");
-                return;
-            }
-            String endpoint = HttpConnectionUtils.buildHubEndpoint(hubUrl, "/gps");
-            String token = settings.getHubToken();
-
-            HttpURLConnection conn = null;
-            try {
-                JSONArray pointsArr = new JSONArray();
-                Set<Long> uploadedSeqIds = new HashSet<>(batch.size());
-                for (QueuedPoint qp : batch) {
-                    pointsArr.put(qp.payload);
-                    uploadedSeqIds.add(qp.seqId);
-                }
-
-                // Attach compact TelemetryStore + HumlaCoreMetrics piggyback payload (< 400 bytes)
-                JSONObject envelope = new JSONObject();
-                envelope.put("points", pointsArr);
-                JSONObject metricsJson = TelemetryStore.getInstance(mContext).toMetricsJson(snapshotCoreMetrics());
-                if (metricsJson.length() > 0) {
-                    envelope.put("metrics", metricsJson);
-                }
-                byte[] body = envelope.toString().getBytes(StandardCharsets.UTF_8);
-
-                conn = (HttpURLConnection) new URL(endpoint).openConnection();
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(12000);
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                HttpConnectionUtils.applyHubToken(conn, token);
-                conn.setFixedLengthStreamingMode(body.length);
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(body);
-                }
-
-                int code = conn.getResponseCode();
-                HttpConnectionUtils.drainResponseQuietly(conn, code);
-                if (code >= 200 && code < 300) {
-                    synchronized (mQueueLock) {
-                        // Remove ONLY items whose monotonic seqId was actually uploaded,
-                        // preventing concurrent enqueue/eviction from ever deleting newer points.
-                        Iterator<QueuedPoint> it = mPendingQueue.iterator();
-                        while (it.hasNext()) {
-                            if (uploadedSeqIds.contains(it.next().seqId)) {
-                                it.remove();
-                            }
-                        }
-                        savePendingQueueLocked();
-                    }
-                    TelemetryStore.getInstance(mContext).incrementCounter("gps_upload_ok_total");
-                    Log.i(TAG, "Uploaded " + batch.size() + " GPS point(s) to " + endpoint + " (HTTP " + code + ")");
-                } else {
-                    TelemetryStore telemetry = TelemetryStore.getInstance(mContext);
-                    telemetry.incrementCounter("gps_upload_fail_total");
-                    telemetry.recordEvent(TelemetryStore.EVENT_SYS_HUB_FAIL, code, 0);
-                    Log.w(TAG, "GPS upload HTTP " + code + " to " + endpoint + "; will retry later.");
-                }
-            } catch (Exception e) {
-                TelemetryStore.getInstance(mContext).incrementCounter("gps_upload_fail_total");
-                Log.w(TAG, "GPS upload failed (offline?): " + e.getMessage());
-            } finally {
-                HttpConnectionUtils.disconnectQuietly(conn);
-            }
+            });
         }
     }
 
-    @Nullable
-    private HumlaCoreMetrics snapshotCoreMetrics() {
-        try {
-            MumlaService service = mService;
-            if (service != null && service.isConnected()) {
-                IHumlaSession session = service.HumlaSession();
-                if (session != null) {
-                    return session.getCoreMetricsSnapshot();
-                }
-            }
-        } catch (Exception ignored) {
+    private static void addToQueue(FixQueue queue, long timeMs, double lat, double lon, Float accM, Double altM,
+                                   int source, String sourceTag) {
+        if (queue.add(timeMs, lat, lon, accM, altM, source)) {
+            Log.i(TAG, "Queued " + sourceTag + " fix for the heartbeat (queued=" + queue.size() + ")");
+        } else {
+            Log.d(TAG, "Skipping duplicate " + sourceTag + " fix (same time & coords as the last one).");
         }
-        return null;
-    }
-
-    private void ensureQueueLoadedSync() {
-        if (mQueueLoaded) return;
-        synchronized (mQueueLock) {
-            if (mQueueLoaded) return;
-            mPendingQueue.clear();
-            String raw = mPrefs.getString(KEY_PENDING_QUEUE, null);
-            if (raw != null && !raw.isEmpty()) {
-                try {
-                    JSONArray arr = new JSONArray(raw);
-                    for (int i = 0; i < arr.length(); i++) {
-                        JSONObject obj = arr.optJSONObject(i);
-                        if (obj != null) {
-                            mPendingQueue.add(new QueuedPoint(mNextSeqId++, obj));
-                        }
-                    }
-                } catch (Exception ignored) {}
-            }
-            mQueueLoaded = true;
-        }
-    }
-
-    private void savePendingQueueLocked() {
-        JSONArray arr = new JSONArray();
-        for (QueuedPoint qp : mPendingQueue) {
-            arr.put(qp.payload);
-        }
-        mPrefs.edit().putString(KEY_PENDING_QUEUE, arr.toString()).apply();
     }
 }

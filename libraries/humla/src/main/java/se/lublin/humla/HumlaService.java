@@ -693,6 +693,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             mModelHandler = new ModelHandler(this, mCallbacks, this,
                     mLocalMuteHistory, mLocalIgnoreHistory);
             mConnection.addTCPMessageHandlers(mModelHandler);
+            onConnectionCreated(mConnection);
 
             mConnectionState = ConnectionState.CONNECTING;
 
@@ -705,6 +706,14 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             setReconnecting(mAutoReconnect);
             mCallbacks.onDisconnected(e);
         }
+    }
+
+    /**
+     * Called for every new {@link HumlaConnection} (first connect and each reconnect) before it
+     * connects, so subclasses can attach handlers and listeners that must be in place before the first
+     * heartbeat.
+     */
+    protected void onConnectionCreated(HumlaConnection connection) {
     }
 
     public void disconnect() {

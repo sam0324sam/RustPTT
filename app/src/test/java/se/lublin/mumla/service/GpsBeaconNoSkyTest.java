@@ -8,8 +8,6 @@ import static org.junit.Assert.assertTrue;
 
 public class GpsBeaconNoSkyTest {
 
-    private static final long MIN = 60_000L;
-
     @Test
     public void noSatellitesIsNoSky() {
         assertTrue(GpsBeaconManager.isNoSkySample(0, 0f));
@@ -63,31 +61,59 @@ public class GpsBeaconNoSkyTest {
     }
 
     @Test
-    public void noRescheduleWhenIntervalShrinksOrUnchanged() {
-        // Mid-period immediate beacon in 30m deep backoff, then a usable signal resets no-sky (30m -> 15m):
-        // keep the existing schedule instead of firing a back-to-back search.
-        assertEquals(-1L, GpsBeaconManager.computeBackoffRescheduleDelayMs(30 * MIN, 15 * MIN, 1_000L, 91_000L));
-        // Outdoor stationary 5m -> moving 1m after a long coarse fix must not reschedule either.
-        assertEquals(-1L, GpsBeaconManager.computeBackoffRescheduleDelayMs(5 * MIN, 1 * MIN, 1_000L, 136_000L));
-        assertEquals(-1L, GpsBeaconManager.computeBackoffRescheduleDelayMs(15 * MIN, 15 * MIN, 1_000L, 91_000L));
+    public void heartbeatAlignedFixTimeoutIsAbout45s() {
+        assertEquals(45_000L, GpsBeaconManager.GPS_FIX_TIMEOUT_MS);
     }
 
     @Test
-    public void noRescheduleBeforeFirstPeriodicRun() {
-        assertEquals(-1L, GpsBeaconManager.computeBackoffRescheduleDelayMs(0L, 30 * MIN, 1_000L, 91_000L));
+    public void pttPingAtMostOncePer60sAndOnlyWithQueued() {
+        long t0 = 1_000_000L;
+        // Nothing queued: never ping, however long ago the last one was.
+        assertFalse(GpsBeaconManager.shouldPingOnPtt(t0, 0L, 0));
+        assertFalse(GpsBeaconManager.shouldPingOnPtt(t0, t0 - 10 * 60_000L, 0));
+        // Queued and never pinged before: ping.
+        assertTrue(GpsBeaconManager.shouldPingOnPtt(t0, 0L, 1));
+        // Within 60s of the last PTT ping: hold off.
+        assertFalse(GpsBeaconManager.shouldPingOnPtt(t0 + 1_000L, t0, 3));
+        assertFalse(GpsBeaconManager.shouldPingOnPtt(t0 + 59_999L, t0, 3));
+        // 60s later: ping again.
+        assertTrue(GpsBeaconManager.shouldPingOnPtt(t0 + 60_000L, t0, 3));
     }
 
     @Test
-    public void grownIntervalIsAnchoredAtFixStart() {
-        // 15m cold backoff -> 30m indoor deep after a 90s failed fix: next sample 28.5m from now.
-        assertEquals(30 * MIN - 90_000L,
-                GpsBeaconManager.computeBackoffRescheduleDelayMs(15 * MIN, 30 * MIN, 10_000L, 100_000L));
+    public void pttPingWorksRightAfterBoot() {
+        // elapsedRealtime can be below 60s just after boot; "never pinged" must still allow a ping.
+        assertTrue(GpsBeaconManager.shouldPingOnPtt(5_000L, 0L, 1));
     }
 
     @Test
-    public void grownIntervalNeverSchedulesSoonerThanBeaconInterval() {
-        // 1m -> 5m but the fix (with outdoor extension) already took 4.5m: clamp to 1m, never 0.
-        assertEquals(GpsBeaconManager.BEACON_INTERVAL_MS,
-                GpsBeaconManager.computeBackoffRescheduleDelayMs(1 * MIN, 5 * MIN, 1L, 270_001L));
+    public void gpsWakesLeadSecondsBeforeTheHeartbeat() {
+        assertEquals(100_000L - 45_000L, GpsBeaconManager.alignedWakeAtMs(100_000L, 45, 10_000L));
+        assertEquals(100_000L - 20_000L, GpsBeaconManager.alignedWakeAtMs(100_000L, 20, 10_000L));
+    }
+
+    @Test
+    public void gpsWakesNowWhenTheLeadIsLongerThanTheWaitForTheHeartbeat() {
+        // 25s heartbeat on 4G with a 45s lead: start immediately, never schedule in the past.
+        assertEquals(80_000L, GpsBeaconManager.alignedWakeAtMs(100_000L, 45, 80_000L));
+    }
+
+    @Test
+    public void xtraOnlyWhenOnWifiOrModemJustWokeUp() {
+        long now = 500_000L;
+        assertTrue(GpsBeaconManager.isModemLikelyAwake(true, now, 0L));
+        assertTrue(GpsBeaconManager.isModemLikelyAwake(false, now, now - 10_000L));
+        assertFalse(GpsBeaconManager.isModemLikelyAwake(false, now, now - 10_001L));
+        assertFalse(GpsBeaconManager.isModemLikelyAwake(false, now, 0L));
+    }
+
+    @Test
+    public void sourceTagsMapToProtocolSources() {
+        assertEquals(0, GpsBeaconManager.sourceForTag("GPS"));
+        assertEquals(1, GpsBeaconManager.sourceForTag("GPS粗略"));
+        assertEquals(1, GpsBeaconManager.sourceForTag("網路定位"));
+        assertEquals(2, GpsBeaconManager.sourceForTag("最後已知"));
+        assertEquals(2, GpsBeaconManager.sourceForTag("快取定位"));
+        assertEquals(3, GpsBeaconManager.sourceForTag("Wi-Fi靜止"));
     }
 }
