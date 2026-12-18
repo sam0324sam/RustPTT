@@ -246,3 +246,37 @@ jobs:
               --notes "$NOTES" \
               --prerelease
           fi
+
+      - name: Push APK to the RustPTT OTA servers (master)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          OTA_SSH_KEY: ${{ secrets.OTA_SSH_KEY }}
+          OTA_TARGETS: ${{ secrets.OTA_TARGETS }}
+          OTA_KNOWN_HOSTS: ${{ secrets.OTA_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$OTA_SSH_KEY" ] || [ -z "$OTA_TARGETS" ]; then
+            echo "::notice::OTA push skipped (no secrets)"
+            exit 0
+          fi
+          umask 077
+          export OTA_KEY_FILE="$RUNNER_TEMP/ota_key"
+          export OTA_KNOWN_HOSTS_FILE="$RUNNER_TEMP/ota_known_hosts"
+          printf '%s\n' "$OTA_SSH_KEY" > "$OTA_KEY_FILE"
+          printf '%s\n' "$OTA_KNOWN_HOSTS" > "$OTA_KNOWN_HOSTS_FILE"
+          chmod 600 "$OTA_KEY_FILE" "$OTA_KNOWN_HOSTS_FILE"
+          APK_FILE=$(find dist -maxdepth 1 -type f -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "No APK found in dist/"
+            exit 1
+          fi
+          # Same numbers app/build.gradle bakes into the APK (versionCode, and versionName
+          # from the newest v* tag, else 2.2.0).
+          VERSION_CODE=$((3070300 + $(git rev-list --count HEAD)))
+          TAG=$(git describe --tags --match 'v*' --abbrev=0 2>/dev/null || true)
+          VERSION_NAME="${TAG#v}"
+          [ -n "$VERSION_NAME" ] || VERSION_NAME="2.2.0"
+          tools/ota/push-ota.sh "$APK_FILE" "$VERSION_CODE" "$VERSION_NAME" "${GITHUB_SHA::7}"
+
+      - name: Remove OTA key material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ota_key" "$RUNNER_TEMP/ota_known_hosts"
