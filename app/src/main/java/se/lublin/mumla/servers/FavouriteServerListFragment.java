@@ -30,6 +30,7 @@ import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.AdapterView.OnItemClickListener;
 import android.widget.GridView;
+import android.widget.TextView;
 
 import androidx.fragment.app.Fragment;
 
@@ -55,11 +56,23 @@ public class FavouriteServerListFragment extends Fragment implements OnItemClick
     private DatabaseProvider mDatabaseProvider;
     private GridView mServerGrid;
     private ServerAdapter<Server> mServerAdapter;
+    private int mSource = MumlaDatabase.SOURCE_MANUAL;
+
+    /** Int argument selecting which servers to list: SOURCE_MANUAL (default) or SOURCE_PRESET. */
+    public static final String ARG_SOURCE = "source";
+
+    private boolean isPresetMode() {
+        return mSource == MumlaDatabase.SOURCE_PRESET;
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setHasOptionsMenu(true);
+        Bundle args = getArguments();
+        mSource = args != null ? args.getInt(ARG_SOURCE, MumlaDatabase.SOURCE_MANUAL)
+                : MumlaDatabase.SOURCE_MANUAL;
+        // Presets are read-only: no add / quick connect toolbar items.
+        setHasOptionsMenu(!isPresetMode());
     }
 
     @Override
@@ -80,7 +93,11 @@ public class FavouriteServerListFragment extends Fragment implements OnItemClick
         View view = inflater.inflate(R.layout.fragment_server_list, container, false);
         mServerGrid = view.findViewById(R.id.server_list_grid);
         mServerGrid.setOnItemClickListener(this);
-        mServerGrid.setEmptyView(view.findViewById(R.id.server_list_grid_empty));
+        View emptyView = view.findViewById(R.id.server_list_grid_empty);
+        if (emptyView instanceof TextView) {
+            ((TextView) emptyView).setText(isPresetMode() ? R.string.no_preset_servers : R.string.no_servers);
+        }
+        mServerGrid.setEmptyView(emptyView);
 
         registerForContextMenu(mServerGrid);
         return view;
@@ -176,7 +193,7 @@ public class FavouriteServerListFragment extends Fragment implements OnItemClick
         UiBackgroundExecutor.execute(() -> {
             List<Server> fetched;
             try {
-                fetched = db.getServers();
+                fetched = db.getServers(mSource);
             } catch (Exception e) {
                 Log.w(TAG, "Failed to load servers from DB", e);
                 fetched = new ArrayList<>();
@@ -187,7 +204,7 @@ public class FavouriteServerListFragment extends Fragment implements OnItemClick
                     return;
                 }
                 if (mServerAdapter == null) {
-                    mServerAdapter = new FavouriteServerAdapter(getActivity(), servers, this);
+                    mServerAdapter = new FavouriteServerAdapter(getActivity(), servers, this, isPresetMode());
                     mServerGrid.setAdapter(mServerAdapter);
                 } else {
                     mServerAdapter.replaceServers(servers);
@@ -200,7 +217,7 @@ public class FavouriteServerListFragment extends Fragment implements OnItemClick
         if (mDatabaseProvider == null || mDatabaseProvider.getDatabase() == null) {
             return new ArrayList<>();
         }
-        return mDatabaseProvider.getDatabase().getServers();
+        return mDatabaseProvider.getDatabase().getServers(mSource);
     }
 
     @Override

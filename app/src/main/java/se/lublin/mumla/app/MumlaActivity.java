@@ -193,7 +193,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             // Re-show server list if we're showing a fragment that depends on the service.
             if (getSupportFragmentManager().findFragmentById(R.id.content_frame) instanceof HumlaServiceFragment &&
                     !mService.isConnected()) {
-                loadDrawerFragment(DrawerAdapter.ITEM_FAVOURITES);
+                loadDrawerFragment(DrawerAdapter.ITEM_PRESETS);
             }
             updateConnectionState(mService);
 
@@ -302,7 +302,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
             // Re-show server list if we're showing a fragment that depends on the service.
             if (getSupportFragmentManager().findFragmentById(R.id.content_frame) instanceof HumlaServiceFragment) {
-                loadDrawerFragment(DrawerAdapter.ITEM_FAVOURITES);
+                loadDrawerFragment(DrawerAdapter.ITEM_PRESETS);
             }
             if (mDrawerAdapter != null) {
                 mDrawerAdapter.notifyDataSetChanged();
@@ -452,7 +452,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                                 if (mService != null) {
                                     mService.disconnect();
                                 }
-                                loadDrawerFragment(DrawerAdapter.ITEM_FAVOURITES);
+                                loadDrawerFragment(DrawerAdapter.ITEM_PRESETS);
                             })
                             .setNegativeButton(android.R.string.cancel, null)
                             .show();
@@ -527,9 +527,9 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         if (savedInstanceState == null) {
             if (getIntent() != null && getIntent().hasExtra(EXTRA_DRAWER_FRAGMENT)) {
                 loadDrawerFragment(getIntent().getIntExtra(EXTRA_DRAWER_FRAGMENT,
-                        DrawerAdapter.ITEM_FAVOURITES));
+                        DrawerAdapter.ITEM_PRESETS));
             } else {
-                loadDrawerFragment(DrawerAdapter.ITEM_FAVOURITES);
+                loadDrawerFragment(DrawerAdapter.ITEM_PRESETS);
             }
 
             // If we're given a Mumble URL to show, open up a server edit fragment.
@@ -863,7 +863,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         super.onNewIntent(intent);
         setIntent(intent);
         if (intent != null && intent.hasExtra(EXTRA_DRAWER_FRAGMENT)) {
-            int fragmentId = intent.getIntExtra(EXTRA_DRAWER_FRAGMENT, DrawerAdapter.ITEM_FAVOURITES);
+            int fragmentId = intent.getIntExtra(EXTRA_DRAWER_FRAGMENT, DrawerAdapter.ITEM_PRESETS);
             loadDrawerFragment(fragmentId);
         }
     }
@@ -888,8 +888,13 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 }
                 fragmentClass = ServerInfoFragment.class;
                 break;
+            case DrawerAdapter.ITEM_PRESETS:
+                fragmentClass = FavouriteServerListFragment.class;
+                args.putInt(FavouriteServerListFragment.ARG_SOURCE, MumlaDatabase.SOURCE_PRESET);
+                break;
             case DrawerAdapter.ITEM_FAVOURITES:
                 fragmentClass = FavouriteServerListFragment.class;
+                args.putInt(FavouriteServerListFragment.ARG_SOURCE, MumlaDatabase.SOURCE_MANUAL);
                 break;
             case DrawerAdapter.ITEM_SETTINGS:
                 Intent prefIntent = new Intent(this, SettingsActivity.class);

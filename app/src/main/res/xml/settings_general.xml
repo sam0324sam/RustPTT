@@ -36,6 +36,12 @@
             android:summary="@string/pref_check_update_now_sum"
             app:iconSpaceReserved="false" />
 
+        <Preference
+            android:key="action_reload_server_config"
+            android:title="@string/pref_reload_server_config"
+            android:summary="@string/pref_reload_server_config_sum"
+            app:iconSpaceReserved="false" />
+
     </PreferenceCategory>
 
     <PreferenceCategory

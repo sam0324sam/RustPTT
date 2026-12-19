@@ -32,9 +32,10 @@ public class FavouriteServerAdapter extends ServerAdapter<Server> {
 
     private FavouriteServerAdapterMenuListener mListener;
 
-    public FavouriteServerAdapter(Context context, List<Server> servers, FavouriteServerAdapterMenuListener listener) {
+    public FavouriteServerAdapter(Context context, List<Server> servers, FavouriteServerAdapterMenuListener listener, boolean readOnly) {
         super(context, R.layout.server_list_row, servers);
         mListener = listener;
+        setReadOnly(readOnly);
     }
 
     @Override

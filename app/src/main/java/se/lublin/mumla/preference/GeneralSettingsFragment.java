@@ -13,6 +13,9 @@ import java.util.Locale;
 
 import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.R;
+import se.lublin.mumla.app.UiBackgroundExecutor;
+import se.lublin.mumla.db.MumlaSQLiteDatabase;
+import se.lublin.mumla.util.ServerConfigFileManager;
 import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.service.TimezoneGuardianManager;
 import se.lublin.mumla.update.OtaClient;
@@ -79,6 +82,14 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
             });
         }
 
+        Preference reloadConfigPref = findPreference("action_reload_server_config");
+        if (reloadConfigPref != null) {
+            reloadConfigPref.setOnPreferenceClickListener(preference -> {
+                reloadServerConfig();
+                return true;
+            });
+        }
+
         Preference autoTzPref = findPreference(se.lublin.mumla.Settings.PREF_AUTO_TIMEZONE);
         if (autoTzPref != null) {
             autoTzPref.setOnPreferenceChangeListener((preference, newValue) -> {
@@ -112,6 +123,36 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
     public void onDestroyView() {
         mCheckUpdatePref = null;
         super.onDestroyView();
+    }
+
+    private void reloadServerConfig() {
+        final Context appContext = requireContext().getApplicationContext();
+        UiBackgroundExecutor.execute(() -> {
+            ServerConfigFileManager.SyncReport report;
+            try {
+                report = ServerConfigFileManager.syncFromConfigFile(appContext,
+                        MumlaSQLiteDatabase.getInstance(appContext),
+                        se.lublin.mumla.Settings.getInstance(appContext));
+            } catch (Exception e) {
+                report = null;
+            }
+            final ServerConfigFileManager.SyncReport result = report;
+            UiBackgroundExecutor.postMain(() -> {
+                if (!isAdded()) {
+                    return;
+                }
+                String message;
+                if (result == null || result.status() == ServerConfigFileManager.SyncReport.Status.ERROR) {
+                    message = getString(R.string.reload_server_config_error);
+                } else if (result.status() == ServerConfigFileManager.SyncReport.Status.NO_FILE) {
+                    message = getString(R.string.reload_server_config_no_file);
+                } else {
+                    message = getString(R.string.reload_server_config_result,
+                            result.inserted(), result.updated(), result.deleted());
+                }
+                Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
+            });
+        });
     }
 
     private void askToDownload(@NonNull OtaClient.Info info) {

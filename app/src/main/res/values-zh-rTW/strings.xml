@@ -257,4 +257,11 @@
     <string name="map_source_coarse">粗略（網路）</string>
     <string name="map_source_last_known">最後已知</string>
     <string name="map_source_wifi">Wi-Fi 靜止</string>
+    <string name="drawer_presets">預設</string>
+    <string name="no_preset_servers">沒有預設伺服器（由 mumla_config.json 派發）。手動新增的在「收藏」。</string>
+    <string name="pref_reload_server_config">重新讀取設定檔</string>
+    <string name="pref_reload_server_config_sum">從 mumla_config.json 更新預設伺服器</string>
+    <string name="reload_server_config_result">預設伺服器：新增 %1$d、更新 %2$d、移除 %3$d</string>
+    <string name="reload_server_config_no_file">找不到 mumla_config.json</string>
+    <string name="reload_server_config_error">mumla_config.json 讀取失敗</string>
 </resources>

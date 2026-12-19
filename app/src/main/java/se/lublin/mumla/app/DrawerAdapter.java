@@ -48,6 +48,8 @@ public class DrawerAdapter extends ArrayAdapter<DrawerAdapter.DrawerRow> {
     public static final int ITEM_SERVER = 1;
     public static final int ITEM_INFO = 3;
     public static final int HEADER_SERVERS = 5;
+    /** Read-only servers pushed from mumla_config.json. */
+    public static final int ITEM_PRESETS = 7;
     public static final int ITEM_FAVOURITES = 6;
     public static final int HEADER_GENERAL = 9;
     public static final int ITEM_SETTINGS = 10;
@@ -90,6 +92,7 @@ public class DrawerAdapter extends ArrayAdapter<DrawerAdapter.DrawerRow> {
         add(new DrawerAdapter.DrawerHeader(HEADER_CONNECTED_SERVER, context.getString(R.string.drawer_not_connected)));
         add(new DrawerAdapter.DrawerItem(ITEM_SERVER, context.getString(R.string.drawer_server), R.drawable.ic_action_channels));
         add(new DrawerAdapter.DrawerHeader(HEADER_SERVERS, context.getString(R.string.drawer_header_servers)));
+        add(new DrawerAdapter.DrawerItem(ITEM_PRESETS, context.getString(R.string.drawer_presets), R.drawable.ic_action_favourite_on));
         add(new DrawerAdapter.DrawerItem(ITEM_FAVOURITES, context.getString(R.string.drawer_favorites), R.drawable.ic_action_favourite_on));
         add(new DrawerAdapter.DrawerHeader(HEADER_GENERAL, context.getString(R.string.general)));
         if (DeviceRole.current(context) == DeviceRole.PHONE) {

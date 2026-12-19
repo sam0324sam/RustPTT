@@ -308,4 +308,11 @@
     <string name="map_source_coarse">Coarse (network)</string>
     <string name="map_source_last_known">Last known</string>
     <string name="map_source_wifi">Wi-Fi, stationary</string>
+    <string name="drawer_presets">Presets</string>
+    <string name="no_preset_servers">No preset servers (they come from mumla_config.json). Servers you add yourself are under Favorites.</string>
+    <string name="pref_reload_server_config">Reload config file</string>
+    <string name="pref_reload_server_config_sum">Update preset servers from mumla_config.json</string>
+    <string name="reload_server_config_result">Preset servers: %1$d added, %2$d updated, %3$d removed</string>
+    <string name="reload_server_config_no_file">mumla_config.json not found</string>
+    <string name="reload_server_config_error">Could not read mumla_config.json</string>
 </resources>
