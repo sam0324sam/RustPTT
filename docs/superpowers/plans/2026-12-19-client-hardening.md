@@ -211,7 +211,7 @@
 
 - [ ] **Step 6: 執行，確認失敗**
 
-  Run: `cargo build --release --manifest-path rust/mumla-native/Cargo.toml && ./gradlew :libraries:humla:test --tests se.lublin.humla.test.NativeAudioTest`
+  Run: `cargo build --release --manifest-path rust/mumla-native/Cargo.toml && ./gradlew :libraries:humla:testDebugUnitTest --tests se.lublin.humla.test.NativeAudioTest`
   Expected: 編譯失敗（`udpEngineGetEncryptIv` 不存在）。
 
 - [ ] **Step 7: 實作 `NativeAudio` 的包裝與 native 宣告。**
@@ -274,7 +274,7 @@
 
 - [ ] **Step 2: 執行，確認失敗**
 
-  Run: `./gradlew :libraries:humla:test --tests se.lublin.humla.net.CryptSetupHandlerTest`
+  Run: `./gradlew :libraries:humla:testDebugUnitTest --tests se.lublin.humla.net.CryptSetupHandlerTest`
   Expected: 編譯失敗（`CryptSetupHandler` 不存在）。
 
 - [ ] **Step 3: 實作 `CryptSetupHandler`、`HumlaUDP` 的兩個方法，並把 `HumlaConnection.messageCryptSetup` 接上。**
@@ -322,7 +322,7 @@
 
 - [ ] **Step 2: 執行，確認失敗**
 
-  Run: `./gradlew :libraries:humla:test --tests se.lublin.humla.audio.RecordReleaseGateTest`
+  Run: `./gradlew :libraries:humla:testDebugUnitTest --tests se.lublin.humla.audio.RecordReleaseGateTest`
   Expected: 編譯失敗（`RecordReleaseGate` 不存在）。
 
 - [ ] **Step 3: 實作 `RecordReleaseGate` 並接進 `AudioInput`**（見 Interfaces）。
