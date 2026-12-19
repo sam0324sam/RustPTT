@@ -93,6 +93,14 @@ public class LocationSubscriptionTest {
     }
 
     @Test
+    public void cooldownClampedWhenClockGoesBackwards() {
+        sub.onConnected();
+        assertTrue(sub.locateNow());
+        now -= 3_600_000;
+        assertEquals(60_000L, sub.cooldownRemainingMs());
+    }
+
+    @Test
     public void locateNowWhileDisconnectedFails() {
         assertFalse(sub.locateNow());
         assertEquals(0, sent.size());

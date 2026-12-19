@@ -44,7 +44,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import se.lublin.humla.Constants;
 import se.lublin.humla.HumlaService;
@@ -53,6 +55,7 @@ import se.lublin.humla.model.IChannel;
 import se.lublin.humla.model.IMessage;
 import se.lublin.humla.model.IUser;
 import se.lublin.humla.model.Message;
+import se.lublin.humla.model.Server;
 import se.lublin.humla.model.TalkState;
 import se.lublin.humla.net.HumlaConnection;
 import se.lublin.humla.net.HumlaTCPMessageType;
@@ -619,7 +622,8 @@ public class MumlaService extends HumlaService implements
 
     private synchronized LogUploadClient logUploader() {
         if (mLogUploaderInstance == null) {
-            mLogUploaderInstance = new LogUploadClient(this::sendRustpttLog);
+            mLogUploaderInstance = new LogUploadClient(this::sendRustpttLog,
+                    (task, ms) -> AppExecutors.scheduled().schedule(task, ms, TimeUnit.MILLISECONDS));
         }
         return mLogUploaderInstance;
     }
@@ -697,6 +701,10 @@ public class MumlaService extends HumlaService implements
         setProximitySensorOn(false);
 
         RemoteLogUploader.uploadPendingCrashIfAny(this, logUploader());
+        Server target = getTargetServer();
+        if (target != null) {
+            MapState.get().onServerConnected(target.getHost().toLowerCase(Locale.ROOT) + ":" + target.getPort());
+        }
         MapState.get().setSender(this::sendRustpttLocation);
         MapState.get().subscription().onConnected();
     }

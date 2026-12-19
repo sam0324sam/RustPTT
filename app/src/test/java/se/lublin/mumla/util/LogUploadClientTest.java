@@ -54,10 +54,15 @@ public class LogUploadClientTest {
         final List<Mumble.RustpttLog> sent = new ArrayList<>();
         final List<String> results = new ArrayList<>();
         boolean connected = true;
+        final List<Long> delays = new ArrayList<>();
+        final List<Runnable> tasks = new ArrayList<>();
         final LogUploadClient client = new LogUploadClient(m -> {
             if (!connected) return false;
             sent.add(m);
             return true;
+        }, (task, delayMs) -> {
+            tasks.add(task);
+            delays.add(delayMs);
         });
 
         LogUploadClient.Callback cb(String tag) {
@@ -157,6 +162,94 @@ public class LogUploadClientTest {
                 .setKind(Mumble.RustpttLog.Kind.REQUEST).build());
         f.client.onMessage(Mumble.RustpttLog.getDefaultInstance());
         assertTrue(f.results.isEmpty());
+    }
+
+    @Test
+    public void ackTimeoutResendsInFlight() {
+        Fixture f = new Fixture();
+        f.client.upload("manual", new byte[]{1}, "r1", f.cb("a"));
+        assertEquals(1, f.tasks.size());
+        assertEquals(60_000L, (long) f.delays.get(0));
+        f.tasks.get(0).run();
+        assertEquals(2, f.sent.size());
+        assertEquals(f.sent.get(0).getRequestId(), f.sent.get(1).getRequestId());
+        assertTrue(f.results.isEmpty());
+    }
+
+    @Test
+    public void ackTimeoutGivesUpAfterThreeAttempts() {
+        Fixture f = new Fixture();
+        f.client.upload("manual", new byte[]{1}, "ra", f.cb("a"));
+        f.client.upload("manual", new byte[]{2}, "rb", f.cb("b"));
+        for (int i = 0; i < LogUploadClient.MAX_ATTEMPTS; i++) {
+            f.tasks.get(i).run();
+        }
+        assertEquals(List.of("a:" + LogUploadClient.ERR_TIMEOUT), f.results);
+        assertEquals("rb", f.sent.get(f.sent.size() - 1).getRequestId());
+        assertEquals(LogUploadClient.MAX_ATTEMPTS + 1, f.sent.size());
+    }
+
+    @Test
+    public void staleTimeoutAfterAckIsIgnored() {
+        Fixture f = new Fixture();
+        f.client.upload("manual", new byte[]{1}, "ra", f.cb("a"));
+        f.client.onMessage(ack("ra", null));
+        f.client.upload("manual", new byte[]{2}, "rb", f.cb("b"));
+        int sentBefore = f.sent.size();
+        f.tasks.get(0).run();
+        assertEquals(sentBefore, f.sent.size());
+        assertEquals(List.of("a:null"), f.results);
+        f.client.onMessage(ack("rb", null));
+        assertEquals(List.of("a:null", "b:null"), f.results);
+    }
+
+    @Test
+    public void lateAckAfterResendCompletesOnce() {
+        Fixture f = new Fixture();
+        f.client.upload("manual", new byte[]{1}, "", f.cb("a"));
+        f.tasks.get(0).run();
+        assertEquals(2, f.sent.size());
+        f.client.onMessage(ack("", null));
+        f.client.onMessage(ack("", null));
+        assertEquals(List.of("a:null"), f.results);
+    }
+
+    @Test
+    public void fullQueueDropsOldestNonCrash() {
+        Fixture f = new Fixture();
+        f.client.upload(RemoteLogUploader.REASON_CRASH, new byte[]{100}, "", f.cb("C0"));
+        f.client.upload(RemoteLogUploader.REASON_CRASH, new byte[]{101}, "", f.cb("C1"));
+        for (int i = 1; i <= 15; i++) {
+            f.client.upload("manual", new byte[]{(byte) i}, "", f.cb("M" + i));
+        }
+        assertTrue(f.results.isEmpty());
+        f.client.upload("manual", new byte[]{16}, "", f.cb("M16"));
+        assertEquals(List.of("M1:" + LogUploadClient.ERR_QUEUE_FULL), f.results);
+        for (int i = 0; i < 40; i++) {
+            f.client.onMessage(ack("", null));
+        }
+        List<Integer> tags = new ArrayList<>();
+        for (Mumble.RustpttLog m : f.sent) {
+            tags.add((int) m.getData().toByteArray()[0]);
+        }
+        assertFalse(tags.contains(1));
+        assertTrue(tags.contains(101));
+        assertTrue(tags.contains(16));
+    }
+
+    @Test
+    public void fullQueueOfCrashRejectsManual() {
+        Fixture f = new Fixture();
+        f.client.upload(RemoteLogUploader.REASON_CRASH, new byte[]{0}, "", f.cb("in"));
+        for (int i = 0; i < LogUploadClient.MAX_QUEUED; i++) {
+            f.client.upload(RemoteLogUploader.REASON_CRASH, new byte[]{(byte) (i + 1)}, "", f.cb("C" + i));
+        }
+        f.client.upload("manual", new byte[]{99}, "", f.cb("M"));
+        assertEquals(List.of("M:" + LogUploadClient.ERR_QUEUE_FULL), f.results);
+        for (int i = 0; i < 40; i++) {
+            f.client.onMessage(ack("", null));
+        }
+        assertEquals(1 + LogUploadClient.MAX_QUEUED, f.sent.size());
     }
 
     @Test

@@ -137,6 +137,11 @@ public final class OtaClient {
     private void handleInfo(Mumble.RustpttOta m) {
         Info info = new Info(m.getVersionCode(), m.getVersionName(),
                 m.getSha256().toLowerCase(Locale.US), m.getSize());
+        if (!info.sha256().isEmpty() && !isValidSha256(info.sha256())) {
+            Log.w(TAG, "INFO with malformed sha256, ignoring");
+            mListener.onFailed(FAIL_BAD_SHA256);
+            return;
+        }
         boolean offered = info.size() > 0 && !info.sha256().isEmpty();
         boolean newer = offered && info.versionCode() > mCurrentVersionCode;
         if (newer && partFile(info.sha256()).exists()) {
@@ -148,6 +153,20 @@ public final class OtaClient {
             return;
         }
         mListener.onInfo(info, newer);
+    }
+
+    /** @param lowerHex already lower-cased; the sha becomes part of file names, so it must be plain hex. */
+    static boolean isValidSha256(String lowerHex) {
+        if (lowerHex == null || lowerHex.length() != 64) {
+            return false;
+        }
+        for (int i = 0; i < 64; i++) {
+            char c = lowerHex.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private File partFile(String sha) {
@@ -187,6 +206,10 @@ public final class OtaClient {
         String sha = info.sha256().toLowerCase(Locale.US);
         if (info.size() <= 0 || sha.isEmpty()) {
             mListener.onFailed(FAIL_UNAVAILABLE);
+            return;
+        }
+        if (!isValidSha256(sha)) {
+            mListener.onFailed(FAIL_BAD_SHA256);
             return;
         }
         if (!mDir.isDirectory() && !mDir.mkdirs()) {

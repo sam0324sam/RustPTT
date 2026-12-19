@@ -25,6 +25,19 @@ public final class LogUploadClient {
     /** Largest gzip the server accepts: 900 KiB. */
     public static final int MAX_GZ = 921_600;
     public static final String ERR_DISCONNECTED = "disconnected";
+    public static final String ERR_TIMEOUT = "timeout";
+    public static final String ERR_QUEUE_FULL = "queue full";
+    /** How long to wait for the server's ACK before sending the same upload again. */
+    public static final long ACK_TIMEOUT_MS = 60_000L;
+    /** Sends per upload (the first plus resends) before giving up with {@link #ERR_TIMEOUT}. */
+    public static final int MAX_ATTEMPTS = 3;
+    /** Waiting uploads kept, not counting the one in flight. */
+    public static final int MAX_QUEUED = 16;
+
+    public interface TimeoutScheduler {
+        /** Runs {@code task} once after {@code delayMs}, on any thread. */
+        void schedule(Runnable task, long delayMs);
+    }
 
     public interface Sender {
         /** @return false when the message could not be sent (not connected). */
@@ -41,6 +54,7 @@ public final class LogUploadClient {
         final byte[] gz;
         final String requestId;
         final Callback callback;
+        int attempts;
 
         Item(String reason, byte[] gz, String requestId, Callback callback) {
             this.reason = reason;
@@ -52,17 +66,24 @@ public final class LogUploadClient {
 
     private final Sender mSender;
     private final ArrayDeque<Item> mQueue = new ArrayDeque<>();
+    private final TimeoutScheduler mScheduler;
     private Item mInFlight;
 
-    public LogUploadClient(@NonNull Sender sender) {
+    public LogUploadClient(@NonNull Sender sender, @NonNull TimeoutScheduler scheduler) {
         mSender = sender;
+        mScheduler = scheduler;
     }
 
     public void upload(@NonNull String reason, @NonNull byte[] gz, @Nullable String requestId,
                        @NonNull Callback cb) {
         List<Runnable> completions = new ArrayList<>();
         synchronized (this) {
-            mQueue.add(new Item(reason, gz, requestId == null ? "" : requestId, cb));
+            Item added = new Item(reason, gz, requestId == null ? "" : requestId, cb);
+            if (mQueue.size() >= MAX_QUEUED && !makeRoom(added, completions)) {
+                run(completions);
+                return;
+            }
+            mQueue.add(added);
             pump(completions);
         }
         run(completions);
@@ -103,6 +124,55 @@ public final class LogUploadClient {
         run(completions);
     }
 
+    /**
+     * The queue is full: drops the oldest non-crash item, or when only crashes wait, the oldest
+     * crash if {@code incoming} is a crash too. Caller holds the lock.
+     *
+     * @return false when {@code incoming} itself is rejected (its callback is already queued).
+     */
+    private boolean makeRoom(Item incoming, List<Runnable> completions) {
+        Item victim = null;
+        for (Item q : mQueue) {
+            if (!isCrash(q)) {
+                victim = q;
+                break;
+            }
+        }
+        if (victim == null) {
+            if (!isCrash(incoming)) {
+                completions.add(() -> incoming.callback.done(ERR_QUEUE_FULL));
+                return false;
+            }
+            victim = mQueue.peekFirst();
+        }
+        mQueue.remove(victim);
+        Item dropped = victim;
+        completions.add(() -> dropped.callback.done(ERR_QUEUE_FULL));
+        return true;
+    }
+
+    private static boolean isCrash(Item item) {
+        return RemoteLogUploader.REASON_CRASH.equals(item.reason);
+    }
+
+    /** No ACK in time: resend, or give up after {@link #MAX_ATTEMPTS}. */
+    private void onAckTimeout(Item item, int attemptsAtSchedule) {
+        List<Runnable> completions = new ArrayList<>();
+        synchronized (this) {
+            if (mInFlight != item || item.attempts != attemptsAtSchedule) {
+                return;
+            }
+            mInFlight = null;
+            if (item.attempts < MAX_ATTEMPTS) {
+                mQueue.addFirst(item);
+            } else {
+                completions.add(() -> item.callback.done(ERR_TIMEOUT));
+            }
+            pump(completions);
+        }
+        run(completions);
+    }
+
     /** Sends the next queued upload if none is in flight. Caller holds the lock. */
     private void pump(List<Runnable> completions) {
         while (mInFlight == null && !mQueue.isEmpty()) {
@@ -115,6 +185,9 @@ public final class LogUploadClient {
                     .build();
             if (mSender.send(msg)) {
                 mInFlight = item;
+                item.attempts++;
+                final int attempts = item.attempts;
+                mScheduler.schedule(() -> onAckTimeout(item, attempts), ACK_TIMEOUT_MS);
             } else {
                 completions.add(() -> item.callback.done(ERR_DISCONNECTED));
             }

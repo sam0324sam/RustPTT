@@ -106,7 +106,7 @@ public class GpsBeaconManager {
     private static final int WAKE_ALIGNED = 1;
     private static final int WAKE_OFFLINE = 2;
     /** "No sample yet": far enough in the past that every interval has elapsed, without overflow. */
-    private static final long NEVER = Long.MIN_VALUE / 4;
+    static final long NEVER = Long.MIN_VALUE / 4;
 
     static final String SRC_GPS = "GPS";
     static final String SRC_GPS_COARSE = "GPS粗略";
@@ -143,7 +143,7 @@ public class GpsBeaconManager {
     private long mLastGpsFixElapsedMs = 0L;
     private int mConsecutiveColdFailures = 0;
     private int mConsecutiveNoSkyFailures = 0;
-    private long mLastXtraInjectionMs = 0L;
+    private long mLastXtraInjectionMs = NEVER;
     private long mLastPttWakeElapsedMs = 0L;
     private boolean mOutdoorStationary = false;
     private boolean mWifiStationary = false;
@@ -184,7 +184,7 @@ public class GpsBeaconManager {
             mConsecutiveNoSkyFailures = 0;
             mWifiStationary = false;
             if (isEphemerisStale()) {
-                mLastXtraInjectionMs = 0L;
+                mLastXtraInjectionMs = NEVER;
             }
             sampleNowIfAllowed("Wi-Fi lost");
         }
@@ -666,7 +666,7 @@ public class GpsBeaconManager {
             mConsecutiveColdFailures = 0;
             mConsecutiveNoSkyFailures = 0;
             if (isEphemerisStale()) {
-                mLastXtraInjectionMs = 0L;
+                mLastXtraInjectionMs = NEVER;
             }
             sampleNowIfAllowed("PTT");
         });
@@ -693,10 +693,16 @@ public class GpsBeaconManager {
         return wifiConnected || (lastModemActivityMs > 0L && nowMs - lastModemActivityMs <= MODEM_AWAKE_WINDOW_MS);
     }
 
+    /** Both arguments are {@code SystemClock.elapsedRealtime()} values, so wall-clock changes cannot skip or stall it. */
+    static boolean isXtraInjectionDue(long nowElapsedMs, long lastInjectionElapsedMs) {
+        return lastInjectionElapsedMs == NEVER
+                || nowElapsedMs - lastInjectionElapsedMs >= XTRA_INJECTION_INTERVAL_MS;
+    }
+
     @SuppressLint("MissingPermission")
     private void maybeInjectXtra() {
-        long nowMs = System.currentTimeMillis();
-        if (nowMs - mLastXtraInjectionMs < XTRA_INJECTION_INTERVAL_MS) return;
+        long nowMs = SystemClock.elapsedRealtime();
+        if (!isXtraInjectionDue(nowMs, mLastXtraInjectionMs)) return;
         if (!hasLocationPermission()) return;
         if (!isModemLikelyAwake(isWifiConnected(), SystemClock.elapsedRealtime(), mLastModemActivityElapsedMs)) {
             return;

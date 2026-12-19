@@ -22,6 +22,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 
 import se.lublin.humla.protobuf.Mumble;
@@ -174,6 +175,32 @@ public class OtaClientTest {
         assertEquals("1.2.3", first.versionName());
         assertEquals(sha, first.sha256());
         assertEquals(APK_SIZE, first.size());
+    }
+
+    @Test
+    public void infoWithMalformedShaFails() {
+        client.onMessage(infoMsg(CURRENT + 1, "../../xx", APK_SIZE));
+        assertEquals(List.of(OtaClient.FAIL_BAD_SHA256), listener.failures);
+        assertTrue(listener.infos.isEmpty());
+        assertTrue(sent.isEmpty());
+        assertFalse(dir.exists());
+    }
+
+    @Test
+    public void downloadWithMalformedShaFails() {
+        client.download(new OtaClient.Info(CURRENT + 1, "1.2.3", "ab/../" + sha.substring(6), APK_SIZE));
+        assertEquals(List.of(OtaClient.FAIL_BAD_SHA256), listener.failures);
+        assertTrue(listener.infos.isEmpty());
+        assertTrue(sent.isEmpty());
+        assertFalse(dir.exists());
+    }
+
+    @Test
+    public void uppercaseShaStillAccepted() {
+        client.onMessage(infoMsg(CURRENT + 1, sha.toUpperCase(Locale.US), APK_SIZE));
+        assertTrue(listener.failures.isEmpty());
+        assertEquals(sha, listener.infos.get(0).sha256());
+        assertEquals(List.of(true), listener.newer);
     }
 
     @Test

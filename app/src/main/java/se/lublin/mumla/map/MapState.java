@@ -2,6 +2,7 @@ package se.lublin.mumla.map;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -24,7 +25,7 @@ public final class MapState {
     private final LocationBook book = new LocationBook();
     private volatile LocationSubscription.Sender sender = m -> false;
     private final LocationSubscription subscription =
-            new LocationSubscription(m -> sender.send(m), System::currentTimeMillis);
+            new LocationSubscription(m -> sender.send(m), SystemClock::elapsedRealtime);
     private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "map-state");
@@ -57,15 +58,31 @@ public final class MapState {
         listeners.remove(onChanged);
     }
 
+    /**
+     * The service connected to {@code serverKey}. Runs on the merge thread, so messages of the
+     * previous server are processed first; a different server clears the book.
+     */
+    public void onServerConnected(String serverKey) {
+        executor.execute(() -> {
+            if (book.setServer(serverKey)) {
+                notifyListeners();
+            }
+        });
+    }
+
+    private void notifyListeners() {
+        main.post(() -> {
+            for (Runnable l : listeners) {
+                l.run();
+            }
+        });
+    }
+
     /** Merges a SNAPSHOT or UPDATE off the main thread; listeners run on the main thread if it changed. */
     public void onLocationMessage(Mumble.RustpttLocation m) {
         executor.execute(() -> {
             if (book.apply(m)) {
-                main.post(() -> {
-                    for (Runnable l : listeners) {
-                        l.run();
-                    }
-                });
+                notifyListeners();
             }
         });
     }

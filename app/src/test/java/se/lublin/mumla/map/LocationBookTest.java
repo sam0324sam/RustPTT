@@ -45,6 +45,24 @@ public class LocationBookTest {
     }
 
     @Test
+    public void serverChangeClearsBook() {
+        LocationBook book = new LocationBook();
+        book.setServer("a:64738");
+        book.apply(snapshot(member("Amy").setSession(1).build()));
+        assertTrue(book.setServer("b:64738"));
+        assertTrue(book.people().isEmpty());
+    }
+
+    @Test
+    public void sameServerKeepsBook() {
+        LocationBook book = new LocationBook();
+        book.setServer("a:64738");
+        book.apply(snapshot(member("Amy").setSession(1).build()));
+        assertFalse(book.setServer("a:64738"));
+        assertEquals(1, book.people().size());
+    }
+
+    @Test
     public void snapshotThenUpdateMerges() {
         LocationBook book = new LocationBook();
         assertTrue(book.apply(snapshot(

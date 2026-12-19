@@ -35,6 +35,25 @@ public final class LocationBook {
     }
 
     private final Map<String, Entry> entries = new HashMap<>();
+    private String serverKey;
+
+    /**
+     * Records which server the data belongs to. A different key (the first call counts) drops
+     * everything so another server's people and tracks never mix in.
+     *
+     * @return true if entries were cleared.
+     */
+    public synchronized boolean setServer(String serverKey) {
+        if (java.util.Objects.equals(this.serverKey, serverKey)) {
+            return false;
+        }
+        this.serverKey = serverKey;
+        if (entries.isEmpty()) {
+            return false;
+        }
+        entries.clear();
+        return true;
+    }
 
     /** Merges a SNAPSHOT or UPDATE. Returns true if anything changed; other kinds return false. */
     public synchronized boolean apply(Mumble.RustpttLocation m) {

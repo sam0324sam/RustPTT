@@ -74,7 +74,8 @@ public final class LocationSubscription {
         if (!everLocated) {
             return 0;
         }
-        return Math.max(0, LOCATE_COOLDOWN_MS - (clockMs.getAsLong() - lastLocateMs));
+        long remaining = LOCATE_COOLDOWN_MS - (clockMs.getAsLong() - lastLocateMs);
+        return Math.min(LOCATE_COOLDOWN_MS, Math.max(0, remaining));
     }
 
     private void subscribe() {
