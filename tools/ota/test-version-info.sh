@@ -45,5 +45,12 @@ rc=0
 bash "$SCRIPT" nope >/dev/null 2>&1 || rc=$?
 check "unresolvable commit exit code" "2" "$rc"
 
+# A shallow clone must be refused, not yield a too-low versionCode.
+SHALLOW="$WORK/shallow"
+git clone -q --depth 1 "file://$WORK" "$SHALLOW"
+rc=0
+(cd "$SHALLOW" && bash "$SCRIPT" >/dev/null 2>&1) || rc=$?
+check "shallow clone exit code" "3" "$rc"
+
 [ "$fail" -eq 0 ] || exit 1
 echo ok

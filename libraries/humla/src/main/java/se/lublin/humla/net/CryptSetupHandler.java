@@ -24,6 +24,11 @@ final class CryptSetupHandler {
 
         /** @return null when there is no native engine or it has no keys yet. */
         @Nullable byte[] getNativeEncryptIv();
+
+        /** @return true when a native UDP engine handle exists (used only for log labels). */
+        default boolean hasNativeEngine() {
+            return true;
+        }
     }
 
     private CryptSetupHandler() {
@@ -54,7 +59,10 @@ final class CryptSetupHandler {
                 } else {
                     // Engine has no keys yet; the Java IVs are the right values to push.
                     udp.syncCryptStateKeys();
-                    Log.i(TAG, "server nonce resync: full-sync fallback");
+                    // Without a native handle Java did the encrypting; the label must say so.
+                    Log.i(TAG, udp.hasNativeEngine()
+                            ? "server nonce resync: full-sync fallback"
+                            : "server nonce resync: java");
                 }
             }
             return null;

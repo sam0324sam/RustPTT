@@ -8,6 +8,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -49,9 +50,9 @@ public class RecordReleaseGateTest {
         Thread exiter = new Thread(() -> {
             try {
                 for (int i = 0; i < rounds; i++) {
-                    barrier.await();               // round set up by the main thread
+                    barrier.await(10, TimeUnit.SECONDS);               // round set up by the main thread
                     exitResult.set(current.get().threadExitingMustRelease());
-                    barrier.await();               // round finished
+                    barrier.await(10, TimeUnit.SECONDS);               // round finished
                 }
             } catch (Throwable t) {
                 failure.set(t);
@@ -64,9 +65,9 @@ public class RecordReleaseGateTest {
             RecordReleaseGate gate = new RecordReleaseGate();
             gate.threadStarted();
             current.set(gate);
-            barrier.await();
+            barrier.await(10, TimeUnit.SECONDS);
             boolean shutdownReleases = gate.shutdownMayRelease();
-            barrier.await();
+            barrier.await(10, TimeUnit.SECONDS);
             assertTrue("round " + i + ": exactly one releaser",
                     shutdownReleases ^ exitResult.get());
         }

@@ -18,11 +18,19 @@ concurrency:
 
 jobs:
   promote:
-    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
     steps:
+      - name: Require master
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/master" ]; then
+            echo "::error::promote-ota must be dispatched from master (got $REF); nothing was pushed"
+            exit 1
+          fi
+
       - name: Check secrets
         env:
           OTA_PROD_TARGETS: ${{ secrets.OTA_PROD_TARGETS }}
@@ -75,13 +83,13 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Checkout OTA scripts
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Download APK artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: mumla-debug-apk
           path: dist

@@ -3,6 +3,11 @@
 # appended to $GITHUB_OUTPUT. Usage: version-info.sh [<commit>]  (default HEAD)
 set -euo pipefail
 
+if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+  echo "version-info.sh: shallow clone; versionCode needs full history (use fetch-depth: 0)" >&2
+  exit 3
+fi
+
 commit="${1:-HEAD}"
 if ! full="$(git rev-parse --verify --quiet "${commit}^{commit}")"; then
   echo "version-info.sh: cannot resolve commit '$commit'" >&2

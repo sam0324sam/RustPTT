@@ -236,8 +236,14 @@ public final class AppUpdaterManager {
         @Override
         public void onFailed(String reason) {
             Log.w(TAG, "Update failed: " + reason);
+            // A malformed sha in an automatic INFO (state IDLE) must not toast on every connect;
+            // a manual check, a download or any other failure still reports.
+            boolean userInitiated = sState != State.IDLE
+                    || !OtaClient.FAIL_BAD_SHA256.equals(reason);
             updateState(State.IDLE, "");
-            toast(failureMessage(reason));
+            if (userInitiated) {
+                toast(failureMessage(reason));
+            }
         }
     }
 

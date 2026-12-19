@@ -122,6 +122,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     // Networking and protocols
     private volatile HumlaTCP mTCP;
     private volatile HumlaUDP mUDP;
+    private final UdpStartGuard mUdpStartGuard = new UdpStartGuard();
     private volatile long mPendingRxMixerHandle = 0L;
     private ScheduledFuture<?> mPingTask;
 
@@ -658,6 +659,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     }
 
     private void prepareConnect(String host, int port) {
+        mUdpStartGuard.reset();
         mHost = host;
         mPort = port;
         mConnected = false;
@@ -1133,7 +1135,10 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
         // Start UDP listener unless user hard-forced TCP/Tor. In cellular TCP standby, the idle
         // UDP socket costs 0 CPU/radio wakeups and lets active voice promote to UDP in 0 ms.
-        if (!mTransport.isHardTcpOnly() && mHost != null && mPort > 0) {
+        // INVARIANT: UDP is never restarted within one TCP connection. After onUDPConnectionError
+        // the Java TX IV is stale (Rust advanced its own), so a second engine would reuse nonces.
+        if (!mTransport.isHardTcpOnly() && mHost != null && mPort > 0
+                && mUdpStartGuard.tryStart()) {
             HumlaUDP udp = new HumlaUDP(mCryptState, this, mMainHandler);
             udp.setNativeRxMixerHandle(mPendingRxMixerHandle);
             mUDP = udp;
@@ -1196,6 +1201,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
     @Override
     public void onUDPConnectionError(Exception e) {
+        // INVARIANT: do not start UDP again on this TCP connection (stale Java TX IV; see UdpStartGuard).
         Log.w(TAG, "UDP connection failed; switching immediately to TCP tunnel", e);
         mTransport.onUdpConnectionError();
         HumlaUDP oldUdp = mUDP;

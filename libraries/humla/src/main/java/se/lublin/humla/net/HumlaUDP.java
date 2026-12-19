@@ -270,6 +270,16 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
         }
     }
 
+    @Override
+    public boolean hasNativeEngine() {
+        return mNativeUdpHandle != 0L;
+    }
+
+    /**
+     * Pushes the Java TX IV into the native engine. SAFETY: this is only safe because UDP is never
+     * restarted within one TCP connection (see {@link UdpStartGuard}); once Rust encrypts, the Java
+     * TX IV is stale, and reusing it under the same key would be OCB2 nonce reuse.
+     */
     public void syncCryptStateKeys() {
         long udpHandle = mNativeUdpHandle;
         if (udpHandle != 0L && mCryptState.isValid()) {
