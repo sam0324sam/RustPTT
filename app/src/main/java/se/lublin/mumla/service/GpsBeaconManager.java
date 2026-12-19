@@ -704,7 +704,7 @@ public class GpsBeaconManager {
         long nowMs = SystemClock.elapsedRealtime();
         if (!isXtraInjectionDue(nowMs, mLastXtraInjectionMs)) return;
         if (!hasLocationPermission()) return;
-        if (!isModemLikelyAwake(isWifiConnected(), SystemClock.elapsedRealtime(), mLastModemActivityElapsedMs)) {
+        if (!isModemLikelyAwake(isWifiConnected(), nowMs, mLastModemActivityElapsedMs)) {
             return;
         }
         LocationManager lm = (LocationManager) mContext.getSystemService(Context.LOCATION_SERVICE);

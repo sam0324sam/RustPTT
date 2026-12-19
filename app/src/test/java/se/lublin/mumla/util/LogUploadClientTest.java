@@ -65,6 +65,10 @@ public class LogUploadClientTest {
             delays.add(delayMs);
         });
 
+        String lastId() {
+            return sent.get(sent.size() - 1).getRequestId();
+        }
+
         LogUploadClient.Callback cb(String tag) {
             return err -> results.add(tag + ":" + err);
         }
@@ -108,11 +112,11 @@ public class LogUploadClientTest {
         f.client.upload("manual", new byte[]{2}, "", f.cb("b"));
         // only one in flight at a time
         assertEquals(1, f.sent.size());
-        f.client.onMessage(ack("", null));
+        f.client.onMessage(ack(f.lastId(), null));
         assertEquals(List.of("a:null"), f.results);
         assertEquals(2, f.sent.size());
         assertEquals("manual", f.sent.get(1).getReason());
-        f.client.onMessage(ack("", null));
+        f.client.onMessage(ack(f.lastId(), null));
         assertEquals(List.of("a:null", "b:null"), f.results);
     }
 
@@ -120,7 +124,7 @@ public class LogUploadClientTest {
     public void ackErrorIsReported() {
         Fixture f = new Fixture();
         f.client.upload("crash", new byte[]{1}, "", f.cb("a"));
-        f.client.onMessage(ack("", "rate limited"));
+        f.client.onMessage(ack(f.lastId(), "rate limited"));
         assertEquals(List.of("a:rate limited"), f.results);
     }
 
@@ -132,7 +136,7 @@ public class LogUploadClientTest {
         f.client.onDisconnected();
         assertEquals(List.of("a:disconnected", "b:disconnected"), f.results);
         // a late ACK after the disconnect is ignored
-        f.client.onMessage(ack("", null));
+        f.client.onMessage(ack(f.lastId(), null));
         assertEquals(2, f.results.size());
     }
 
@@ -209,9 +213,35 @@ public class LogUploadClientTest {
         f.client.upload("manual", new byte[]{1}, "", f.cb("a"));
         f.tasks.get(0).run();
         assertEquals(2, f.sent.size());
-        f.client.onMessage(ack("", null));
-        f.client.onMessage(ack("", null));
+        String id = f.lastId();
+        f.client.onMessage(ack(id, null));
+        f.client.onMessage(ack(id, null));
         assertEquals(List.of("a:null"), f.results);
+    }
+
+    @Test
+    public void duplicateAckOfResentItemDoesNotCompleteNext() {
+        Fixture f = new Fixture();
+        f.client.upload("manual", new byte[]{1}, "", f.cb("a"));
+        String idA = f.lastId();
+        f.tasks.get(0).run();
+        f.client.upload("crash", new byte[]{2}, "", f.cb("b"));
+        f.client.onMessage(ack(idA, null));
+        assertEquals(List.of("a:null"), f.results);
+        assertEquals(2, f.sent.size() - 1);
+        assertTrue(!idA.isEmpty() && !idA.equals(f.lastId()));
+        f.client.onMessage(ack(idA, null));
+        assertEquals(List.of("a:null"), f.results);
+        f.client.onMessage(ack(f.lastId(), null));
+        assertEquals(List.of("a:null", "b:null"), f.results);
+    }
+
+    @Test
+    public void ackTimeoutScalesWithPayload() {
+        assertEquals(60_000L, LogUploadClient.ackTimeoutMs(0));
+        assertEquals(60_000L, LogUploadClient.ackTimeoutMs(4095));
+        assertEquals(61_000L, LogUploadClient.ackTimeoutMs(4096));
+        assertEquals(285_000L, LogUploadClient.ackTimeoutMs(LogUploadClient.MAX_GZ));
     }
 
     @Test
@@ -226,7 +256,7 @@ public class LogUploadClientTest {
         f.client.upload("manual", new byte[]{16}, "", f.cb("M16"));
         assertEquals(List.of("M1:" + LogUploadClient.ERR_QUEUE_FULL), f.results);
         for (int i = 0; i < 40; i++) {
-            f.client.onMessage(ack("", null));
+            f.client.onMessage(ack(f.lastId(), null));
         }
         List<Integer> tags = new ArrayList<>();
         for (Mumble.RustpttLog m : f.sent) {
@@ -247,7 +277,7 @@ public class LogUploadClientTest {
         f.client.upload("manual", new byte[]{99}, "", f.cb("M"));
         assertEquals(List.of("M:" + LogUploadClient.ERR_QUEUE_FULL), f.results);
         for (int i = 0; i < 40; i++) {
-            f.client.onMessage(ack("", null));
+            f.client.onMessage(ack(f.lastId(), null));
         }
         assertEquals(1 + LogUploadClient.MAX_QUEUED, f.sent.size());
     }

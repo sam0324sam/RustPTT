@@ -34,6 +34,25 @@ public final class LogUploadClient {
     /** Waiting uploads kept, not counting the one in flight. */
     public static final int MAX_QUEUED = 16;
 
+    /** Client-made ids are unique per upload so a resend's duplicate ACK can never match another item. */
+    private static final String LOCAL_ID_PREFIX = "local-";
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
+
+    private static String newLocalId() {
+        byte[] b = new byte[8];
+        RANDOM.nextBytes(b);
+        StringBuilder sb = new StringBuilder(LOCAL_ID_PREFIX);
+        for (byte x : b) {
+            sb.append(String.format(java.util.Locale.ROOT, "%02x", x & 0xff));
+        }
+        return sb.toString();
+    }
+
+    /** ACK wait for a payload: {@link #ACK_TIMEOUT_MS} plus 1 s per 4 KiB of gzip (900 KiB gives 285 s). */
+    static long ackTimeoutMs(int gzBytes) {
+        return ACK_TIMEOUT_MS + (gzBytes / 4096) * 1000L;
+    }
+
     public interface TimeoutScheduler {
         /** Runs {@code task} once after {@code delayMs}, on any thread. */
         void schedule(Runnable task, long delayMs);
@@ -78,13 +97,12 @@ public final class LogUploadClient {
                        @NonNull Callback cb) {
         List<Runnable> completions = new ArrayList<>();
         synchronized (this) {
-            Item added = new Item(reason, gz, requestId == null ? "" : requestId, cb);
-            if (mQueue.size() >= MAX_QUEUED && !makeRoom(added, completions)) {
-                run(completions);
-                return;
+            Item added = new Item(reason, gz,
+                    requestId == null || requestId.isEmpty() ? newLocalId() : requestId, cb);
+            if (mQueue.size() < MAX_QUEUED || makeRoom(added, completions)) {
+                mQueue.add(added);
+                pump(completions);
             }
-            mQueue.add(added);
-            pump(completions);
         }
         run(completions);
     }
@@ -187,7 +205,7 @@ public final class LogUploadClient {
                 mInFlight = item;
                 item.attempts++;
                 final int attempts = item.attempts;
-                mScheduler.schedule(() -> onAckTimeout(item, attempts), ACK_TIMEOUT_MS);
+                mScheduler.schedule(() -> onAckTimeout(item, attempts), ackTimeoutMs(item.gz.length));
             } else {
                 completions.add(() -> item.callback.done(ERR_DISCONNECTED));
             }

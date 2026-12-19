@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 import se.lublin.humla.protobuf.Mumble;
 
@@ -44,7 +45,7 @@ public final class LocationBook {
      * @return true if entries were cleared.
      */
     public synchronized boolean setServer(String serverKey) {
-        if (java.util.Objects.equals(this.serverKey, serverKey)) {
+        if (Objects.equals(this.serverKey, serverKey)) {
             return false;
         }
         this.serverKey = serverKey;
