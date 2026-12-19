@@ -774,7 +774,26 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 focusFirstDrawerItem();
             }
         }
+        if (mSettings == null || event.getKeyCode() != mSettings.getPushToTalkKey()) {
+            View focused = getCurrentFocus();
+            boolean drawerOpen = mDrawerLayout != null
+                    && mDrawerLayout.isDrawerOpen(GravityCompat.START);
+            boolean focusStuck = focused == null || focused == mDrawerLayout;
+            if (KeyFocusRecovery.shouldRecover(event.getKeyCode(), event.getAction(),
+                    drawerOpen, focusStuck) && recoverPageFocus()) {
+                return true;
+            }
+        }
         return super.dispatchKeyEvent(event);
+    }
+
+    /** Page content first; if the page has nothing focusable, the toolbar (drawer button, ＋). */
+    private boolean recoverPageFocus() {
+        View contentFrame = findViewById(R.id.content_frame);
+        if (contentFrame != null && contentFrame.requestFocus()) {
+            return true;
+        }
+        return mMainContentContainer != null && mMainContentContainer.requestFocus();
     }
 
     private void focusFirstDrawerItem() {
