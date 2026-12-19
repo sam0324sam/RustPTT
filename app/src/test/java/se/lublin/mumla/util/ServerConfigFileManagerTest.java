@@ -32,6 +32,7 @@ public class ServerConfigFileManagerTest {
 
     private static final class InMemoryDatabase implements MumlaDatabase {
         final Map<Long, Server> servers = new LinkedHashMap<>();
+        final Map<Long, Integer> sources = new LinkedHashMap<>();
         long nextId = 10L;
         int transactionCount = 0;
 
@@ -50,10 +51,28 @@ public class ServerConfigFileManagerTest {
         }
 
         @Override
-        public void addServer(Server server) {
+        public List<Server> getServers(int source) {
+            List<Server> result = new ArrayList<>();
+            for (Server s : servers.values()) {
+                Integer recorded = sources.get(s.getId());
+                int actual = recorded != null ? recorded : SOURCE_MANUAL;
+                if (actual == source) result.add(s);
+            }
+            return result;
+        }
+
+        @Override
+        public void addServer(Server server, int source) {
             long id = nextId++;
             server.setId(id);
             servers.put(id, server);
+            sources.put(id, source);
+        }
+
+        Server addWithSource(String name, String host, int port, String user, int source) {
+            Server s = new Server(-1L, name, host, port, user, "");
+            addServer(s, source);
+            return s;
         }
 
         @Override
@@ -183,6 +202,88 @@ public class ServerConfigFileManagerTest {
         assertEquals("p2", db.servers.get(2L).getPassword());
         assertFalse(db.servers.containsKey(3L));
         assertTrue(db.servers.containsKey(10L));
+        assertEquals(Integer.valueOf(MumlaDatabase.SOURCE_PRESET), db.sources.get(10L));
+    }
+
+    private static List<String> names(List<Server> list) {
+        List<String> out = new ArrayList<>();
+        for (Server s : list) out.add(s.getName());
+        return out;
+    }
+
+    @Test
+    public void presetSyncRemovesDroppedPresetOnly() {
+        InMemoryDatabase db = new InMemoryDatabase();
+        db.addWithSource("A", "a.example.com", 64738, "u", MumlaDatabase.SOURCE_PRESET);
+        db.addWithSource("B", "b.example.com", 64738, "u", MumlaDatabase.SOURCE_PRESET);
+        db.addWithSource("M", "m.example.com", 64738, "u", MumlaDatabase.SOURCE_MANUAL);
+
+        List<Server> desired = Collections.singletonList(
+                new Server(-1L, "A", "a.example.com", 64738, "u", ""));
+        ServerConfigFileManager.applySyncPlan(db, ServerConfigFileManager.computePresetSyncPlan(db, desired));
+
+        assertEquals(Collections.singletonList("A"), names(db.getServers(MumlaDatabase.SOURCE_PRESET)));
+        assertEquals(Collections.singletonList("M"), names(db.getServers(MumlaDatabase.SOURCE_MANUAL)));
+    }
+
+    @Test
+    public void presetSyncInsertsNewServersAsPresets() {
+        InMemoryDatabase db = new InMemoryDatabase();
+        db.addWithSource("A", "a.example.com", 64738, "u", MumlaDatabase.SOURCE_PRESET);
+
+        List<Server> desired = Arrays.asList(
+                new Server(-1L, "A", "a.example.com", 64738, "u", ""),
+                new Server(-1L, "C", "c.example.com", 64738, "u", ""));
+        ServerConfigFileManager.applySyncPlan(db, ServerConfigFileManager.computePresetSyncPlan(db, desired));
+
+        assertTrue(names(db.getServers(MumlaDatabase.SOURCE_PRESET)).contains("C"));
+        assertFalse(names(db.getServers(MumlaDatabase.SOURCE_MANUAL)).contains("C"));
+    }
+
+    @Test
+    public void presetSyncLeavesIdenticalManualServerAlone() {
+        InMemoryDatabase db = new InMemoryDatabase();
+        Server manual = db.addWithSource("M", "h.example.com", 64738, "u", MumlaDatabase.SOURCE_MANUAL);
+        long manualId = manual.getId();
+
+        List<Server> desired = Collections.singletonList(
+                new Server(-1L, "H", "h.example.com", 64738, "u", ""));
+        ServerConfigFileManager.applySyncPlan(db, ServerConfigFileManager.computePresetSyncPlan(db, desired));
+
+        assertEquals(2, db.servers.size());
+        assertEquals(1, db.getServers(MumlaDatabase.SOURCE_PRESET).size());
+        List<Server> manuals = db.getServers(MumlaDatabase.SOURCE_MANUAL);
+        assertEquals(1, manuals.size());
+        assertEquals(manualId, manuals.get(0).getId());
+        assertEquals("M", manuals.get(0).getName());
+    }
+
+    @Test
+    public void defaultServerResolvesAmongPresetsOnly() {
+        Server p1 = new Server(1L, "home", "home.example.com", 64738, "u", "");
+        Server p2 = new Server(2L, "japan", "jp.example.com", 64738, "u", "");
+        List<Server> presets = Arrays.asList(p1, p2);
+
+        assertEquals(p2, ServerConfigFileManager.resolveDefaultServer(presets, "japan"));
+        assertEquals(p2, ServerConfigFileManager.resolveDefaultServer(presets, "JP.example.com"));
+        assertEquals(p1, ServerConfigFileManager.resolveDefaultServer(presets, "my-manual-server"));
+        assertEquals(p1, ServerConfigFileManager.resolveDefaultServer(presets, "  "));
+        assertEquals(null, ServerConfigFileManager.resolveDefaultServer(Collections.<Server>emptyList(), "japan"));
+    }
+
+    @Test
+    public void presetPlanIgnoresManualServers() {
+        InMemoryDatabase db = new InMemoryDatabase();
+        db.addWithSource("M1", "m1.example.com", 64738, "u", MumlaDatabase.SOURCE_MANUAL);
+        db.addWithSource("M2", "m2.example.com", 64738, "u", MumlaDatabase.SOURCE_MANUAL);
+
+        ServerConfigFileManager.ServerSyncPlan plan = ServerConfigFileManager.computePresetSyncPlan(
+                db, Collections.singletonList(new Server(-1L, "A", "a.example.com", 64738, "u", "")));
+
+        assertEquals(1, plan.toInsert.size());
+        assertEquals("A", plan.toInsert.get(0).getName());
+        assertTrue(plan.toDelete.isEmpty());
+        assertTrue(plan.toUpdate.isEmpty());
     }
 
     @Test

@@ -41,13 +41,15 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
     public static final String SERVER_PORT = "port";
     public static final String SERVER_USERNAME = "username";
     public static final String SERVER_PASSWORD = "password";
+    public static final String SERVER_SOURCE = "source";
     public static final String TABLE_SERVER_CREATE_SQL = "CREATE TABLE IF NOT EXISTS `" + TABLE_SERVER + "` ("
             + "`" + SERVER_ID + "` INTEGER PRIMARY KEY AUTOINCREMENT,"
             + "`" + SERVER_NAME + "` TEXT NOT NULL,"
             + "`" + SERVER_HOST + "` TEXT NOT NULL,"
             + "`" + SERVER_PORT + "` INTEGER,"
             + "`" + SERVER_USERNAME + "` TEXT NOT NULL,"
-            + "`" + SERVER_PASSWORD + "` TEXT"
+            + "`" + SERVER_PASSWORD + "` TEXT,"
+            + "`" + SERVER_SOURCE + "` INTEGER NOT NULL DEFAULT 0"
             + ");";
 
     public static final String TABLE_FAVOURITES = "favourites";
@@ -114,7 +116,8 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
     public static final Integer PRE_LOCAL_MUTE_DB_VERSION = 5;
     public static final Integer PRE_LOCAL_IGNORE_DB_VERSION = 6;
     public static final Integer PRE_CERTIFICATES_DB_VERSION = 7;
-    public static final Integer CURRENT_DB_VERSION = 8;
+    public static final Integer PRE_SERVER_SOURCE_DB_VERSION = 8;
+    public static final Integer CURRENT_DB_VERSION = 9;
 
     private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
 
@@ -202,6 +205,13 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
         if (oldVersion <= PRE_CERTIFICATES_DB_VERSION) {
             db.execSQL(TABLE_CERTIFICATES_CREATE_SQL);
         }
+
+        if (oldVersion <= PRE_SERVER_SOURCE_DB_VERSION) {
+            // Every server that exists before this version came from the config file sync.
+            db.execSQL("ALTER TABLE `" + TABLE_SERVER + "` ADD COLUMN `" + SERVER_SOURCE
+                    + "` INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("UPDATE `" + TABLE_SERVER + "` SET `" + SERVER_SOURCE + "`=" + SOURCE_PRESET);
+        }
     }
 
     @Override
@@ -232,13 +242,22 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
 
     @Override
     public List<Server> getServers() {
+        return queryServers(null, null);
+    }
+
+    @Override
+    public List<Server> getServers(int source) {
+        return queryServers(SERVER_SOURCE + "=?", new String[]{String.valueOf(source)});
+    }
+
+    private List<Server> queryServers(String selection, String[] selectionArgs) {
         List<Server> servers = new ArrayList<>();
         try (Cursor c = getReadableDatabase().query(
                 TABLE_SERVER,
                 new String[]{SERVER_ID, SERVER_NAME, SERVER_HOST,
                         SERVER_PORT, SERVER_USERNAME, SERVER_PASSWORD},
-                null,
-                null,
+                selection,
+                selectionArgs,
                 null,
                 null,
                 null)) {
@@ -257,13 +276,14 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
     }
 
     @Override
-    public void addServer(Server server) {
+    public void addServer(Server server, int source) {
         ContentValues values = new ContentValues();
         values.put(SERVER_NAME, server.getName());
         values.put(SERVER_HOST, server.getHost());
         values.put(SERVER_PORT, server.getPort());
         values.put(SERVER_USERNAME, server.getUsername());
         values.put(SERVER_PASSWORD, server.getPassword());
+        values.put(SERVER_SOURCE, source);
 
         server.setId(getWritableDatabase().insert(TABLE_SERVER, null, values));
     }

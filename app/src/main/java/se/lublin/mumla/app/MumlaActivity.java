@@ -594,7 +594,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 if (fingerprint != null && fingerprint.equals(sLastConfigFingerprint)) {
                     return;
                 }
-                boolean changed = ServerConfigFileManager.syncFromConfigFile(appContext, db, settings);
+                boolean changed = ServerConfigFileManager.syncFromConfigFile(appContext, db, settings).configChanged();
                 sLastConfigFingerprint = fingerprint != null ? fingerprint : computeConfigFileFingerprint(appContext);
                 if (changed) {
                     UiBackgroundExecutor.postMain(() -> {

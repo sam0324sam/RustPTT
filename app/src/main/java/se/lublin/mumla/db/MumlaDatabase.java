@@ -29,8 +29,20 @@ public interface MumlaDatabase {
     public void open();
     public void close();
 
+    /** Server added by hand by the user. Never touched by the config file sync. */
+    int SOURCE_MANUAL = 0;
+    /** Server delivered by mumla_config.json. The only kind the config file sync may change. */
+    int SOURCE_PRESET = 1;
+
+    /** All servers, regardless of source. */
     public List<Server> getServers();
-    public void addServer(Server server);
+    /** Servers of the given source ({@link #SOURCE_MANUAL} or {@link #SOURCE_PRESET}). */
+    public List<Server> getServers(int source);
+    /** Adds a manual server; same as {@code addServer(server, SOURCE_MANUAL)}. */
+    public default void addServer(Server server) {
+        addServer(server, SOURCE_MANUAL);
+    }
+    public void addServer(Server server, int source);
     public void updateServer(Server server);
     public void removeServer(Server server);
 

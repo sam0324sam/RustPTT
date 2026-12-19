@@ -14,7 +14,6 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -65,6 +64,18 @@ public final class ServerConfigFileManager {
 
         public boolean hasChanges() {
             return !toUpdate.isEmpty() || !toInsert.isEmpty() || !toDelete.isEmpty();
+        }
+    }
+
+    /**
+     * Outcome of {@link #syncFromConfigFile}. Counts describe the applied preset sync plan.
+     */
+    public record SyncReport(Status status, int inserted, int updated, int deleted,
+                             boolean configChanged) {
+        public enum Status { OK, NO_FILE, ERROR }
+
+        static SyncReport of(Status status) {
+            return new SyncReport(status, 0, 0, 0, false);
         }
     }
 
@@ -227,6 +238,34 @@ public final class ServerConfigFileManager {
     }
 
     /**
+     * Sync plan against preset servers only: manual servers are never matched, updated or deleted.
+     */
+    @NonNull
+    public static ServerSyncPlan computePresetSyncPlan(@NonNull MumlaDatabase db,
+                                                       @Nullable List<Server> desired) {
+        return computeSyncPlan(db.getServers(MumlaDatabase.SOURCE_PRESET), desired);
+    }
+
+    /**
+     * Picks the default server among presets: the one whose name or host matches the key
+     * (case-insensitive), otherwise the first preset. Null when there are no presets.
+     */
+    @Nullable
+    public static Server resolveDefaultServer(@Nullable List<Server> presets,
+                                              @Nullable String defaultServerKey) {
+        if (presets == null || presets.isEmpty()) return null;
+        String key = defaultServerKey != null ? defaultServerKey.trim() : "";
+        if (!key.isEmpty()) {
+            for (Server s : presets) {
+                if (key.equalsIgnoreCase(s.getName()) || key.equalsIgnoreCase(s.getHost())) {
+                    return s;
+                }
+            }
+        }
+        return presets.get(0);
+    }
+
+    /**
      * Applies a computed {@link ServerSyncPlan} atomically inside a single database transaction.
      */
     public static boolean applySyncPlan(@NonNull MumlaDatabase database, @NonNull ServerSyncPlan plan) {
@@ -238,7 +277,7 @@ public final class ServerConfigFileManager {
                 database.updateServer(s);
             }
             for (Server s : plan.toInsert) {
-                database.addServer(s);
+                database.addServer(s, MumlaDatabase.SOURCE_PRESET);
             }
             for (Server s : plan.toDelete) {
                 database.removeServer(s);
@@ -248,14 +287,13 @@ public final class ServerConfigFileManager {
     }
 
     /**
-     * Synchronizes the internal SQLite server database from mumla_config.json.
-     * If no config file exists yet, exports the current database as a template file.
-     *
-     * @return true if the active configuration was updated from the file.
+     * Synchronizes the preset servers in the internal SQLite database from mumla_config.json.
+     * Manually added servers are never touched.
      */
-    public static boolean syncFromConfigFile(Context context, MumlaDatabase database, Settings settings) {
+    @NonNull
+    public static SyncReport syncFromConfigFile(Context context, MumlaDatabase database, Settings settings) {
         if (context == null || database == null || settings == null) {
-            return false;
+            return SyncReport.of(SyncReport.Status.ERROR);
         }
 
         File activeFile = null;
@@ -267,14 +305,13 @@ public final class ServerConfigFileManager {
         }
 
         if (activeFile == null) {
-            exportCurrentDatabaseAsTemplate(context, database, settings);
-            return false;
+            return SyncReport.of(SyncReport.Status.NO_FILE);
         }
 
         try {
             String rawJson = readFileText(activeFile);
             if (rawJson == null || rawJson.trim().isEmpty()) {
-                return false;
+                return SyncReport.of(SyncReport.Status.OK);
             }
 
             JSONObject root = new JSONObject(rawJson);
@@ -287,7 +324,7 @@ public final class ServerConfigFileManager {
             JSONArray serversArray = root.optJSONArray("servers");
             if (serversArray == null || serversArray.length() == 0) {
                 Log.w(TAG, "Config file has empty 'servers' array: " + activeFile.getAbsolutePath());
-                return false;
+                return SyncReport.of(SyncReport.Status.OK);
             }
 
             String defaultServerKey = root.optString("defaultServer", "").trim();
@@ -295,15 +332,14 @@ public final class ServerConfigFileManager {
 
             List<Server> desiredServers = parseServersJson(serversArray, settings.getDefaultUsername());
             if (desiredServers.isEmpty()) {
-                return false;
+                return SyncReport.of(SyncReport.Status.OK);
             }
 
             SharedPreferences syncPrefs = context.getSharedPreferences(PREFS_SYNC, Context.MODE_PRIVATE);
             String normalizedSnapshot = root.toString();
             String lastSnapshot = syncPrefs.getString(KEY_LAST_JSON_SNAPSHOT, "");
 
-            List<Server> existingServers = database.getServers();
-            ServerSyncPlan plan = computeSyncPlan(existingServers, desiredServers);
+            ServerSyncPlan plan = computePresetSyncPlan(database, desiredServers);
             boolean configChanged = !normalizedSnapshot.equals(lastSnapshot) || plan.hasChanges();
 
             if (plan.hasChanges()) {
@@ -315,20 +351,10 @@ public final class ServerConfigFileManager {
                         + ", unchanged=" + plan.unchanged.size() + ")");
             }
 
-            // Resolve defaultServer and store its ID in Settings.setLastServer
-            List<Server> currentServers = database.getServers();
-            if (currentServers != null && !currentServers.isEmpty()) {
-                Server target = currentServers.get(0);
-                if (!defaultServerKey.isEmpty()) {
-                    for (Server s : currentServers) {
-                        if (defaultServerKey.equalsIgnoreCase(s.getName())
-                                || defaultServerKey.equalsIgnoreCase(s.getHost())) {
-                            target = s;
-                            break;
-                        }
-                    }
-                }
-
+            // Resolve defaultServer among presets and store its ID in Settings.setLastServer
+            List<Server> presets = database.getServers(MumlaDatabase.SOURCE_PRESET);
+            Server target = resolveDefaultServer(presets, defaultServerKey);
+            if (target != null) {
                 if (target.getUsername() != null && !target.getUsername().trim().isEmpty()) {
                     RemoteLogUploader.cacheUsername(context, target.getUsername());
                 }
@@ -342,7 +368,7 @@ public final class ServerConfigFileManager {
                 if (defaultChannelId > 0) {
                     SharedPreferences chanPrefs = context.getSharedPreferences("humla_channels", Context.MODE_PRIVATE);
                     Map<String, Integer> seeds = computeDefaultChannelSeeds(
-                            currentServers, defaultChannelId, chanPrefs.getAll().keySet());
+                            presets, defaultChannelId, chanPrefs.getAll().keySet());
                     if (!seeds.isEmpty()) {
                         SharedPreferences.Editor editor = chanPrefs.edit();
                         for (Map.Entry<String, Integer> e : seeds.entrySet()) {
@@ -359,10 +385,11 @@ public final class ServerConfigFileManager {
                 syncPrefs.edit().putString(KEY_LAST_JSON_SNAPSHOT, normalizedSnapshot).apply();
             }
 
-            return configChanged;
+            return new SyncReport(SyncReport.Status.OK, plan.toInsert.size(), plan.toUpdate.size(),
+                    plan.toDelete.size(), configChanged);
         } catch (Exception e) {
             Log.e(TAG, "Failed to parse config file " + activeFile.getAbsolutePath(), e);
-            return false;
+            return SyncReport.of(SyncReport.Status.ERROR);
         }
     }
 
@@ -428,69 +455,6 @@ public final class ServerConfigFileManager {
         String v1 = s1 != null ? s1 : "";
         String v2 = s2 != null ? s2 : "";
         return v1.equals(v2);
-    }
-
-    /**
-     * Exports existing servers in the database to /sdcard/mumla_config.json when no file exists yet.
-     */
-    public static void exportCurrentDatabaseAsTemplate(Context context, MumlaDatabase database, Settings settings) {
-        try {
-            List<Server> existing = database.getServers();
-            if (existing == null || existing.isEmpty()) {
-                return;
-            }
-
-            String defaultName = existing.get(0).getName();
-            long lastId = settings.getLastServer();
-            for (Server s : existing) {
-                if (s.getId() == lastId) {
-                    defaultName = s.getName();
-                    break;
-                }
-            }
-
-            JSONObject root = new JSONObject();
-            root.put("defaultServer", defaultName != null && !defaultName.isEmpty() ? defaultName : existing.get(0).getHost());
-            root.put("defaultChannelId", 3);
-            String deviceRole = settings.getDeviceRole();
-            if (!deviceRole.isEmpty()) {
-                root.put("deviceRole", deviceRole);
-            }
-
-            JSONArray arr = new JSONArray();
-            for (Server s : existing) {
-                JSONObject obj = new JSONObject();
-                obj.put("name", s.getName() != null ? s.getName() : s.getHost());
-                obj.put("host", s.getHost());
-                obj.put("port", normalizePort(s.getPort()));
-                obj.put("username", s.getUsername() != null ? s.getUsername() : settings.getDefaultUsername());
-                obj.put("password", s.getPassword() != null ? s.getPassword() : "");
-                arr.put(obj);
-            }
-            root.put("servers", arr);
-
-            String prettyJson = root.toString(2);
-            for (File target : getCandidateConfigFiles(context)) {
-                if (target == null) continue;
-                try {
-                    File parent = target.getParentFile();
-                    if (parent != null && !parent.exists()) {
-                        //noinspection ResultOfMethodCallIgnored
-                        parent.mkdirs();
-                    }
-                    try (FileOutputStream fos = new FileOutputStream(target, false)) {
-                        fos.write(prettyJson.getBytes(StandardCharsets.UTF_8));
-                        fos.flush();
-                    }
-                    Log.i(TAG, "Exported template config file to: " + target.getAbsolutePath());
-                    break;
-                } catch (Exception ignored) {
-                    // Try next writable candidate
-                }
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "Could not export template config file", e);
-        }
     }
 
     private static String readFileText(File file) throws Exception {
