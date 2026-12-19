@@ -162,7 +162,13 @@
 * 正式版本 Release（推送 `v*` Tag）：[Releases (Latest)](https://github.com/sam0324sam/RustPTT/releases/latest)（`RustPTT-<tag>.apk`，含自動變更日誌與 `SHA256`）
 * 每日 OTA Pre-release（推送 `master`）：[dev-latest](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)（`RustPTT-latest-debug.apk`，附最近變更與 `SHA256`）
 
-*(若需讓雲端編譯與本機開發維持相同的 debug 簽名以無痛覆蓋安裝，可將本機 `~/.android/debug.keystore` 轉為 Base64 存入 Repository Secret `DEBUG_KEYSTORE_BASE64`。)*
+> **必要**：非 Pull Request 的 build 必須設定 Repository Secret `DEBUG_KEYSTORE_BASE64`（本機 `~/.android/debug.keystore` 的 Base64），否則直接失敗；雲端與本機共用同一把 debug 簽名，已安裝的 APK 才能無痛覆蓋安裝與 OTA 升級。
+
+**OTA 發布流程**：
+* `master` 每次 push 只會自動推到 `OTA_TARGETS`（staging，NAS）。
+* production VPS 的 `host:port` 不放在 `OTA_TARGETS`，而是放在新的 Repository Secret `OTA_PROD_TARGETS`（`OTA_KNOWN_HOSTS` 必須同時包含 VPS 的 host key）。
+* 在 staging 驗證後，用手機推到 production：GitHub app → RustPTT repo → Actions → 「Promote OTA to production」→ Run workflow → `run_id` 留空（= 最新一次成功的 master build）或填指定的 build run id → Run。
+* Artifact 只保留 30 天；更舊的版本要重跑 build。
 
 ### 方式二：本機編譯與測試（GNU/Linux / Windows）
 本專案為單一 Monorepo（已將 `libraries/humla` 與 Opus/Speex C 原始碼整併，免 Git Submodule），使用 JDK 21 與 Rust 工具鏈：

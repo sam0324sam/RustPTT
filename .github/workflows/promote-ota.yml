@@ -1,0 +1,126 @@
+name: Promote OTA to production
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "build-apk run id; leave empty = latest successful master push"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: promote-ota
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check secrets
+        env:
+          OTA_PROD_TARGETS: ${{ secrets.OTA_PROD_TARGETS }}
+          OTA_SSH_KEY: ${{ secrets.OTA_SSH_KEY }}
+          OTA_KNOWN_HOSTS: ${{ secrets.OTA_KNOWN_HOSTS }}
+        run: |
+          for name in OTA_PROD_TARGETS OTA_SSH_KEY OTA_KNOWN_HOSTS; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name secret is not set (Settings → Secrets and variables → Actions); nothing was pushed"
+              exit 1
+            fi
+          done
+
+      - name: Resolve build run
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          RUN_ID="$INPUT_RUN_ID"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-apk.yml --branch master --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+            if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+              echo "::error::no successful master push run of build-apk.yml found"
+              exit 1
+            fi
+          fi
+          case "$RUN_ID" in
+            ''|*[!0-9]*)
+              echo "::error::run_id must be numeric"
+              exit 1
+              ;;
+          esac
+          info=$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json event,headBranch,conclusion,headSha,path)
+          field() { printf '%s' "$info" | jq -r ".$1"; }
+          fail=0
+          [ "$(field event)" = "push" ] || { echo "::error::run $RUN_ID event is '$(field event)', expected 'push'"; fail=1; }
+          [ "$(field headBranch)" = "master" ] || { echo "::error::run $RUN_ID headBranch is '$(field headBranch)', expected 'master'"; fail=1; }
+          [ "$(field conclusion)" = "success" ] || { echo "::error::run $RUN_ID conclusion is '$(field conclusion)', expected 'success'"; fail=1; }
+          [ "$(field path)" = ".github/workflows/build-apk.yml" ] || { echo "::error::run $RUN_ID workflow path is '$(field path)', expected '.github/workflows/build-apk.yml'"; fail=1; }
+          [ "$fail" -eq 0 ] || exit 1
+          {
+            echo "run_id=$RUN_ID"
+            echo "head_sha=$(field headSha)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout OTA scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mumla-debug-apk
+          path: dist
+          run-id: ${{ steps.run.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Check APK
+        run: |
+          if ! find dist -maxdepth 1 -type f -name "*.apk" | grep -q .; then
+            echo "::error::no APK in dist/; the artifact may have expired (kept 30 days), re-run the build"
+            exit 1
+          fi
+
+      - name: Compute version info
+        id: version
+        env:
+          HEAD_SHA: ${{ steps.run.outputs.head_sha }}
+        run: tools/ota/version-info.sh "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Push APK to the production OTA servers
+        env:
+          OTA_SSH_KEY: ${{ secrets.OTA_SSH_KEY }}
+          OTA_PROD_TARGETS: ${{ secrets.OTA_PROD_TARGETS }}
+          OTA_KNOWN_HOSTS: ${{ secrets.OTA_KNOWN_HOSTS }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+          RUN_ID: ${{ steps.run.outputs.run_id }}
+        run: |
+          umask 077
+          export OTA_KEY_FILE="$RUNNER_TEMP/ota_key"
+          export OTA_KNOWN_HOSTS_FILE="$RUNNER_TEMP/ota_known_hosts"
+          printf '%s\n' "$OTA_SSH_KEY" > "$OTA_KEY_FILE"
+          printf '%s\n' "$OTA_KNOWN_HOSTS" > "$OTA_KNOWN_HOSTS_FILE"
+          chmod 600 "$OTA_KEY_FILE" "$OTA_KNOWN_HOSTS_FILE"
+          APK_FILE=$(find dist -maxdepth 1 -type f -name "*.apk" | head -n 1)
+          OTA_TARGETS="$OTA_PROD_TARGETS" tools/ota/push-ota.sh "$APK_FILE" "$VERSION_CODE" "$VERSION_NAME" "$COMMIT"
+          {
+            echo "### Promoted to production OTA"
+            echo "- build run: $RUN_ID"
+            echo "- commit: $COMMIT"
+            echo "- versionCode: $VERSION_CODE"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove OTA key material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ota_key" "$RUNNER_TEMP/ota_known_hosts"

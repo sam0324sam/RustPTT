@@ -55,6 +55,8 @@ gh run download "$RUN_ID" --name mumla-debug-apk --dir /tmp/mumla-apk
 ```
 *(Fallback: `gh release download dev-latest -p "RustPTT-latest-debug.apk" -D /tmp/mumla-apk --clobber`)*
 
+Staging vs production OTA: every push to `master` pushes the APK only to the staging servers (`OTA_TARGETS` secret). Production targets live in the separate `OTA_PROD_TARGETS` secret and are only reached by the manual `.github/workflows/promote-ota.yml` ("Promote OTA to production", `workflow_dispatch`). Leave `run_id` empty to promote the latest successful master build, or pass a specific build-apk run id (must be a successful `push` run on `master`). Artifacts expire after 30 days; rebuild for older versions. Non-PR builds fail without `DEBUG_KEYSTORE_BASE64`.
+
 ### 4. Install onto the Walkie-Talkie & Verify
 1. Install over the existing app (preserving user data and server config):
    ```bash
