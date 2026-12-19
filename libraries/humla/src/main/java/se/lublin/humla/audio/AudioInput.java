@@ -55,6 +55,7 @@ public class AudioInput implements Runnable {
 
     private Thread mRecordThread;
     private volatile boolean mRecording;
+    private final RecordReleaseGate mGate = new RecordReleaseGate();
     private final AtomicLong mReadErrorCount = new AtomicLong(0);
     // Capture diagnostics; touched only by the record thread.
     private long mDiagFrames;
@@ -231,6 +232,7 @@ public class AudioInput implements Runnable {
     public void startRecording() {
         mRecording = true;
         mRecordThread = new Thread(this, "HumlaAudioInput");
+        mGate.threadStarted();
         mRecordThread.start();
     }
 
@@ -254,27 +256,43 @@ public class AudioInput implements Runnable {
     }
 
     /**
-     * Stops the record loop and waits on it to finish.
-     * Releases native audio resources.
+     * Stops the record loop and waits on it to finish (bounded).
+     * Releases native audio resources, or leaves that to the record thread if it is still
+     * running after the join timeout.
      * NOTE: It is not safe to call startRecording after.
      */
     public void shutdown() {
         stopRecording();
-        if (mAudioRecord != null) {
-            if (aec != null) {
-                aec.release();
-                aec = null;
+        if (mGate.shutdownMayRelease()) {
+            releaseNativeResources();
+        } else {
+            Log.w(TAG, "record thread still running after join timeout; it releases AudioRecord on exit");
+        }
+    }
+
+    /**
+     * Releases the audio effects and the AudioRecord. Only called by whoever
+     * {@link RecordReleaseGate} picks; holding the gate's monitor serialises a late record thread
+     * with a repeated shutdown() and publishes the nulled fields.
+     */
+    private void releaseNativeResources() {
+        synchronized (mGate) {
+            if (mAudioRecord != null) {
+                if (aec != null) {
+                    aec.release();
+                    aec = null;
+                }
+                if (mNoiseSuppressor != null) {
+                    mNoiseSuppressor.release();
+                    mNoiseSuppressor = null;
+                }
+                if (mAgc != null) {
+                    mAgc.release();
+                    mAgc = null;
+                }
+                mAudioRecord.release();
+                mAudioRecord = null;
             }
-            if (mNoiseSuppressor != null) {
-                mNoiseSuppressor.release();
-                mNoiseSuppressor = null;
-            }
-            if (mAgc != null) {
-                mAgc.release();
-                mAgc = null;
-            }
-            mAudioRecord.release();
-            mAudioRecord = null;
         }
     }
 
@@ -378,51 +396,59 @@ public class AudioInput implements Runnable {
 
         Log.i(TAG, "started");
 
-        mAudioRecord.startRecording();
+        // shutdown() never releases or nulls mAudioRecord while this thread runs (see
+        // RecordReleaseGate); the local keeps every use below on the same instance.
+        final AudioRecord record = mAudioRecord;
+        try {
+            record.startRecording();
 
-        if (mAudioRecord.getState() != AudioRecord.STATE_INITIALIZED) {
-            return;
-        }
+            if (record.getState() != AudioRecord.STATE_INITIALIZED) {
+                return;
+            }
 
-        final short[] mAudioBuffer = new short[mFrameSize];
-        // Loop while mRecording is true so we always cleanly shut down.
-        while (mRecording) {
-            long readStartNs = System.nanoTime();
-            int shortsRead = mAudioRecord.read(mAudioBuffer, 0, mFrameSize);
-            long readEndNs = System.nanoTime();
-            if (shortsRead > 0) {
-                if (mDiagLastReadEndNs != 0L) {
-                    mDiagMaxReadIntervalUs = Math.max(mDiagMaxReadIntervalUs,
-                            (readEndNs - mDiagLastReadEndNs) / 1000L);
-                }
-                mDiagLastReadEndNs = readEndNs;
-                mDiagMaxReadBlockUs = Math.max(mDiagMaxReadBlockUs, (readEndNs - readStartNs) / 1000L);
-                mDiagFrames++;
-                if (shortsRead < mFrameSize) {
-                    mDiagShortReads++;
-                }
-                mListener.onAudioInputReceived(mAudioBuffer, shortsRead);
-                mDiagMaxProcessUs = Math.max(mDiagMaxProcessUs, (System.nanoTime() - readEndNs) / 1000L);
-            } else if (mRecording) {
-                mReadErrorCount.incrementAndGet();
-                Log.e(TAG, "Error fetching audio! AudioRecord error " + shortsRead);
-                try {
-                    Thread.sleep(20);
-                } catch (InterruptedException e) {
-                    break;
+            final short[] mAudioBuffer = new short[mFrameSize];
+            // Loop while mRecording is true so we always cleanly shut down.
+            while (mRecording) {
+                long readStartNs = System.nanoTime();
+                int shortsRead = record.read(mAudioBuffer, 0, mFrameSize);
+                long readEndNs = System.nanoTime();
+                if (shortsRead > 0) {
+                    if (mDiagLastReadEndNs != 0L) {
+                        mDiagMaxReadIntervalUs = Math.max(mDiagMaxReadIntervalUs,
+                                (readEndNs - mDiagLastReadEndNs) / 1000L);
+                    }
+                    mDiagLastReadEndNs = readEndNs;
+                    mDiagMaxReadBlockUs = Math.max(mDiagMaxReadBlockUs, (readEndNs - readStartNs) / 1000L);
+                    mDiagFrames++;
+                    if (shortsRead < mFrameSize) {
+                        mDiagShortReads++;
+                    }
+                    mListener.onAudioInputReceived(mAudioBuffer, shortsRead);
+                    mDiagMaxProcessUs = Math.max(mDiagMaxProcessUs, (System.nanoTime() - readEndNs) / 1000L);
+                } else if (mRecording) {
+                    mReadErrorCount.incrementAndGet();
+                    Log.e(TAG, "Error fetching audio! AudioRecord error " + shortsRead);
+                    try {
+                        Thread.sleep(20);
+                    } catch (InterruptedException e) {
+                        break;
+                    }
                 }
             }
-        }
-
-        if (mAudioRecord.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+        } finally {
             try {
-                mAudioRecord.stop();
+                if (record != null && record.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                    record.stop();
+                }
             } catch (IllegalStateException e) {
                 Log.w(TAG, "AudioRecord stop failed", e);
             }
+            if (mGate.threadExitingMustRelease()) {
+                releaseNativeResources();
+                Log.i(TAG, "released AudioRecord after late exit");
+            }
+            Log.i(TAG, "stopped");
         }
-
-        Log.i(TAG, "stopped");
     }
 
     public interface AudioInputListener {
