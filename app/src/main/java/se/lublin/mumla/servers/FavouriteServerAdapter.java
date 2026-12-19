@@ -31,16 +31,18 @@ import se.lublin.mumla.R;
 public class FavouriteServerAdapter extends ServerAdapter<Server> {
 
     private FavouriteServerAdapterMenuListener mListener;
+    private final boolean mPreset;
 
-    public FavouriteServerAdapter(Context context, List<Server> servers, FavouriteServerAdapterMenuListener listener, boolean readOnly) {
+    public FavouriteServerAdapter(Context context, List<Server> servers, FavouriteServerAdapterMenuListener listener, boolean preset) {
         super(context, R.layout.server_list_row, servers);
         mListener = listener;
-        setReadOnly(readOnly);
+        mPreset = preset;
     }
 
     @Override
     public int getPopupMenuResource() {
-        return R.menu.popup_favourite_server;
+        // Presets can be deleted but never edited or shared.
+        return mPreset ? R.menu.popup_preset_server : R.menu.popup_favourite_server;
     }
 
     @Override

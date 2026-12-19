@@ -72,7 +72,7 @@ public final class ServerConfigFileManager {
      */
     public record SyncReport(Status status, int inserted, int updated, int deleted,
                              boolean configChanged) {
-        public enum Status { OK, NO_FILE, ERROR }
+        public enum Status { OK, NO_FILE, EMPTY, ERROR }
 
         static SyncReport of(Status status) {
             return new SyncReport(status, 0, 0, 0, false);
@@ -339,7 +339,7 @@ public final class ServerConfigFileManager {
             JSONArray serversArray = root.optJSONArray("servers");
             if (serversArray == null || serversArray.length() == 0) {
                 Log.w(TAG, "Config file has empty 'servers' array: " + activeFile.getAbsolutePath());
-                return SyncReport.of(SyncReport.Status.OK);
+                return SyncReport.of(SyncReport.Status.EMPTY);
             }
 
             String defaultServerKey = root.optString("defaultServer", "").trim();
@@ -347,7 +347,7 @@ public final class ServerConfigFileManager {
 
             List<Server> desiredServers = parseServersJson(serversArray, settings.getDefaultUsername());
             if (desiredServers.isEmpty()) {
-                return SyncReport.of(SyncReport.Status.OK);
+                return SyncReport.of(SyncReport.Status.EMPTY);
             }
 
             SharedPreferences syncPrefs = context.getSharedPreferences(PREFS_SYNC, Context.MODE_PRIVATE);

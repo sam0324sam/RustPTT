@@ -165,7 +165,8 @@ public class FavouriteServerListFragment extends Fragment implements OnItemClick
             return;
         }
         new MaterialAlertDialogBuilder(requireContext())
-                .setMessage(R.string.confirm_delete_server)
+                .setMessage(isPresetMode() ? R.string.confirm_delete_preset_server
+                        : R.string.confirm_delete_server)
                 .setPositiveButton(R.string.delete, (dialog, which) -> {
                     final MumlaDatabase db = mDatabaseProvider != null ? mDatabaseProvider.getDatabase() : null;
                     if (mServerAdapter != null) {

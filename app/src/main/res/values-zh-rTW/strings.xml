@@ -99,6 +99,7 @@
     <string name="generateCertFailure">無法產生憑證。</string>
     <string name="generateCertSuccess">你的憑證已設定完畢並以 %s 格式儲存</string>
     <string name="confirm_delete_server">你確定要刪除這個伺服器嗎？</string>
+    <string name="confirm_delete_preset_server">如果 mumla_config.json 裡還有這台伺服器，下次同步時會再加回來。</string>
     <string name="confirm_delete_channel">你確定要刪除這個頻道嗎？</string>
     <string name="externalStorageUnavailable">無法存取外部儲存空間，無法載入憑證</string>
     <string name="edit">編集</string>
@@ -264,4 +265,5 @@
     <string name="reload_server_config_result">預設伺服器：新增 %1$d、更新 %2$d、移除 %3$d</string>
     <string name="reload_server_config_no_file">找不到 mumla_config.json</string>
     <string name="reload_server_config_error">mumla_config.json 讀取失敗</string>
+    <string name="reload_server_config_empty">mumla_config.json 沒有任何伺服器</string>
 </resources>

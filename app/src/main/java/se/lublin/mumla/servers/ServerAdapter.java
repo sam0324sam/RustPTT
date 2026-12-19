@@ -65,7 +65,6 @@ public abstract class ServerAdapter<E extends Server> extends ArrayAdapter<E> {
     private final ConcurrentHashMap<Long, ServerInfoResponse> mInfoResponses = new ConcurrentHashMap<>();
     private final Set<Long> mInFlightIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private final int mViewResource;
-    private boolean mReadOnly;
 
     public ServerAdapter(Context context, int viewResource, List<E> servers) {
         super(context, 0, servers);
@@ -78,11 +77,6 @@ public abstract class ServerAdapter<E extends Server> extends ArrayAdapter<E> {
         }
         String host = server.getHost() != null ? server.getHost() : "";
         return (((long) host.hashCode()) << 32) | (server.getPort() & 0xFFFFFFFFL);
-    }
-
-    /** Read-only lists (preset servers) hide the per-row "more" button. */
-    public void setReadOnly(boolean readOnly) {
-        mReadOnly = readOnly;
     }
 
     public void replaceServers(List<E> servers) {
@@ -136,7 +130,7 @@ public abstract class ServerAdapter<E extends Server> extends ArrayAdapter<E> {
         }
 
         if (holder.moreButton != null) {
-            holder.moreButton.setVisibility(mReadOnly ? View.GONE : View.VISIBLE);
+            holder.moreButton.setVisibility(View.VISIBLE);
             holder.moreButton.setOnClickListener(btn -> onServerOptionsClick(server, btn));
         }
 
