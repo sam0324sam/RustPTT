@@ -69,6 +69,21 @@ impl CryptStateInner {
         self.decrypt_history.fill(self.decrypt_iv[1].wrapping_sub(1));
     }
 
+    /// Replaces only the decrypt IV (server-initiated resync); the encrypt IV, cipher and
+    /// counters are left untouched. Returns false without changing anything before keys are set.
+    fn set_decrypt_iv(&mut self, decrypt_iv: &[u8; 16]) -> bool {
+        if !self.init {
+            return false;
+        }
+        self.decrypt_iv.copy_from_slice(decrypt_iv);
+        self.seed_decrypt_history();
+        true
+    }
+
+    fn current_encrypt_iv(&self) -> Option<[u8; 16]> {
+        self.init.then_some(self.encrypt_iv)
+    }
+
     fn encrypt(&mut self, plain: &[u8], out_cipher: &mut [u8]) -> Option<usize> {
         let cipher = self.cipher.as_ref()?;
         if !self.init || out_cipher.len() < plain.len() + 4 {
@@ -475,6 +490,65 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSet
     .unwrap_or(JNI_FALSE)
 }
 
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineSetDecryptIv`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSetDecryptIv<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    dec_iv: JByteArray<'local>,
+) -> jboolean {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut d = [0i8; 16];
+        if dec_iv.is_null() || env.get_byte_array_region(&dec_iv, 0, &mut d).is_err() {
+            let _ = env.exception_clear();
+            return JNI_FALSE;
+        }
+        let d_u8: [u8; 16] = d.map(|v| v as u8);
+        let ok = with_udp_shared(handle, |shared| {
+            shared.crypt.lock().map(|mut crypt| crypt.set_decrypt_iv(&d_u8)).unwrap_or(false)
+        })
+        .unwrap_or(false);
+        if ok { JNI_TRUE } else { JNI_FALSE }
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineGetEncryptIv`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineGetEncryptIv<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    out_enc_iv: JByteArray<'local>,
+) -> jboolean {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if out_enc_iv.is_null() {
+            return JNI_FALSE;
+        }
+        let Ok(len) = env.get_array_length(&out_enc_iv) else {
+            let _ = env.exception_clear();
+            return JNI_FALSE;
+        };
+        if len < 16 {
+            return JNI_FALSE;
+        }
+        let Some(enc) = with_udp_shared(handle, |shared| {
+            shared.crypt.lock().ok().and_then(|crypt| crypt.current_encrypt_iv())
+        })
+        .flatten() else {
+            return JNI_FALSE;
+        };
+        let e_i8: [i8; 16] = enc.map(|v| v as i8);
+        if env.set_byte_array_region(&out_enc_iv, 0, &e_i8).is_err() {
+            let _ = env.exception_clear();
+            return JNI_FALSE;
+        }
+        JNI_TRUE
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineSetRxMixer`; nothing else defines it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSetRxMixer<'local>(
@@ -726,5 +800,51 @@ mod tests {
         assert!(rx.decrypt(&pkts[0], &mut out).is_ok());
         assert!(rx.decrypt(&pkts[2], &mut out).is_ok());
         assert!(rx.decrypt(&pkts[2], &mut out).is_err());
+    }
+
+    fn iv(b0: u8, b1: u8) -> [u8; 16] {
+        let mut v = [0u8; 16];
+        v[0] = b0;
+        v[1] = b1;
+        v
+    }
+
+    #[test]
+    fn set_decrypt_iv_keeps_encrypt_iv() {
+        let mut s = keyed(iv(0x10, 0), iv(0x20, 0));
+        seal(&mut s, 5);
+        assert!(s.set_decrypt_iv(&iv(0x80, 0x05)));
+        assert_eq!(s.current_encrypt_iv().unwrap()[0], 0x15);
+        assert_eq!(s.decrypt_iv, iv(0x80, 0x05));
+    }
+
+    #[test]
+    fn current_encrypt_iv_reports_advanced_iv() {
+        let mut s = keyed(iv(0x10, 0), [0; 16]);
+        seal(&mut s, 300);
+        let enc = s.current_encrypt_iv().unwrap();
+        assert_eq!((enc[0], enc[1]), (0x3c, 0x01)); // 0x10 + 300 = 0x13c
+    }
+
+    #[test]
+    fn set_decrypt_iv_rejected_before_keys() {
+        let mut s = CryptStateInner::new();
+        assert!(!s.set_decrypt_iv(&[1; 16]));
+        assert!(s.current_encrypt_iv().is_none());
+        assert_eq!(s.decrypt_iv, [0; 16]);
+    }
+
+    #[test]
+    fn first_packet_after_loss_accepted_after_decrypt_iv_resync() {
+        let mut sender = keyed(iv(0x10, 0), iv(0x10, 0));
+        // Receiver starts on a different decrypt IV whose seeded history (0x00) would
+        // reject pkts[2] as a replay unless set_decrypt_iv reseeds it.
+        let mut rx = keyed(iv(0x55, 0), iv(0x20, 0x01));
+        assert!(rx.set_decrypt_iv(&iv(0x10, 0)));
+        let pkts = seal(&mut sender, 3);
+        let mut out = [0u8; 16];
+        assert!(rx.decrypt(&pkts[0], &mut out).is_ok());
+        // pkts[1] lost
+        assert!(rx.decrypt(&pkts[2], &mut out).is_ok());
     }
 }

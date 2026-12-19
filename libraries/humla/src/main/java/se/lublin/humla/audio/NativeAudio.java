@@ -442,6 +442,18 @@ public final class NativeAudio {
                 && nativeUdpEngineSetCryptKeys(handle, key, encIv, decIv);
     }
 
+    /** Replaces only the decrypt IV; the encrypt IV and cipher stay as they are. */
+    public static boolean udpEngineSetDecryptIv(long handle, byte[] decIv) {
+        return isAvailable() && handle != 0L && decIv != null && decIv.length >= 16
+                && nativeUdpEngineSetDecryptIv(handle, decIv);
+    }
+
+    /** Copies the current encrypt IV into the first 16 bytes of {@code outEncIv}. */
+    public static boolean udpEngineGetEncryptIv(long handle, byte[] outEncIv) {
+        return isAvailable() && handle != 0L && outEncIv != null && outEncIv.length >= 16
+                && nativeUdpEngineGetEncryptIv(handle, outEncIv);
+    }
+
     public static void udpEngineSetRxMixer(long handle, long rxMixerHandle) {
         if (isAvailable() && handle != 0L) {
             nativeUdpEngineSetRxMixer(handle, rxMixerHandle);
@@ -827,6 +839,8 @@ public final class NativeAudio {
 
     private static native long nativeUdpEngineConnect(String host, int port, long rxMixerHandle);
     private static native boolean nativeUdpEngineSetCryptKeys(long handle, byte[] key, byte[] encIv, byte[] decIv);
+    private static native boolean nativeUdpEngineSetDecryptIv(long handle, byte[] decIv);
+    private static native boolean nativeUdpEngineGetEncryptIv(long handle, byte[] outEncIv);
     private static native void nativeUdpEngineSetRxMixer(long handle, long rxMixerHandle);
     private static native void nativeUdpEngineSetMutedSessions(long handle, int[] sessions, int count);
     private static native boolean nativeUdpEngineSend(long handle, byte[] plainData, int len);
