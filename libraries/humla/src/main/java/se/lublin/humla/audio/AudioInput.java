@@ -58,12 +58,7 @@ public class AudioInput implements Runnable {
     private final RecordReleaseGate mGate = new RecordReleaseGate();
     private final AtomicLong mReadErrorCount = new AtomicLong(0);
     // Capture diagnostics; touched only by the record thread.
-    private long mDiagFrames;
-    private long mDiagShortReads;
-    private long mDiagMaxReadIntervalUs;
-    private long mDiagMaxReadBlockUs;
-    private long mDiagMaxProcessUs;
-    private long mDiagLastReadEndNs;
+    private final CaptureBurstStats mDiag = new CaptureBurstStats();
 
     public AudioInput(AudioInputListener listener, int audioSource, int targetSampleRate,
                       String echoCancellationMethod)
@@ -309,17 +304,7 @@ public class AudioInput implements Runnable {
         if (record != null
                 && record.getState() == AudioRecord.STATE_INITIALIZED
                 && record.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
-            Log.i("MumlaTxDiag", "capture burst: frames=" + mDiagFrames
-                    + " shortReads=" + mDiagShortReads
-                    + " maxReadInterval=" + (mDiagMaxReadIntervalUs / 1000L) + "ms"
-                    + " maxReadBlock=" + (mDiagMaxReadBlockUs / 1000L) + "ms"
-                    + " maxProcess=" + (mDiagMaxProcessUs / 1000L) + "ms");
-            mDiagFrames = 0L;
-            mDiagShortReads = 0L;
-            mDiagMaxReadIntervalUs = 0L;
-            mDiagMaxReadBlockUs = 0L;
-            mDiagMaxProcessUs = 0L;
-            mDiagLastReadEndNs = 0L;
+            Log.i("MumlaTxDiag", "capture burst: " + mDiag.endBurst());
             try {
                 record.stop();
                 Log.i(TAG, "Hardware mic suspended (AudioIn WakeLock released)");
@@ -413,18 +398,9 @@ public class AudioInput implements Runnable {
                 int shortsRead = record.read(mAudioBuffer, 0, mFrameSize);
                 long readEndNs = System.nanoTime();
                 if (shortsRead > 0) {
-                    if (mDiagLastReadEndNs != 0L) {
-                        mDiagMaxReadIntervalUs = Math.max(mDiagMaxReadIntervalUs,
-                                (readEndNs - mDiagLastReadEndNs) / 1000L);
-                    }
-                    mDiagLastReadEndNs = readEndNs;
-                    mDiagMaxReadBlockUs = Math.max(mDiagMaxReadBlockUs, (readEndNs - readStartNs) / 1000L);
-                    mDiagFrames++;
-                    if (shortsRead < mFrameSize) {
-                        mDiagShortReads++;
-                    }
+                    mDiag.onFrameRead(readStartNs, readEndNs, shortsRead, mFrameSize);
                     mListener.onAudioInputReceived(mAudioBuffer, shortsRead);
-                    mDiagMaxProcessUs = Math.max(mDiagMaxProcessUs, (System.nanoTime() - readEndNs) / 1000L);
+                    mDiag.onFrameProcessed(readEndNs, System.nanoTime());
                 } else if (mRecording) {
                     mReadErrorCount.incrementAndGet();
                     Log.e(TAG, "Error fetching audio! AudioRecord error " + shortsRead);
