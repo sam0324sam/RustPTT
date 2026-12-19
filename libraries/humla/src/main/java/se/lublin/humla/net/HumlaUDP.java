@@ -22,6 +22,7 @@ import android.os.Process;
 import android.util.Log;
 
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
@@ -41,7 +42,7 @@ import se.lublin.humla.audio.NativeAudio;
  * UDP connection with native Rust UdpSocket + OCB-AES128 RX/TX fast path and zero-GC Java fallback.
  * Class to maintain and receive packets from the UDP connection to a Mumble server.
  */
-public class HumlaUDP implements Runnable {
+public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
     private static final String TAG = HumlaUDP.class.getName();
 
     private static final int BUFFER_SIZE = 2048;
@@ -278,6 +279,23 @@ public class HumlaUDP implements Runnable {
                     mCryptState.getEncryptIV(),
                     mCryptState.getDecryptIV());
         }
+    }
+
+    @Override
+    public boolean setNativeDecryptIv(byte[] div) {
+        long udpHandle = mNativeUdpHandle;
+        return udpHandle != 0L && NativeAudio.udpEngineSetDecryptIv(udpHandle, div);
+    }
+
+    @Override
+    @Nullable
+    public byte[] getNativeEncryptIv() {
+        long udpHandle = mNativeUdpHandle;
+        if (udpHandle == 0L) {
+            return null;
+        }
+        byte[] encIv = new byte[CryptState.AES_BLOCK_SIZE];
+        return NativeAudio.udpEngineGetEncryptIv(udpHandle, encIv) ? encIv : null;
     }
 
     public void syncNativeCryptStats() {

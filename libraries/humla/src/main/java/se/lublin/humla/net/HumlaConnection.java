@@ -251,32 +251,13 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         @Override
         public void messageCryptSetup(Mumble.CryptSetup msg) {
             try {
-                if (msg.hasKey() && msg.hasClientNonce() && msg.hasServerNonce()) {
-                    ByteString key = msg.getKey();
-                    ByteString clientNonce = msg.getClientNonce();
-                    ByteString serverNonce = msg.getServerNonce();
-
-                    if (key.size() == CryptState.AES_BLOCK_SIZE &&
-                            clientNonce.size() == CryptState.AES_BLOCK_SIZE &&
-                            serverNonce.size() == CryptState.AES_BLOCK_SIZE) {
-                        mCryptState.setKeys(key.toByteArray(), clientNonce.toByteArray(), serverNonce.toByteArray());
-                        HumlaUDP udp = mUDP;
-                        if (udp != null) {
-                            udp.syncCryptStateKeys();
-                        }
-                    }
-                } else if (msg.hasServerNonce()) {
-                    ByteString serverNonce = msg.getServerNonce();
-                    if (serverNonce.size() == CryptState.AES_BLOCK_SIZE) {
-                        mCryptState.setDecryptIV(serverNonce.toByteArray());
-                        HumlaUDP udp = mUDP;
-                        if (udp != null) {
-                            udp.syncCryptStateKeys();
-                        }
-                    }
-                } else {
+                byte[] reply = CryptSetupHandler.apply(mCryptState, mUDP,
+                        msg.hasKey() ? msg.getKey().toByteArray() : null,
+                        msg.hasClientNonce() ? msg.getClientNonce().toByteArray() : null,
+                        msg.hasServerNonce() ? msg.getServerNonce().toByteArray() : null);
+                if (reply != null) {
                     Mumble.CryptSetup.Builder csb = Mumble.CryptSetup.newBuilder();
-                    csb.setClientNonce(ByteString.copyFrom(mCryptState.getEncryptIV()));
+                    csb.setClientNonce(ByteString.copyFrom(reply));
                     sendTCPMessage(csb.build(), HumlaTCPMessageType.CryptSetup);
                 }
             } catch (InvalidKeyException e) {
