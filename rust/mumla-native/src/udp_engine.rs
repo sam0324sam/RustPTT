@@ -59,8 +59,14 @@ impl CryptStateInner {
         self.cipher = Some(OcbAes128Cipher::new(key));
         self.encrypt_iv.copy_from_slice(encrypt_iv);
         self.decrypt_iv.copy_from_slice(decrypt_iv);
-        self.decrypt_history.fill(0);
+        self.seed_decrypt_history();
         self.init = true;
+    }
+
+    /// Mirrors Java `CryptState`: history starts at `decrypt_iv[1] - 1` so the first packet
+    /// after a loss is not mistaken for a replay when `decrypt_iv[1] == 0`.
+    fn seed_decrypt_history(&mut self) {
+        self.decrypt_history.fill(self.decrypt_iv[1].wrapping_sub(1));
     }
 
     fn encrypt(&mut self, plain: &[u8], out_cipher: &mut [u8]) -> Option<usize> {
@@ -670,4 +676,55 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineDis
         };
         drop(removed); // Triggers Drop -> stops running flag, wakes cv, joins RX thread
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keyed(eiv: [u8; 16], div: [u8; 16]) -> CryptStateInner {
+        let mut st = CryptStateInner::new();
+        st.set_keys(&[7u8; 16], &eiv, &div);
+        st
+    }
+
+    fn seal(sender: &mut CryptStateInner, n: usize) -> Vec<Vec<u8>> {
+        (0..n)
+            .map(|i| {
+                let plain = [i as u8, 1, 2, 3];
+                let mut out = vec![0u8; plain.len() + 4];
+                let len = sender.encrypt(&plain, &mut out).expect("encrypt");
+                out.truncate(len);
+                out
+            })
+            .collect()
+    }
+
+    fn pair() -> (CryptStateInner, CryptStateInner) {
+        let mut iv = [0u8; 16];
+        iv[0] = 0x10;
+        let mut other = [0u8; 16];
+        other[0] = 0x55;
+        (keyed(iv, iv), keyed(other, iv))
+    }
+
+    #[test]
+    fn first_packet_after_loss_accepted_when_div1_is_zero() {
+        let (mut sender, mut rx) = pair();
+        let pkts = seal(&mut sender, 3);
+        let mut out = [0u8; 16];
+        assert!(rx.decrypt(&pkts[0], &mut out).is_ok());
+        // pkts[1] lost
+        assert!(rx.decrypt(&pkts[2], &mut out).is_ok());
+    }
+
+    #[test]
+    fn replay_still_rejected_after_seeding() {
+        let (mut sender, mut rx) = pair();
+        let pkts = seal(&mut sender, 3);
+        let mut out = [0u8; 16];
+        assert!(rx.decrypt(&pkts[0], &mut out).is_ok());
+        assert!(rx.decrypt(&pkts[2], &mut out).is_ok());
+        assert!(rx.decrypt(&pkts[2], &mut out).is_err());
+    }
 }
