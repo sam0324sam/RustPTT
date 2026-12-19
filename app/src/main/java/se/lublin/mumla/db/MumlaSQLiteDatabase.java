@@ -21,6 +21,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.util.Log;
 
@@ -116,8 +117,7 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
     public static final Integer PRE_LOCAL_MUTE_DB_VERSION = 5;
     public static final Integer PRE_LOCAL_IGNORE_DB_VERSION = 6;
     public static final Integer PRE_CERTIFICATES_DB_VERSION = 7;
-    public static final Integer PRE_SERVER_SOURCE_DB_VERSION = 8;
-    public static final Integer CURRENT_DB_VERSION = 9;
+    public static final Integer CURRENT_DB_VERSION = 8;
 
     private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
 
@@ -165,6 +165,51 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
         db.enableWriteAheadLogging();
     }
 
+    /**
+     * Adds the {@code source} column to {@code server} when it is missing.
+     *
+     * <p>NEVER pair this column with a DB version bump. An OTA rollback ships old code with a
+     * lower DB version; SQLiteOpenHelper's default onDowngrade throws on every open, which would
+     * leave the radio with an empty server list and no auto-connect, unable to ever receive the
+     * fix. Old code simply ignores the extra column, so the schema stays at version 8.
+     *
+     * <p>Not covered by a JVM unit test (needs a real SQLiteDatabase). Verified by hand against a
+     * v8-shaped table with the sqlite3 CLI: first run adds the column, second run is a no-op.
+     */
+    @Override
+    public void onOpen(SQLiteDatabase db) {
+        super.onOpen(db);
+        if (db.isReadOnly()) {
+            // The next writable open adds the column.
+            return;
+        }
+        boolean hasSource = false;
+        try (Cursor c = db.rawQuery("PRAGMA table_info(`" + TABLE_SERVER + "`)", null)) {
+            int nameIdx = c.getColumnIndex("name");
+            while (c.moveToNext()) {
+                if (SERVER_SOURCE.equals(c.getString(nameIdx))) {
+                    hasSource = true;
+                    break;
+                }
+            }
+        }
+        if (hasSource) {
+            return;
+        }
+        try {
+            // Every server that exists before this column came from the config file sync,
+            // so DEFAULT 1 (preset) backfills them.
+            db.execSQL("ALTER TABLE `" + TABLE_SERVER + "` ADD COLUMN `" + SERVER_SOURCE
+                    + "` INTEGER NOT NULL DEFAULT 1");
+        } catch (SQLiteException e) {
+            // Two helper instances opening the same file at once: the other one won.
+            String msg = e.getMessage();
+            if (msg == null || !msg.toLowerCase(java.util.Locale.ROOT).contains("duplicate column")) {
+                throw e;
+            }
+        }
+    }
+
     @Override
     public void onCreate(SQLiteDatabase db) {
         db.execSQL(TABLE_SERVER_CREATE_SQL);
@@ -204,13 +249,6 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
 
         if (oldVersion <= PRE_CERTIFICATES_DB_VERSION) {
             db.execSQL(TABLE_CERTIFICATES_CREATE_SQL);
-        }
-
-        if (oldVersion <= PRE_SERVER_SOURCE_DB_VERSION) {
-            // Every server that exists before this version came from the config file sync,
-            // so the DEFAULT 1 (preset) backfills them.
-            db.execSQL("ALTER TABLE `" + TABLE_SERVER + "` ADD COLUMN `" + SERVER_SOURCE
-                    + "` INTEGER NOT NULL DEFAULT 1");
         }
     }
 
