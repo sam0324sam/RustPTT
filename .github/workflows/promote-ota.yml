@@ -56,13 +56,18 @@ jobs:
               exit 1
               ;;
           esac
-          info=$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json event,headBranch,conclusion,headSha,path)
+          info=$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json event,headBranch,conclusion,headSha,workflowDatabaseId)
+          wf_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-apk.yml" --jq .id) || wf_id=""
+          if [ -z "$wf_id" ]; then
+            echo "::error::could not look up the id of workflow build-apk.yml"
+            exit 1
+          fi
           field() { printf '%s' "$info" | jq -r ".$1"; }
           fail=0
           [ "$(field event)" = "push" ] || { echo "::error::run $RUN_ID event is '$(field event)', expected 'push'"; fail=1; }
           [ "$(field headBranch)" = "master" ] || { echo "::error::run $RUN_ID headBranch is '$(field headBranch)', expected 'master'"; fail=1; }
           [ "$(field conclusion)" = "success" ] || { echo "::error::run $RUN_ID conclusion is '$(field conclusion)', expected 'success'"; fail=1; }
-          [ "$(field path)" = ".github/workflows/build-apk.yml" ] || { echo "::error::run $RUN_ID workflow path is '$(field path)', expected '.github/workflows/build-apk.yml'"; fail=1; }
+          [ "$(field workflowDatabaseId)" = "$wf_id" ] || { echo "::error::run $RUN_ID does not belong to workflow build-apk.yml"; fail=1; }
           [ "$fail" -eq 0 ] || exit 1
           {
             echo "run_id=$RUN_ID"
