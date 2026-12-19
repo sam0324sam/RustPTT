@@ -272,6 +272,21 @@ public class ServerConfigFileManagerTest {
     }
 
     @Test
+    public void defaultAndChannelSeedsComeFromPresetsNotManualServers() {
+        InMemoryDatabase db = new InMemoryDatabase();
+        db.addWithSource("manual", "manual.example.com", 64738, "u", MumlaDatabase.SOURCE_MANUAL);
+        db.addWithSource("home", "home.example.com", 64738, "u", MumlaDatabase.SOURCE_PRESET);
+
+        Server target = ServerConfigFileManager.resolveDefaultPreset(db, "manual");
+        assertEquals("home", target.getName());
+
+        Map<String, Integer> seeds = ServerConfigFileManager.computePresetChannelSeeds(
+                db, 3, Collections.<String>emptySet());
+        assertTrue(seeds.containsKey("last_chan_home.example.com_64738"));
+        assertFalse(seeds.containsKey("last_chan_manual.example.com_64738"));
+    }
+
+    @Test
     public void presetPlanIgnoresManualServers() {
         InMemoryDatabase db = new InMemoryDatabase();
         db.addWithSource("M1", "m1.example.com", 64738, "u", MumlaDatabase.SOURCE_MANUAL);

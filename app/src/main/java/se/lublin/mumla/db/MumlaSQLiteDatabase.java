@@ -49,7 +49,7 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
             + "`" + SERVER_PORT + "` INTEGER,"
             + "`" + SERVER_USERNAME + "` TEXT NOT NULL,"
             + "`" + SERVER_PASSWORD + "` TEXT,"
-            + "`" + SERVER_SOURCE + "` INTEGER NOT NULL DEFAULT 0"
+            + "`" + SERVER_SOURCE + "` INTEGER NOT NULL DEFAULT 1"
             + ");";
 
     public static final String TABLE_FAVOURITES = "favourites";
@@ -207,10 +207,10 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
         }
 
         if (oldVersion <= PRE_SERVER_SOURCE_DB_VERSION) {
-            // Every server that exists before this version came from the config file sync.
+            // Every server that exists before this version came from the config file sync,
+            // so the DEFAULT 1 (preset) backfills them.
             db.execSQL("ALTER TABLE `" + TABLE_SERVER + "` ADD COLUMN `" + SERVER_SOURCE
-                    + "` INTEGER NOT NULL DEFAULT 0");
-            db.execSQL("UPDATE `" + TABLE_SERVER + "` SET `" + SERVER_SOURCE + "`=" + SOURCE_PRESET);
+                    + "` INTEGER NOT NULL DEFAULT 1");
         }
     }
 

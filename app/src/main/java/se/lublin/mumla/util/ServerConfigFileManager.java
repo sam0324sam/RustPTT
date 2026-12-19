@@ -265,6 +265,21 @@ public final class ServerConfigFileManager {
         return presets.get(0);
     }
 
+    /** Default server for the config file, chosen among the database's preset servers only. */
+    @Nullable
+    static Server resolveDefaultPreset(@NonNull MumlaDatabase db, @Nullable String defaultServerKey) {
+        return resolveDefaultServer(db.getServers(MumlaDatabase.SOURCE_PRESET), defaultServerKey);
+    }
+
+    /** {@link #computeDefaultChannelSeeds} over the database's preset servers only. */
+    @NonNull
+    static Map<String, Integer> computePresetChannelSeeds(@NonNull MumlaDatabase db,
+                                                          int defaultChannelId,
+                                                          @NonNull Set<String> existingKeys) {
+        return computeDefaultChannelSeeds(
+                db.getServers(MumlaDatabase.SOURCE_PRESET), defaultChannelId, existingKeys);
+    }
+
     /**
      * Applies a computed {@link ServerSyncPlan} atomically inside a single database transaction.
      */
@@ -352,8 +367,7 @@ public final class ServerConfigFileManager {
             }
 
             // Resolve defaultServer among presets and store its ID in Settings.setLastServer
-            List<Server> presets = database.getServers(MumlaDatabase.SOURCE_PRESET);
-            Server target = resolveDefaultServer(presets, defaultServerKey);
+            Server target = resolveDefaultPreset(database, defaultServerKey);
             if (target != null) {
                 if (target.getUsername() != null && !target.getUsername().trim().isEmpty()) {
                     RemoteLogUploader.cacheUsername(context, target.getUsername());
@@ -367,8 +381,8 @@ public final class ServerConfigFileManager {
                 // it must never overwrite the channel a device was last in.
                 if (defaultChannelId > 0) {
                     SharedPreferences chanPrefs = context.getSharedPreferences("humla_channels", Context.MODE_PRIVATE);
-                    Map<String, Integer> seeds = computeDefaultChannelSeeds(
-                            presets, defaultChannelId, chanPrefs.getAll().keySet());
+                    Map<String, Integer> seeds = computePresetChannelSeeds(
+                            database, defaultChannelId, chanPrefs.getAll().keySet());
                     if (!seeds.isEmpty()) {
                         SharedPreferences.Editor editor = chanPrefs.edit();
                         for (Map.Entry<String, Integer> e : seeds.entrySet()) {
