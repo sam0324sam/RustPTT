@@ -45,7 +45,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install rust-anything CLI
-        run: npm install -g rust-anything
+        run: npm install -g rust-anything@6.3.0
 
       - name: Run Rust lint, tests, release build, and rust-anything gate
         run: |
@@ -62,6 +62,9 @@ jobs:
       - name: Run offline tile tool tests
         run: python3 -m unittest discover -s tools/offline-tiles
 
+      - name: Run OTA version-info tests
+        run: bash tools/ota/test-version-info.sh
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -75,6 +78,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      version_code: ${{ steps.version.outputs.version_code }}
+      version_name: ${{ steps.version.outputs.version_name }}
+      commit: ${{ steps.version.outputs.commit }}
 
     steps:
       - name: Checkout repository
@@ -93,15 +100,12 @@ jobs:
         with:
           targets: armv7-linux-androideabi,aarch64-linux-android
 
-      - name: Install rust-anything CLI
-        run: npm install -g rust-anything
-
       - name: Ensure Android NDK is available
         run: |
           if [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -d "$ANDROID_NDK_LATEST_HOME" ]; then
             echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           elif [ -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk" ] && [ -n "$(ls -A "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk" 2>/dev/null)" ]; then
-            LATEST_NDK=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk"/* | sort -V | tail -n 1)
+            LATEST_NDK=$(printf '%s\n' "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk"/* | sort -V | tail -n 1)
             echo "ANDROID_NDK_HOME=$LATEST_NDK" >> "$GITHUB_ENV"
           else
             yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.3.13750724"
@@ -130,11 +134,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Cache debug keystore (fallback when secret is not set)
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: android-debug-keystore-v1
+      - name: Compute version info
+        id: version
+        run: tools/ota/version-info.sh >> "$GITHUB_OUTPUT"
 
       - name: Restore debug keystore from secret (if provided)
         env:
@@ -144,6 +146,11 @@ jobs:
             mkdir -p "$HOME/.android"
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$HOME/.android/debug.keystore"
             echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret."
+          elif [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "::error::DEBUG_KEYSTORE_BASE64 is not set; refusing to sign with a new debug key (installed radios could not upgrade)"
+            exit 1
+          else
+            echo "::notice::DEBUG_KEYSTORE_BASE64 is not available on this PR; Gradle will generate a throwaway debug key"
           fi
           if [ -f "$HOME/.android/debug.keystore" ]; then
             keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -E "Valid from|SHA1:" || true
@@ -243,13 +250,36 @@ jobs:
               --prerelease
           fi
 
-      - name: Push APK to the RustPTT OTA servers (master)
-        timeout-minutes: 20
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+  ota-push:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout OTA scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: tools/ota
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mumla-debug-apk
+          path: dist
+
+      - name: Push APK to the RustPTT OTA servers
         env:
           OTA_SSH_KEY: ${{ secrets.OTA_SSH_KEY }}
           OTA_TARGETS: ${{ secrets.OTA_TARGETS }}
           OTA_KNOWN_HOSTS: ${{ secrets.OTA_KNOWN_HOSTS }}
+          VERSION_CODE: ${{ needs.build.outputs.version_code }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+          COMMIT: ${{ needs.build.outputs.commit }}
         run: |
           if [ -z "$OTA_SSH_KEY" ] || [ -z "$OTA_TARGETS" ]; then
             echo "::notice::OTA push skipped (no secrets)"
@@ -266,13 +296,7 @@ jobs:
             echo "No APK found in dist/"
             exit 1
           fi
-          # Same numbers app/build.gradle bakes into the APK (versionCode, and versionName
-          # from the newest v* tag, else 2.2.0).
-          VERSION_CODE=$((3070300 + $(git rev-list --count HEAD)))
-          TAG=$(git describe --tags --match 'v*' --abbrev=0 2>/dev/null || true)
-          VERSION_NAME="${TAG#v}"
-          [ -n "$VERSION_NAME" ] || VERSION_NAME="2.2.0"
-          tools/ota/push-ota.sh "$APK_FILE" "$VERSION_CODE" "$VERSION_NAME" "${GITHUB_SHA::7}"
+          tools/ota/push-ota.sh "$APK_FILE" "$VERSION_CODE" "$VERSION_NAME" "$COMMIT"
 
       - name: Remove OTA key material
         if: always()
