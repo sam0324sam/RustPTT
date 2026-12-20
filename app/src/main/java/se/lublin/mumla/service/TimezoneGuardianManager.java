@@ -48,6 +48,9 @@ import se.lublin.mumla.util.HttpConnectionUtils;
  * - Prefers HTTPS endpoints (avoiding Android 9+ cleartext traffic failures), with Android 8.1 fallback.
  * - Guards {@code setprop} with a 3-second timeout so a hung subprocess cannot stall background workers.
  * - Uses single AlarmManager hourly schedule + short WakeLock during sync.
+ * - The IP lookup (network) runs only at start, after a network change or a settings change, once a
+ *   day, or 6 h after a lookup with no answer ({@link IpTimezoneCache}); the hourly run re-applies the
+ *   remembered answer without waking the modem.
  */
 public class TimezoneGuardianManager {
     private static final String TAG = "TimezoneGuardian";
@@ -67,6 +70,9 @@ public class TimezoneGuardianManager {
     private BroadcastReceiver mSyncBroadcastReceiver;
     private boolean mStarted = false;
     private volatile long mLastSyncTimestamp = 0;
+    private final IpTimezoneCache mIpCache = new IpTimezoneCache();
+    /** The network the last availability callback named; registering reports the current one at once. */
+    private Network mLastNetwork;
     private final Runnable mSyncRunnable = () -> syncNow(true);
 
     public static TimezoneGuardianManager getInstance(Context context) {
@@ -114,6 +120,9 @@ public class TimezoneGuardianManager {
                             Log.i(TAG, "Updated manual_timezone setting via broadcast: " + manual);
                         }
                     }
+                    if (force) {
+                        mIpCache.onNetworkChanged(); // a settings change asks the network again
+                    }
                     Log.i(TAG, "Received sync broadcast, triggering sync (force=" + force + ")");
                     syncNow(force);
                 }
@@ -137,6 +146,10 @@ public class TimezoneGuardianManager {
                     @Override
                     public void onAvailable(Network network) {
                         Log.i(TAG, "Network became available, scheduling timezone sync...");
+                        if (mLastNetwork != null && !mLastNetwork.equals(network)) {
+                            mIpCache.onNetworkChanged(); // a different network: maybe another country
+                        }
+                        mLastNetwork = network;
                         triggerSyncDelayed(3000);
                     }
                 };
@@ -228,16 +241,22 @@ public class TimezoneGuardianManager {
 
             String targetTz;
             if (autoEnabled) {
-                if (isNetworkConnected()) {
-                    targetTz = fetchTimezoneFromIp();
-                    if (targetTz != null && isValidTimezone(targetTz)) {
-                        Log.i(TAG, "Resolved IP timezone: " + targetTz);
+                long now = SystemClock.elapsedRealtime();
+                if (isNetworkConnected() && mIpCache.needsLookup(now)) {
+                    String ipTz = fetchTimezoneFromIp();
+                    boolean valid = ipTz != null && isValidTimezone(ipTz);
+                    mIpCache.onLookup(now, valid ? ipTz : null);
+                    if (valid) {
+                        Log.i(TAG, "Resolved IP timezone: " + ipTz);
                     } else {
-                        Log.w(TAG, "Failed to resolve valid IP timezone, falling back to manual setting");
-                        targetTz = manualTz;
+                        Log.w(TAG, "Failed to resolve valid IP timezone");
                     }
+                }
+                String cached = mIpCache.timezone();
+                if (cached != null) {
+                    targetTz = cached;
                 } else {
-                    Log.i(TAG, "Device is offline, enforcing fallback manual timezone: " + manualTz);
+                    Log.i(TAG, "No IP timezone known yet, enforcing fallback manual timezone: " + manualTz);
                     targetTz = manualTz;
                 }
             } else {
@@ -270,15 +289,9 @@ public class TimezoneGuardianManager {
      * with an Android 8.1-compatible fallback when HTTPS endpoints are unreachable.
      */
     private String fetchTimezoneFromIp() {
-        // Attempt 1: HTTPS worldtimeapi.org
-        String tz = queryHttpTimezone("https://worldtimeapi.org/api/ip",
-                json -> json.optString("timezone", null));
-        if (tz != null && !tz.isEmpty()) {
-            return tz;
-        }
-
-        // Attempt 2: HTTPS ipwho.is
-        tz = queryHttpTimezone("https://ipwho.is/?fields=success,timezone", json -> {
+        // Attempt 1: HTTPS ipwho.is (worldtimeapi.org aborts the TLS handshake on the radios' Android 8.1,
+        // on Wi-Fi and 4G alike, so it goes second instead of costing every lookup a failed handshake)
+        String tz = queryHttpTimezone("https://ipwho.is/?fields=success,timezone", json -> {
             if (json.optBoolean("success", false)) {
                 JSONObject tzObj = json.optJSONObject("timezone");
                 if (tzObj != null) {
@@ -288,6 +301,13 @@ public class TimezoneGuardianManager {
             }
             return null;
         });
+        if (tz != null && !tz.isEmpty()) {
+            return tz;
+        }
+
+        // Attempt 2: HTTPS worldtimeapi.org
+        tz = queryHttpTimezone("https://worldtimeapi.org/api/ip",
+                json -> json.optString("timezone", null));
         if (tz != null && !tz.isEmpty()) {
             return tz;
         }
