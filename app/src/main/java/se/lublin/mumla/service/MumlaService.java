@@ -172,10 +172,12 @@ public class MumlaService extends HumlaService implements
     private static final long LED_BUSY_FLASH_MS = 500L;
     private static final long LED_KEY_RESYNC_MS = 80L;
     private boolean mPendingPermitTx = false;
-    /** Main thread only. */
-    private final PttLivenessGate mLivenessGate = new PttLivenessGate();
-    /** The key is held while a liveness probe runs; main thread only. */
-    private boolean mLivenessProbePending = false;
+    /**
+     * UDP voice to a dead server fails silently, so every granted press also checks the server
+     * answers; no answer within this time plays the server-down tone and reconnects.
+     */
+    private static final long PTT_LIVENESS_TIMEOUT_MS = 2_000L;
+    /** Only the latest press's probe counts; main thread only. */
     private long mLivenessProbeSeq = 0L;
     private final Set<Integer> mActiveRemoteSpeakers = new HashSet<>();
     private volatile boolean mLowBatteryLedActive = false;
@@ -766,7 +768,6 @@ public class MumlaService extends HumlaService implements
         if (mIdlePocketLock != null) {
             mIdlePocketLock.onUserActivity(); // joining a channel starts the idle count
         }
-        mLivenessGate.onServerAlive();
 
         // Ensure proximity lock is never left active (handset mode removed)
         setProximitySensorOn(false);
@@ -1107,7 +1108,6 @@ public class MumlaService extends HumlaService implements
             Log.w(TAG, "PTT rejected: Client not connected or not synchronized yet; reconnecting now");
             telemetry.incrementCounter("ptt_reject_total");
             telemetry.recordEvent("PTT-301", 0, 0);
-            mLivenessGate.onServerDown();
             if (mPttSoundManager != null) {
                 mPttSoundManager.playServerDownTone();
             }
@@ -1129,72 +1129,44 @@ public class MumlaService extends HumlaService implements
             return;
         }
 
-        // 3. Liveness gate: UDP voice to a dead server fails silently, so a press after a quiet
-        //    spell first checks the server answers (see PttLivenessGate).
-        if (isTalking() || mPendingPermitTx || mLivenessProbePending) {
-            return;
-        }
-        long sinceServerMs = getMsSinceServerData();
-        if (mLivenessGate.needsProbe(sinceServerMs)) {
-            startPttLivenessProbe(pttStartMs, sinceServerMs);
+        // 3. Grant at once, then check the server answers (see PTT_LIVENESS_TIMEOUT_MS).
+        if (isTalking() || mPendingPermitTx) {
             return;
         }
         grantTalkPermit(pttStartMs);
+        startPttLivenessProbe();
     }
 
-    private void startPttLivenessProbe(final long pttStartMs, long sinceServerMs) {
+    private void startPttLivenessProbe() {
         final long seq = ++mLivenessProbeSeq;
-        mLivenessProbePending = true;
+        long sinceServerMs = getMsSinceServerData();
         Log.i(TAG, "PTT liveness probe: last server data "
-                + (sinceServerMs == Long.MAX_VALUE ? "unknown" : sinceServerMs + " ms ago")
-                + (mLivenessGate.isServerDownConfirmed() ? ", server was found down" : ""));
-        boolean started = probeServerLiveness(PttLivenessGate.PROBE_TIMEOUT_MS,
+                + (sinceServerMs == Long.MAX_VALUE ? "unknown" : sinceServerMs + " ms ago"));
+        probeServerLiveness(PTT_LIVENESS_TIMEOUT_MS,
                 (alive, elapsedMs) -> AppExecutors.mainHandler().post(
-                        () -> onPttLivenessResult(seq, pttStartMs, alive, elapsedMs)));
-        if (!started) {
-            onPttLivenessResult(seq, pttStartMs, false, 0L);
-        }
+                        () -> onPttLivenessResult(seq, alive, elapsedMs)));
     }
 
-    private void onPttLivenessResult(long seq, long pttStartMs, boolean alive, long elapsedMs) {
+    private void onPttLivenessResult(long seq, boolean alive, long elapsedMs) {
         if (seq != mLivenessProbeSeq) {
             return; // a newer press started its own probe
         }
-        boolean keyHeld = mLivenessProbePending;
-        mLivenessProbePending = false;
         TelemetryStore telemetry = TelemetryStore.getInstance(this);
-        if (!alive) {
-            mLivenessGate.onServerDown();
-            telemetry.incrementCounter("ptt_server_down_total");
-            Log.w(TAG, "PTT liveness probe: no answer from the server after " + elapsedMs
-                    + " ms; playing the server-down tone and reconnecting now");
-            if (mPttSoundManager != null) {
-                mPttSoundManager.stopAllActiveTones();
-                mPttSoundManager.playServerDownTone();
-            }
-            showFloorBusyToast("對講伺服器無回應，重新連線中");
-            reconnectNow();
+        if (alive) {
+            telemetry.recordLatencyMs("ptt_liveness_probe_ms", elapsedMs);
+            Log.i(TAG, "PTT liveness probe: server answered in " + elapsedMs + " ms");
             return;
         }
-        mLivenessGate.onServerAlive();
-        telemetry.recordLatencyMs("ptt_liveness_probe_ms", elapsedMs);
-        Log.i(TAG, "PTT liveness probe: server answered in " + elapsedMs + " ms"
-                + (keyHeld ? "" : "; key already released"));
-        if (!keyHeld || !isConnectionEstablished() || !isSynchronized()) {
-            return;
+        // The connection is being torn down (probe timeout or disconnect), which ends any TX.
+        telemetry.incrementCounter("ptt_server_down_total");
+        Log.w(TAG, "PTT liveness probe: no answer from the server after " + elapsedMs
+                + " ms; playing the server-down tone and reconnecting now");
+        if (mPttSoundManager != null) {
+            mPttSoundManager.stopAllActiveTones();
+            mPttSoundManager.playServerDownTone();
         }
-        if (isFloorBusy()) {
-            Log.w(TAG, "PTT rejected after probe: Channel is busy with active speaker");
-            telemetry.incrementCounter("ptt_reject_total");
-            telemetry.recordEvent("PTT-302", 0, 0);
-            if (mPttSoundManager != null) {
-                mPttSoundManager.playBusyTone();
-            }
-            triggerBusyLed();
-            showFloorBusyToast("頻道佔線中");
-            return;
-        }
-        grantTalkPermit(pttStartMs);
+        showFloorBusyToast("對講伺服器無回應，重新連線中");
+        reconnectNow();
     }
 
     /** Plays the permit tone and opens the mic after its guard (step 3 of onTalkKeyDown). */
@@ -1258,7 +1230,6 @@ public class MumlaService extends HumlaService implements
      */
     private void stopTalkingAndCleanup() {
         mPendingPermitTx = false;
-        mLivenessProbePending = false;
         if (mUiHandler != null) {
             mUiHandler.removeCallbacks(mTotRunnable);
             mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
