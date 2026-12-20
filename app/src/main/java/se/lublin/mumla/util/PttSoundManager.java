@@ -76,8 +76,17 @@ public class PttSoundManager {
 
     public synchronized void playLockTone() {
         if (mReleased) return;
-        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_LOCK, 320L)) return;
-        playAuxSamples(generateChirp(1200, 70, 25, 800, 100, FALLBACK_AMPLITUDE));
+        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_LOCK, 510L)) return;
+        playAuxSamples(generateSequence(FALLBACK_AMPLITUDE,
+                1400, 40, 1000, 40, 1400, 40, 1000, 40, 1400, 40, 1000, 40,
+                0, 30, 600, 120));
+    }
+
+    /** The server did not answer: a rising three-note sequence, unlike the busy tone. */
+    public synchronized void playServerDownTone() {
+        if (mReleased) return;
+        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_SERVER_DOWN, 560L)) return;
+        playAuxSamples(generateSequence(FALLBACK_AMPLITUDE, 950, 130, 1400, 130, 1800, 200));
     }
 
     public synchronized void playUnlockAckTone() {
@@ -233,6 +242,28 @@ public class PttSoundManager {
         for (int i = 0; i < count2; i++) {
             double angle = 2.0 * Math.PI * i / (SAMPLE_RATE / (double) freq2);
             buffer[count1 + gapCount + i] = (short) (Math.sin(angle) * amplitude);
+        }
+        return buffer;
+    }
+
+    /** Pairs of (frequency Hz, length ms); a frequency of 0 is silence. */
+    private static short[] generateSequence(int amplitude, int... freqMsPairs) {
+        int total = 0;
+        for (int i = 1; i < freqMsPairs.length; i += 2) {
+            total += (SAMPLE_RATE * freqMsPairs[i]) / 1000;
+        }
+        short[] buffer = new short[total];
+        int offset = 0;
+        for (int i = 0; i + 1 < freqMsPairs.length; i += 2) {
+            int freq = freqMsPairs[i];
+            int count = (SAMPLE_RATE * freqMsPairs[i + 1]) / 1000;
+            if (freq > 0) {
+                for (int j = 0; j < count; j++) {
+                    double angle = 2.0 * Math.PI * j / (SAMPLE_RATE / (double) freq);
+                    buffer[offset + j] = (short) (Math.sin(angle) * amplitude);
+                }
+            }
+            offset += count;
         }
         return buffer;
     }

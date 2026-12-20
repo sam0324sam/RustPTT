@@ -179,6 +179,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     /** Bumped per auto-join and on disconnect so a stale delayed join does nothing. */
     private volatile int mAutoJoinGeneration = 0;
     private volatile boolean mReconnecting;
+    /** The next scheduled reconnect runs at once (see {@link #reconnectNow()}). Main thread only. */
+    private boolean mReconnectWithoutDelay;
     private ConnectivityManager.NetworkCallback mNetworkCallback;
     private Network mActiveNetwork;
 
@@ -426,6 +428,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             if (user != null && user.getTalkState() != TalkState.PASSIVE) {
                 final HumlaConnection activeConn = mConnection;
                 if (activeConn != null) {
+                    // Voice the native engine decoded never reaches Java as packets.
+                    activeConn.noteServerDataReceived();
                     activeConn.onVoiceActivity(false);
                 }
                 acquireVoiceWifiBoost();
@@ -803,6 +807,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
         // Reset reconnect delay on successful connection
         mReconnectDelay = INITIAL_RECONNECT_DELAY;
+        mReconnectWithoutDelay = false;
         setReconnecting(false);
 
         // Auto-join previously remembered channel (Anysecu Walkie-Talkie feature)
@@ -928,6 +933,40 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         }
     }
 
+    /**
+     * Skips the reconnect backoff: if a reconnect is waiting, it runs now; if the connection is
+     * about to drop (e.g. a liveness probe just failed), the reconnect after it runs at once.
+     * Does nothing for a user disconnect, a kick or a bad password (no reconnect pending).
+     */
+    public void reconnectNow() {
+        mHandler.post(() -> {
+            if (!mAutoReconnect) {
+                return;
+            }
+            if (mReconnecting && mConnectionState != ConnectionState.CONNECTING
+                    && mConnectionState != ConnectionState.CONNECTED) {
+                Log.i(TAG, "Reconnect requested: skipping the backoff wait");
+                mReconnectDelay = INITIAL_RECONNECT_DELAY;
+                mHandler.removeCallbacks(mReconnectRunnable);
+                mHandler.post(mReconnectRunnable);
+            } else if (mConnectionState == ConnectionState.CONNECTED) {
+                mReconnectWithoutDelay = true;
+            }
+        });
+    }
+
+    /** Milliseconds since the server last sent anything, or {@link Long#MAX_VALUE} if unknown. */
+    public long getMsSinceServerData() {
+        HumlaConnection conn = mConnection;
+        return conn != null ? conn.getMsSinceServerData() : Long.MAX_VALUE;
+    }
+
+    /** See {@link HumlaConnection#probeLiveness(long, HumlaConnection.LivenessCallback)}. */
+    public boolean probeServerLiveness(long timeoutMs, HumlaConnection.LivenessCallback callback) {
+        HumlaConnection conn = mConnection;
+        return conn != null && conn.probeLiveness(timeoutMs, callback);
+    }
+
     public void setReconnecting(boolean reconnecting) {
         mReconnecting = reconnecting;
         mHandler.removeCallbacks(mReconnectRunnable);
@@ -936,6 +975,13 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             if (!isNetworkAvailable()) {
                 Log.i(TAG, "Watchdog: Network offline; deferring reconnect until network returns.");
             } else {
+                if (mReconnectWithoutDelay) {
+                    mReconnectWithoutDelay = false;
+                    mReconnectDelay = INITIAL_RECONNECT_DELAY;
+                    Log.i(TAG, "Watchdog: reconnecting now (requested)");
+                    mHandler.post(mReconnectRunnable);
+                    return;
+                }
                 int delay = mReconnectDelay;
                 Log.i(TAG, "Watchdog: Scheduling reconnect attempt in " + delay + " ms (exponential backoff)");
                 mHandler.postDelayed(mReconnectRunnable, delay);

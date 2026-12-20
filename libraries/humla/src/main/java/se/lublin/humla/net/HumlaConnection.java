@@ -50,6 +50,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import se.lublin.humla.exception.NotConnectedException;
 import se.lublin.humla.exception.NotSynchronizedException;
@@ -133,6 +134,38 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     }
 
     private volatile HeartbeatListener mHeartbeatListener;
+
+    /** Result of {@link #probeLiveness(long, LivenessCallback)}; may be called on any thread. */
+    public interface LivenessCallback {
+        /**
+         * @param alive     true if the server sent anything after the probe started
+         * @param elapsedMs time from the probe start to the result
+         */
+        void onLivenessResult(boolean alive, long elapsedMs);
+    }
+
+    private static final class LivenessProbe {
+        final LivenessCallback callback;
+        final long startMs;
+        volatile ScheduledFuture<?> timeout;
+
+        LivenessProbe(LivenessCallback callback, long startMs) {
+            this.callback = callback;
+            this.startMs = startMs;
+        }
+
+        void finish(boolean alive) {
+            ScheduledFuture<?> t = timeout;
+            if (t != null) {
+                t.cancel(false);
+            }
+            callback.onLivenessResult(alive, SystemClock.elapsedRealtime() - startMs);
+        }
+    }
+
+    /** elapsedRealtime of the last data of any kind from the server, or 0 before any. */
+    private volatile long mLastServerRxMs = 0L;
+    private final AtomicReference<LivenessProbe> mLivenessProbe = new AtomicReference<>();
     private volatile RustpttPingAttacher mRustpttAttacher;
     private ScheduledFuture<?> mProbeTask;
     private ScheduledFuture<?> mVoiceUdpIdleTask;
@@ -542,6 +575,80 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         } catch (RejectedExecutionException e) {
             Log.w(TAG, "Failed scheduling network probe", e);
         }
+    }
+
+    /**
+     * Records that the server sent something (TCP message, UDP packet, or voice the native
+     * engine decoded) and answers a pending liveness probe.
+     */
+    public void noteServerDataReceived() {
+        mLastServerRxMs = SystemClock.elapsedRealtime();
+        LivenessProbe probe = mLivenessProbe.get();
+        if (probe != null && mLivenessProbe.compareAndSet(probe, null)) {
+            probe.finish(true);
+        }
+    }
+
+    /** Milliseconds since the server last sent anything, or {@link Long#MAX_VALUE} if never. */
+    public long getMsSinceServerData() {
+        long last = mLastServerRxMs;
+        return last == 0L ? Long.MAX_VALUE : SystemClock.elapsedRealtime() - last;
+    }
+
+    /**
+     * Asks the server for a sign of life right now: a TCP ping, plus a UDP ping when voice uses
+     * UDP. The first data back from the server answers alive. If nothing arrives within
+     * timeoutMs, answers dead and tears the connection down (NETWORK_LOST) so it reconnects;
+     * a disconnect while waiting also answers dead. A newer probe replaces an older one.
+     *
+     * @return false if not connected, in which case the callback is never called.
+     */
+    public boolean probeLiveness(long timeoutMs, LivenessCallback callback) {
+        ScheduledExecutorService executor = mPingExecutorService;
+        if (!mConnected || !mSynchronized || executor == null || executor.isShutdown()) {
+            return false;
+        }
+        final LivenessProbe probe = new LivenessProbe(callback, SystemClock.elapsedRealtime());
+        LivenessProbe previous = mLivenessProbe.getAndSet(probe);
+        if (previous != null) {
+            ScheduledFuture<?> t = previous.timeout;
+            if (t != null) {
+                t.cancel(false);
+            }
+        }
+        try {
+            executor.execute(() -> {
+                if (!mConnected || !mSynchronized) {
+                    return;
+                }
+                long nowUs = getElapsed();
+                if (!shouldForceTCP()) {
+                    HumlaUDP udp = mUDP;
+                    if (udp != null && udp.isRunning()) {
+                        sendUdpPingPacket(nowUs);
+                    }
+                }
+                sendTcpPingPacket(nowUs);
+            });
+            probe.timeout = executor.schedule(() -> {
+                if (!mLivenessProbe.compareAndSet(probe, null)) {
+                    return;
+                }
+                Log.w(TAG, "Liveness probe: no answer in " + timeoutMs + " ms; forcing reconnect");
+                probe.callback.onLivenessResult(false, SystemClock.elapsedRealtime() - probe.startMs);
+                if (mConnected) {
+                    mPingTimeoutCount.incrementAndGet();
+                    handleFatalException(new HumlaException(
+                            "Liveness probe timed out",
+                            HumlaException.HumlaDisconnectReason.NETWORK_LOST));
+                }
+            }, timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException e) {
+            mLivenessProbe.compareAndSet(probe, null);
+            Log.w(TAG, "Liveness probe rejected", e);
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -971,6 +1078,10 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             mProbeTask.cancel(true);
             mProbeTask = null;
         }
+        LivenessProbe liveness = mLivenessProbe.getAndSet(null);
+        if (liveness != null) {
+            liveness.finish(false);
+        }
         if (mPingTask != null) {
             mPingTask.cancel(true);
             mPingTask = null;
@@ -1096,6 +1207,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
     @Override
     public void onTCPMessageReceived(HumlaTCPMessageType type, int length, byte[] data) {
+        noteServerDataReceived();
         if (!UNLOGGED_MESSAGES.contains(type)) {
             Log.v(TAG, "IN: " + type);
         }
@@ -1189,6 +1301,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         if (data == null || length <= 0 || length > data.length) {
             return;
         }
+        noteServerDataReceived();
         if (mServerVersion == 0x10202) applyLegacyCodecWorkaround(data);
         int dataType = (data[0] >> 5) & 0x7;
         if (dataType < 0 || dataType >= UDP_MESSAGE_TYPES.length) return; // Discard invalid data types

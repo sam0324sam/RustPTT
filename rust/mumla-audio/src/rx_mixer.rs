@@ -211,11 +211,26 @@ impl RxToneGenerator {
         self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
+    /// Screen/pocket lock: a fast high trill, then a low closing note, so it
+    /// cannot be mistaken for any PTT tone.
     fn enqueue_lock_local(&mut self) {
         self.queue.clear();
-        self.queue.push_back(ToneSegment::new(1200.0, 70, TONE_START_AMP));
-        self.queue.push_back(ToneSegment::silence(25));
-        self.queue.push_back(ToneSegment::new(800.0, 100, TONE_START_AMP));
+        for idx in 0..6 {
+            let hz = if idx % 2 == 0 { 1400.0 } else { 1000.0 };
+            self.queue.push_back(ToneSegment::new(hz, 40, TONE_START_AMP));
+        }
+        self.queue.push_back(ToneSegment::silence(30));
+        self.queue.push_back(ToneSegment::new(600.0, 120, TONE_START_AMP));
+        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+    }
+
+    /// Server unreachable: a rising three-note "intercept" sequence, unlike the
+    /// low two-note busy tone.
+    fn enqueue_server_down_local(&mut self) {
+        self.queue.clear();
+        self.queue.push_back(ToneSegment::new(950.0, 130, TONE_START_AMP));
+        self.queue.push_back(ToneSegment::new(1400.0, 130, TONE_START_AMP));
+        self.queue.push_back(ToneSegment::new(1800.0, 200, TONE_START_AMP));
         self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
@@ -871,7 +886,7 @@ impl RxMixerEngine {
         self.tone_gen.enqueue_end_local();
     }
 
-    /// Plays a local UI/PTT tone (`0=stop`, `1=start`, `2=end`, `3=busy`, `4=lock`, `5=unlock_ack`, `6=tot_warning`).
+    /// Plays a local UI/PTT tone (`0=stop`, `1=start`, `2=end`, `3=busy`, `4=lock`, `5=unlock_ack`, `6=tot_warning`, `7=server_down`).
     pub fn play_local_tone(&mut self, tone_type: i32) -> bool {
         match tone_type {
             0 => {
@@ -900,6 +915,10 @@ impl RxMixerEngine {
             }
             6 => {
                 self.tone_gen.enqueue_tot_warning_local();
+                true
+            }
+            7 => {
+                self.tone_gen.enqueue_server_down_local();
                 true
             }
             _ => false,
@@ -1336,7 +1355,7 @@ mod tests {
         let mut mixer = RxMixerEngine::new(960);
         let mut out = [0i16; 960];
         let mut events = Vec::new();
-        for tone_id in 1..=6 {
+        for tone_id in 1..=7 {
             assert!(mixer.play_local_tone(tone_id));
             let mut chunks = 0;
             let mut nonzero = false;

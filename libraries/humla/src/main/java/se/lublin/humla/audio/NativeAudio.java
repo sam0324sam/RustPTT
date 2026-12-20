@@ -388,6 +388,7 @@ public final class NativeAudio {
     public static final int RX_LOCAL_TONE_LOCK = 4;
     public static final int RX_LOCAL_TONE_UNLOCK_ACK = 5;
     public static final int RX_LOCAL_TONE_TOT_WARNING = 6;
+    public static final int RX_LOCAL_TONE_SERVER_DOWN = 7;
 
     public static final int LED_OFF = 0;
     public static final int LED_IDLE_CONNECTED = 1;

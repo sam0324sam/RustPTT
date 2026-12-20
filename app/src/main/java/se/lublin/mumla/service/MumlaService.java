@@ -172,6 +172,11 @@ public class MumlaService extends HumlaService implements
     private static final long LED_BUSY_FLASH_MS = 500L;
     private static final long LED_KEY_RESYNC_MS = 80L;
     private boolean mPendingPermitTx = false;
+    /** Main thread only. */
+    private final PttLivenessGate mLivenessGate = new PttLivenessGate();
+    /** The key is held while a liveness probe runs; main thread only. */
+    private boolean mLivenessProbePending = false;
+    private long mLivenessProbeSeq = 0L;
     private final Set<Integer> mActiveRemoteSpeakers = new HashSet<>();
     private volatile boolean mLowBatteryLedActive = false;
     private volatile long mLedBusyUntilMs = 0L;
@@ -761,6 +766,7 @@ public class MumlaService extends HumlaService implements
         if (mIdlePocketLock != null) {
             mIdlePocketLock.onUserActivity(); // joining a channel starts the idle count
         }
+        mLivenessGate.onServerAlive();
 
         // Ensure proximity lock is never left active (handset mode removed)
         setProximitySensorOn(false);
@@ -1098,13 +1104,15 @@ public class MumlaService extends HumlaService implements
 
         // 1. Connection check: if not established or synchronized, reject with busy/reject tone
         if (!isConnectionEstablished() || !isSynchronized()) {
-            Log.w(TAG, "PTT rejected: Client not connected or not synchronized yet");
+            Log.w(TAG, "PTT rejected: Client not connected or not synchronized yet; reconnecting now");
             telemetry.incrementCounter("ptt_reject_total");
             telemetry.recordEvent("PTT-301", 0, 0);
+            mLivenessGate.onServerDown();
             if (mPttSoundManager != null) {
-                mPttSoundManager.playBusyTone();
+                mPttSoundManager.playServerDownTone();
             }
             showFloorBusyToast("未連線至對講伺服器");
+            reconnectNow();
             return;
         }
 
@@ -1121,42 +1129,110 @@ public class MumlaService extends HumlaService implements
             return;
         }
 
-        // 3. Grant talk permit (play local permit tone cleanly before opening mic)
-        if (!isTalking() && !mPendingPermitTx) {
-            if (mVoiceAnnouncementPlayer != null) {
-                mVoiceAnnouncementPlayer.stop();
-            }
+        // 3. Liveness gate: UDP voice to a dead server fails silently, so a press after a quiet
+        //    spell first checks the server answers (see PttLivenessGate).
+        if (isTalking() || mPendingPermitTx || mLivenessProbePending) {
+            return;
+        }
+        long sinceServerMs = getMsSinceServerData();
+        if (mLivenessGate.needsProbe(sinceServerMs)) {
+            startPttLivenessProbe(pttStartMs, sinceServerMs);
+            return;
+        }
+        grantTalkPermit(pttStartMs);
+    }
+
+    private void startPttLivenessProbe(final long pttStartMs, long sinceServerMs) {
+        final long seq = ++mLivenessProbeSeq;
+        mLivenessProbePending = true;
+        Log.i(TAG, "PTT liveness probe: last server data "
+                + (sinceServerMs == Long.MAX_VALUE ? "unknown" : sinceServerMs + " ms ago")
+                + (mLivenessGate.isServerDownConfirmed() ? ", server was found down" : ""));
+        boolean started = probeServerLiveness(PttLivenessGate.PROBE_TIMEOUT_MS,
+                (alive, elapsedMs) -> AppExecutors.mainHandler().post(
+                        () -> onPttLivenessResult(seq, pttStartMs, alive, elapsedMs)));
+        if (!started) {
+            onPttLivenessResult(seq, pttStartMs, false, 0L);
+        }
+    }
+
+    private void onPttLivenessResult(long seq, long pttStartMs, boolean alive, long elapsedMs) {
+        if (seq != mLivenessProbeSeq) {
+            return; // a newer press started its own probe
+        }
+        boolean keyHeld = mLivenessProbePending;
+        mLivenessProbePending = false;
+        TelemetryStore telemetry = TelemetryStore.getInstance(this);
+        if (!alive) {
+            mLivenessGate.onServerDown();
+            telemetry.incrementCounter("ptt_server_down_total");
+            Log.w(TAG, "PTT liveness probe: no answer from the server after " + elapsedMs
+                    + " ms; playing the server-down tone and reconnecting now");
             if (mPttSoundManager != null) {
                 mPttSoundManager.stopAllActiveTones();
+                mPttSoundManager.playServerDownTone();
             }
-            telemetry.incrementCounter("ptt_granted_total");
-            telemetry.recordLatencyMs("ptt_keydown_to_tx_ms", SystemClock.elapsedRealtime() - pttStartMs);
-
-            // Hardware walkie-talkie PTT always plays the 900->1200Hz permit tone via unified Rust audio pipeline
-            // (fallback to PttSoundManager if not yet connected) with a 110ms mic guard to prevent acoustic feedback.
-            boolean playedNative = playNativePttTone(se.lublin.humla.audio.NativeAudio.RX_LOCAL_TONE_START);
-            if (playedNative) {
-                markLocalSoundPlaying(280L);
-            } else if (mPttSoundManager != null) {
-                mPttSoundManager.playPermitTone();
-            }
-            if (mUiHandler != null) {
-                mPendingPermitTx = true;
-                mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
-                mUiHandler.postDelayed(mDelayedPermitTxRunnable, PERMIT_TONE_MIC_GUARD_MS);
-                Log.i(TAG, "PTT granted: Playing " + (playedNative ? "Rust" : "Java")
-                        + " DMR permit tone (" + PERMIT_TONE_MIC_GUARD_MS + "ms guard before TX)");
-            } else {
-                setTalkingState(true);
-                if (!mPttWatchdogHeld) {
-                    mPttWatchdogHeld = true;
-                    telemetry.startMainLooperWatchdog();
-                }
-                Log.i(TAG, "PTT granted: Transmitting immediately (no UI handler)");
-            }
-            updateHardwareLed(true);
-            scheduleHardwareLedResync(LED_KEY_RESYNC_MS);
+            showFloorBusyToast("對講伺服器無回應，重新連線中");
+            reconnectNow();
+            return;
         }
+        mLivenessGate.onServerAlive();
+        telemetry.recordLatencyMs("ptt_liveness_probe_ms", elapsedMs);
+        Log.i(TAG, "PTT liveness probe: server answered in " + elapsedMs + " ms"
+                + (keyHeld ? "" : "; key already released"));
+        if (!keyHeld || !isConnectionEstablished() || !isSynchronized()) {
+            return;
+        }
+        if (isFloorBusy()) {
+            Log.w(TAG, "PTT rejected after probe: Channel is busy with active speaker");
+            telemetry.incrementCounter("ptt_reject_total");
+            telemetry.recordEvent("PTT-302", 0, 0);
+            if (mPttSoundManager != null) {
+                mPttSoundManager.playBusyTone();
+            }
+            triggerBusyLed();
+            showFloorBusyToast("頻道佔線中");
+            return;
+        }
+        grantTalkPermit(pttStartMs);
+    }
+
+    /** Plays the permit tone and opens the mic after its guard (step 3 of onTalkKeyDown). */
+    private void grantTalkPermit(long pttStartMs) {
+        TelemetryStore telemetry = TelemetryStore.getInstance(this);
+        if (mVoiceAnnouncementPlayer != null) {
+            mVoiceAnnouncementPlayer.stop();
+        }
+        if (mPttSoundManager != null) {
+            mPttSoundManager.stopAllActiveTones();
+        }
+        telemetry.incrementCounter("ptt_granted_total");
+        telemetry.recordLatencyMs("ptt_keydown_to_tx_ms", SystemClock.elapsedRealtime() - pttStartMs);
+
+        // Hardware walkie-talkie PTT always plays the 900->1200Hz permit tone via unified Rust audio pipeline
+        // (fallback to PttSoundManager if not yet connected) with a 110ms mic guard to prevent acoustic feedback.
+        boolean playedNative = playNativePttTone(se.lublin.humla.audio.NativeAudio.RX_LOCAL_TONE_START);
+        if (playedNative) {
+            markLocalSoundPlaying(280L);
+        } else if (mPttSoundManager != null) {
+            mPttSoundManager.playPermitTone();
+        }
+        if (mUiHandler != null) {
+            mPendingPermitTx = true;
+            mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
+            mUiHandler.postDelayed(mDelayedPermitTxRunnable, PERMIT_TONE_MIC_GUARD_MS);
+            Log.i(TAG, "PTT granted: Playing " + (playedNative ? "Rust" : "Java")
+                    + " DMR permit tone (" + PERMIT_TONE_MIC_GUARD_MS + "ms guard before TX)");
+        } else {
+            setTalkingState(true);
+            if (!mPttWatchdogHeld) {
+                mPttWatchdogHeld = true;
+                telemetry.startMainLooperWatchdog();
+            }
+            Log.i(TAG, "PTT granted: Transmitting immediately (no UI handler)");
+        }
+        updateHardwareLed(true);
+        scheduleHardwareLedResync(LED_KEY_RESYNC_MS);
     }
 
     @Override
@@ -1182,6 +1258,7 @@ public class MumlaService extends HumlaService implements
      */
     private void stopTalkingAndCleanup() {
         mPendingPermitTx = false;
+        mLivenessProbePending = false;
         if (mUiHandler != null) {
             mUiHandler.removeCallbacks(mTotRunnable);
             mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
