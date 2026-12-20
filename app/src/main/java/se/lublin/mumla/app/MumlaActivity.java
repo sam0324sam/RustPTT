@@ -99,6 +99,7 @@ import se.lublin.mumla.servers.ServerEditFragment;
 import se.lublin.mumla.service.DeviceRole;
 import se.lublin.mumla.service.IMumlaService;
 import se.lublin.mumla.service.MumlaService;
+import se.lublin.mumla.service.StartupAutoConnect;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppUpdaterManager;
 import se.lublin.mumla.util.DisplayClarityHelper;
@@ -228,19 +229,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         UiBackgroundExecutor.execute(() -> {
             Server target = null;
             try {
-                List<Server> servers = db.getServers();
-                if (servers != null && !servers.isEmpty()) {
-                    target = servers.get(0);
-                    long lastId = settings.getLastServer();
-                    if (lastId != -1) {
-                        for (Server s : servers) {
-                            if (s.getId() == lastId) {
-                                target = s;
-                                break;
-                            }
-                        }
-                    }
-                }
+                target = StartupAutoConnect.pickTarget(db.getServers(), settings.getLastServer());
             } catch (Exception e) {
                 Log.w(TAG, "Error in attemptAutoConnect", e);
             }
@@ -448,6 +437,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                             .setMessage(getString(R.string.disconnectSure, serverName))
                             .setPositiveButton(R.string.confirm, (dialog, which) -> {
                                 mUserManuallyDisconnected = true;
+                                mSettings.setUserDisconnected(true);
                                 if (mService != null) {
                                     mService.disconnect();
                                 }
@@ -465,6 +455,8 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
         mDatabase = new MumlaSQLiteDatabase(this);
         scheduleBackgroundStartupSync(true);
+        // With the screen dark this activity is never resumed, so it never binds or connects: the service does.
+        MumlaService.requestAutoConnect(this);
         AppUpdaterManager.cleanupOnStartup(this);
 
         mDrawerLayout = findViewById(R.id.drawer_layout);
@@ -738,6 +730,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             return true;
         if (item.getItemId() == R.id.action_disconnect) {
             mUserManuallyDisconnected = true;
+            mSettings.setUserDisconnected(true);
             IMumlaService service = getService();
             if (service != null) {
                 service.disconnect();
@@ -1048,6 +1041,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         }
 
         mUserManuallyDisconnected = false;
+        mSettings.setUserDisconnected(false);
         if (server.isSaved()) {
             mSettings.setLastServer(server.getId());
         }

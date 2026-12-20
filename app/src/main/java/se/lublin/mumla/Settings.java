@@ -168,6 +168,7 @@ public class Settings {
 
     public static final String PREF_LAST_SERVER = "lastServerId";
     public static final String PREF_AUTO_CONNECT_ON_START = "autoConnectOnStart";
+    public static final String PREF_USER_DISCONNECTED = "userDisconnected";
     public static final boolean DEFAULT_AUTO_CONNECT_ON_START = true;
 
     public static final String PREF_AUTO_TIMEZONE = "auto_timezone";
@@ -462,6 +463,15 @@ public class Settings {
 
     public void setLastServer(long serverId) {
         preferences.edit().putLong(PREF_LAST_SERVER, serverId).apply();
+    }
+
+    /** The user disconnected by hand; a restarted app must not connect on its own until they connect again. */
+    public boolean isUserDisconnected() {
+        return preferences.getBoolean(PREF_USER_DISCONNECTED, false);
+    }
+
+    public void setUserDisconnected(boolean disconnected) {
+        preferences.edit().putBoolean(PREF_USER_DISCONNECTED, disconnected).apply();
     }
 
     public boolean isAutoConnectOnStartEnabled() {

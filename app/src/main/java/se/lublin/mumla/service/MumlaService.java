@@ -17,11 +17,13 @@
 
 package se.lublin.mumla.service;
 
+import android.Manifest;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.os.Binder;
 import android.os.Bundle;
@@ -67,6 +69,10 @@ import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.R;
 import se.lublin.mumla.Settings;
 import se.lublin.mumla.app.PocketLockActivity;
+import se.lublin.mumla.app.ServerConnectTask;
+import se.lublin.mumla.db.MumlaDatabase;
+import se.lublin.mumla.db.MumlaSQLiteDatabase;
+import se.lublin.mumla.util.ServerConfigFileManager;
 import se.lublin.mumla.service.ipc.TalkBroadcastReceiver;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppExecutors;
@@ -88,6 +94,8 @@ public class MumlaService extends HumlaService implements
     private static final String TAG = MumlaService.class.getName();
 
     public static final String ACTION_BOOT_START = "se.lublin.mumla.action.BOOT_START";
+    /** Sent by MumlaActivity.onCreate: connect by ourselves if the activity cannot (screen dark). */
+    public static final String ACTION_AUTO_CONNECT = "se.lublin.mumla.action.AUTO_CONNECT";
 
     /** Undocumented constant that permits a proximity-sensing wake lock. */
     public static final int PROXIMITY_SCREEN_OFF_WAKE_LOCK = 32;
@@ -415,8 +423,62 @@ public class MumlaService extends HumlaService implements
         }
     };
 
+    /** Asks the service to make the start-up connect itself (see {@link StartupAutoConnect}). */
+    public static void requestAutoConnect(Context context) {
+        try {
+            context.startService(new Intent(context, MumlaService.class).setAction(ACTION_AUTO_CONNECT));
+        } catch (IllegalStateException e) {  // not allowed from the background on Android 8+: nothing to do then
+            Log.w(TAG, "Startup auto-connect request refused: " + e.getMessage());
+        }
+    }
+
+    private String mStartupAutoConnectReason = "";
+    private final Runnable mStartupAutoConnect = this::runStartupAutoConnect;
+
+    private void scheduleStartupAutoConnect(String reason) {
+        mStartupAutoConnectReason = reason;
+        mUiHandler.removeCallbacks(mStartupAutoConnect);
+        mUiHandler.postDelayed(mStartupAutoConnect, StartupAutoConnect.DELAY_MS);
+    }
+
+    private void runStartupAutoConnect() {
+        final String reason = mStartupAutoConnectReason;
+        final Context ctx = getApplicationContext();
+        AppExecutors.io().execute(() -> {
+            final MumlaDatabase db = MumlaSQLiteDatabase.getInstance(ctx);
+            Server target = null;
+            try {
+                ServerConfigFileManager.syncFromConfigFile(ctx, db, mSettings);  // the activity may not have run
+                target = StartupAutoConnect.pickTarget(db.getServers(), mSettings.getLastServer());
+            } catch (Exception e) {
+                Log.w(TAG, "Startup auto-connect: could not read the servers", e);
+            }
+            final Server chosen = target;
+            mUiHandler.post(() -> {
+                boolean mic = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED;
+                boolean idle = getConnectionState() == ConnectionState.DISCONNECTED;
+                if (chosen == null || !StartupAutoConnect.shouldConnect(mSettings.isAutoConnectOnStartEnabled(),
+                        mSettings.isUserDisconnected(), idle, mic)) {
+                    return;
+                }
+                Log.i(TAG, "Startup auto-connect (" + reason + "): connecting to " + chosen.getName()
+                        + " (" + chosen.getHost() + ")");
+                new ServerConnectTask(ctx, db).execute(chosen);
+            });
+        });
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : null;
+        if (ACTION_BOOT_START.equals(action)) {
+            mSettings.setUserDisconnected(false);  // a boot or an app update starts afresh, as the screen always did
+        }
+        if (intent == null || ACTION_BOOT_START.equals(action) || ACTION_AUTO_CONNECT.equals(action)) {
+            // intent == null: the system restarted us after killing the process (START_STICKY below)
+            scheduleStartupAutoConnect(intent == null ? "restarted" : action.substring(action.lastIndexOf('.') + 1));
+        }
         if (intent != null && (ACTION_BOOT_START.equals(intent.getAction())
                 || ACTION_CONNECT.equals(intent.getAction()))) {
             // Honor Android 8+ startForegroundService() 5s contract synchronously
@@ -428,7 +490,9 @@ public class MumlaService extends HumlaService implements
                 mNotification.show();
             }
         }
-        return super.onStartCommand(intent, flags, startId);
+        super.onStartCommand(intent, flags, startId);
+        // Sticky: if the system kills the process, it restarts the service and the start-up connect runs again.
+        return START_STICKY;
     }
 
     @Override
