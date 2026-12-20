@@ -25,6 +25,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.telephony.TelephonyManager;
 import android.util.Log;
 
 import androidx.core.content.ContextCompat;
@@ -73,13 +74,17 @@ public class GpsBeaconManager {
     public static final long COLD_BACKOFF_STEP_MS = 5 * 60 * 1000L;
     public static final long MAX_COLD_BACKOFF_INTERVAL_MS = 15 * 60 * 1000L;
     public static final long INDOOR_DEEP_BACKOFF_INTERVAL_MS = 30 * 60 * 1000L;
-    private static final int INDOOR_NO_SKY_DEEP_THRESHOLD = 4;
+    /** Two indoor (no-sky) failures in a row are enough: a third and fourth try almost never see sky either. */
+    static final int INDOOR_NO_SKY_DEEP_THRESHOLD = 2;
     /** Weakest peak C/N0 (dB-Hz) that counts as "some sky visible"; fainter glints cannot be tracked. */
     static final float NO_SKY_MIN_USABLE_CN0 = 20.0f;
     public static final long XTRA_INJECTION_INTERVAL_MS = 6 * 3600 * 1000L;
     public static final long EPHEMERIS_STALE_MS = 2 * 3600 * 1000L;
     public static final long WIFI_LOST_RETRY_DELAY_MS = 10 * 1000L;
-    public static final long PTT_WAKE_COOLDOWN_MS = 2 * 60 * 1000L;
+    /** Talking indoors resets a GPS backoff at most this often (it used to be 2 min: a try every ~10 min). */
+    public static final long PTT_WAKE_COOLDOWN_MS = 15 * 60 * 1000L;
+    /** A new serving cell (probably moving, e.g. leaving a lodge) ends a GPS backoff at most this often. */
+    public static final long CELL_WAKE_COOLDOWN_MS = 5 * 60 * 1000L;
     /** A PTT sends an early heartbeat (when fixes are queued) at most this often. */
     public static final long PTT_PING_MIN_INTERVAL_MS = 60 * 1000L;
     /** After a heartbeat or PTT the modem stays awake this long, so XTRA downloads cost no extra radio wake-up. */
@@ -145,6 +150,9 @@ public class GpsBeaconManager {
     private int mConsecutiveNoSkyFailures = 0;
     private long mLastXtraInjectionMs = NEVER;
     private long mLastPttWakeElapsedMs = 0L;
+    private long mLastCellWakeElapsedMs = 0L;
+    private final ServingCellTracker mCellTracker = new ServingCellTracker();
+    private boolean mCellQueryRunning = false;
     private boolean mOutdoorStationary = false;
     private boolean mWifiStationary = false;
     private long mLastWifiReportedFixTimeMs = 0L;
@@ -348,6 +356,7 @@ public class GpsBeaconManager {
         // offline ticks own the alarm until the state change runs.
         if (isOffline()) return;
         maybeInjectXtra();
+        maybeCheckServingCell();
         if (!isAlignedSampleDue(heartbeatElapsedMs)) {
             // Conditions are re-checked at the next heartbeat; no wake-up for a heartbeat we would skip.
             cancelWake();
@@ -635,7 +644,7 @@ public class GpsBeaconManager {
     /**
      * PTT means the modem is awake: send queued fixes right away (at most once a minute). If GPS is in
      * indoor/cold-failure backoff on 4G, the user is actively operating the radio: reset the backoff and
-     * attempt a GPS fix now (throttled by a 2-minute cooldown).
+     * attempt a GPS fix now (throttled by a 15-minute cooldown).
      */
     public void onPttActivity() {
         if (!mStarted) return;
@@ -657,9 +666,7 @@ public class GpsBeaconManager {
 
             if (mFixInProgress || mConsecutiveColdFailures <= 0) return;
             if (isWifiConnected()) return;
-            if (mLastPttWakeElapsedMs > 0L && (now - mLastPttWakeElapsedMs) < PTT_WAKE_COOLDOWN_MS) {
-                return;
-            }
+            if (!backoffWakeAllowed(now, mLastPttWakeElapsedMs, PTT_WAKE_COOLDOWN_MS)) return;
             mLastPttWakeElapsedMs = now;
             Log.i(TAG, "PTT activity during GPS backoff (coldFailures=" + mConsecutiveColdFailures
                     + "); resetting backoff and starting GPS fix.");
@@ -670,6 +677,52 @@ public class GpsBeaconManager {
             }
             sampleNowIfAllowed("PTT");
         });
+    }
+
+    /** A PTT or cell-change reset of the GPS backoff is allowed once {@code cooldownMs} has passed since the last. */
+    static boolean backoffWakeAllowed(long nowMs, long lastWakeMs, long cooldownMs) {
+        return lastWakeMs <= 0L || nowMs - lastWakeMs >= cooldownMs;
+    }
+
+    /**
+     * Main thread, as a heartbeat goes out (modem awake). During a GPS backoff on cellular, look up the
+     * serving cell off the main thread; a new cell ends the backoff (see {@link ServingCellTracker}).
+     */
+    private void maybeCheckServingCell() {
+        if (mConsecutiveColdFailures <= 0 || mFixInProgress || mCellQueryRunning || isWifiConnected()) return;
+        if (!hasLocationPermission()) return;
+        TelephonyManager tm = (TelephonyManager) mContext.getSystemService(Context.TELEPHONY_SERVICE);
+        if (tm == null) return;
+        mCellQueryRunning = true;
+        AppExecutors.io().execute(() -> {
+            String cell = null;
+            try {
+                cell = ServingCellTracker.queryServingCell(tm);
+            } finally {
+                String result = cell;
+                mMainHandler.post(() -> {
+                    mCellQueryRunning = false;
+                    onServingCell(result);
+                });
+            }
+        });
+    }
+
+    /** Main thread: the serving cell looked up at a heartbeat during a GPS backoff. */
+    private void onServingCell(String cell) {
+        if (!mStarted || !mCellTracker.onServingCell(cell)) return;
+        if (mFixInProgress || mConsecutiveColdFailures <= 0 || isWifiConnected()) return;
+        long now = SystemClock.elapsedRealtime();
+        if (!backoffWakeAllowed(now, mLastCellWakeElapsedMs, CELL_WAKE_COOLDOWN_MS)) return;
+        mLastCellWakeElapsedMs = now;
+        Log.i(TAG, "Serving cell changed (likely moving, coldFailures=" + mConsecutiveColdFailures
+                + "); resetting backoff and starting GPS fix.");
+        mConsecutiveColdFailures = 0;
+        mConsecutiveNoSkyFailures = 0;
+        if (isEphemerisStale()) {
+            mLastXtraInjectionMs = NEVER;
+        }
+        sampleNowIfAllowed("cell change");
     }
 
     /** PTT heartbeat throttle: only with queued fixes, and at most once per {@link #PTT_PING_MIN_INTERVAL_MS}. */
@@ -752,11 +805,9 @@ public class GpsBeaconManager {
         if (mWifiStationary) {
             return STATIONARY_WIFI_DEEP_INTERVAL_MS;
         }
-        if (mConsecutiveNoSkyFailures >= INDOOR_NO_SKY_DEEP_THRESHOLD) {
-            return INDOOR_DEEP_BACKOFF_INTERVAL_MS;
-        }
-        if (mConsecutiveColdFailures > 0) {
-            return Math.min(COLD_BACKOFF_STEP_MS * mConsecutiveColdFailures, MAX_COLD_BACKOFF_INTERVAL_MS);
+        long backoff = failureBackoffMs(mConsecutiveColdFailures, mConsecutiveNoSkyFailures);
+        if (backoff > 0L) {
+            return backoff;
         }
         if (!mLatestIsCharging && mLatestBatteryPercent <= 20) {
             return LOW_BATTERY_INTERVAL_MS;
@@ -765,6 +816,17 @@ public class GpsBeaconManager {
             return STATIONARY_OUTDOOR_INTERVAL_MS;
         }
         return BEACON_INTERVAL_MS;
+    }
+
+    /** Wait after failed fixes: 5/10/15 min by cold failures, 30 min after two indoor (no-sky) ones; 0 if none. */
+    static long failureBackoffMs(int coldFailures, int noSkyFailures) {
+        if (noSkyFailures >= INDOOR_NO_SKY_DEEP_THRESHOLD) {
+            return INDOOR_DEEP_BACKOFF_INTERVAL_MS;
+        }
+        if (coldFailures > 0) {
+            return Math.min(COLD_BACKOFF_STEP_MS * coldFailures, MAX_COLD_BACKOFF_INTERVAL_MS);
+        }
+        return 0L;
     }
 
     private boolean hasLocationPermission() {
