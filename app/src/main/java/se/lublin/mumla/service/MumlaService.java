@@ -319,19 +319,14 @@ public class MumlaService extends HumlaService implements
                 if (user.getChannel() != null && user.getChannel().getId() >= 0) {
                     saveLastChannel(user.getChannel().getId());
                 }
-                boolean effectiveMuted = user.isSelfMuted() || user.isSelfDeafened();
-                if (effectiveMuted != mSettings.isMuted() || user.isSelfDeafened() != mSettings.isDeafened()) {
-                    mSettings.setMutedAndDeafened(user.isSelfMuted(), user.isSelfDeafened());
+                // A radio has no mute or deafen (removed: a stray key press silenced PTT with no sign of it).
+                // Undo one an older version or another client left on the server.
+                if (user.isSelfMuted() || user.isSelfDeafened()) {
+                    Log.i(TAG, "Self mute/deafen found on the server: clearing it");
+                    setSelfMuteDeafState(false, false);
                 }
                 if (mNotification != null) {
-                    String contentText;
-                    if (user.isSelfMuted() && user.isSelfDeafened())
-                        contentText = getString(R.string.status_notify_muted_and_deafened);
-                    else if (user.isSelfMuted())
-                        contentText = getString(R.string.status_notify_muted);
-                    else
-                        contentText = getString(R.string.connected);
-                    mNotification.setCustomContentText(contentText);
+                    mNotification.setCustomContentText(getString(R.string.connected));
                     mNotification.show();
                 }
             }
@@ -767,11 +762,6 @@ public class MumlaService extends HumlaService implements
             mIdlePocketLock.onUserActivity(); // joining a channel starts the idle count
         }
 
-        // Restore mute/deafen state
-        if (mSettings.isMuted() || mSettings.isDeafened()) {
-            setSelfMuteDeafState(mSettings.isMuted(), mSettings.isDeafened());
-        }
-
         // Ensure proximity lock is never left active (handset mode removed)
         setProximitySensorOn(false);
 
@@ -888,24 +878,6 @@ public class MumlaService extends HumlaService implements
         if (mReconnectNotification != null) {
             mReconnectNotification.hide();
             mReconnectNotification = null;
-        }
-    }
-
-    @Override
-    public void onMuteToggled() {
-        IUser user = getSessionUser();
-        if (isConnectionEstablished() && user != null) {
-            boolean muted = !user.isSelfMuted();
-            boolean deafened = user.isSelfDeafened() && muted;
-            setSelfMuteDeafState(muted, deafened);
-        }
-    }
-
-    @Override
-    public void onDeafenToggled() {
-        IUser user = getSessionUser();
-        if (isConnectionEstablished() && user != null) {
-            setSelfMuteDeafState(!user.isSelfDeafened(), !user.isSelfDeafened());
         }
     }
 

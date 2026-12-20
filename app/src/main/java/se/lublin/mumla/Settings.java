@@ -126,12 +126,6 @@ public class Settings {
     public static final String PREF_DISABLE_OPUS = "disableOpus";
     public static final Boolean DEFAULT_DISABLE_OPUS = false;
 
-    public static final String PREF_MUTED = "muted";
-    public static final Boolean DEFAULT_MUTED = false;
-
-    public static final String PREF_DEAFENED = "deafened";
-    public static final Boolean DEFAULT_DEAFENED = false;
-
     public static final String PREF_FIRST_RUN = "firstRun";
     public static final Boolean DEFAULT_FIRST_RUN = true;
 
@@ -383,24 +377,12 @@ public class Settings {
         preferences.edit().putBoolean(PREF_USE_TOR, false).apply();
     }
 
-    public boolean isMuted() {
-        return preferences.getBoolean(PREF_MUTED, DEFAULT_MUTED);
-    }
-
-    public boolean isDeafened() {
-        return preferences.getBoolean(PREF_DEAFENED, DEFAULT_DEAFENED);
-    }
-
     public boolean isFirstRun() {
         return preferences.getBoolean(PREF_FIRST_RUN, DEFAULT_FIRST_RUN);
     }
 
     public boolean shouldLoadExternalImages() {
         return preferences.getBoolean(PREF_LOAD_IMAGES, DEFAULT_LOAD_IMAGES);
-    }
-
-    public void setMutedAndDeafened(boolean muted, boolean deafened) {
-        preferences.edit().putBoolean(PREF_MUTED, muted || deafened).putBoolean(PREF_DEAFENED, deafened).apply();
     }
 
     public void setFirstRun(boolean run) {

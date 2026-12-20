@@ -51,8 +51,6 @@ import se.lublin.mumla.telemetry.TelemetryStore;
  */
 public class MumlaConnectionNotification {
     private static final String TAG = "MumlaConnNotif";
-    private static final String BROADCAST_MUTE = "b_mute";
-    private static final String BROADCAST_DEAFEN = "b_deafen";
     private static final String BROADCAST_CANCEL_RECONNECT = "b_fgs_cancel_reconnect";
 
     private final Service mService;
@@ -73,11 +71,7 @@ public class MumlaConnectionNotification {
         public void onReceive(Context context, Intent intent) {
             if (intent == null || intent.getAction() == null) return;
             String action = intent.getAction();
-            if (BROADCAST_MUTE.equals(action)) {
-                mListener.onMuteToggled();
-            } else if (BROADCAST_DEAFEN.equals(action)) {
-                mListener.onDeafenToggled();
-            } else if (BROADCAST_CANCEL_RECONNECT.equals(action)) {
+            if (BROADCAST_CANCEL_RECONNECT.equals(action)) {
                 mListener.onCancelReconnect();
             }
         }
@@ -142,8 +136,6 @@ public class MumlaConnectionNotification {
 
         if (!mReceiverRegistered) {
             IntentFilter filter = new IntentFilter();
-            filter.addAction(BROADCAST_DEAFEN);
-            filter.addAction(BROADCAST_MUTE);
             filter.addAction(BROADCAST_CANCEL_RECONNECT);
             try {
                 ContextCompat.registerReceiver(mService, mNotificationReceiver, filter,
@@ -221,18 +213,6 @@ public class MumlaConnectionNotification {
             builder.addAction(R.drawable.ic_action_delete_dark,
                     mService.getString(R.string.cancel_reconnect),
                     PendingIntent.getBroadcast(mService, 3, cancelIntent, FLAG_CANCEL_CURRENT | FLAG_IMMUTABLE));
-        } else if (mActionsShown) {
-            Intent muteIntent = new Intent(BROADCAST_MUTE);
-            muteIntent.setPackage(mService.getPackageName());
-            Intent deafenIntent = new Intent(BROADCAST_DEAFEN);
-            deafenIntent.setPackage(mService.getPackageName());
-
-            builder.addAction(R.drawable.ic_action_microphone,
-                    mService.getString(R.string.mute), PendingIntent.getBroadcast(mService, 1,
-                            muteIntent, FLAG_CANCEL_CURRENT | FLAG_IMMUTABLE));
-            builder.addAction(R.drawable.ic_action_audio,
-                    mService.getString(R.string.deafen), PendingIntent.getBroadcast(mService, 2,
-                            deafenIntent, FLAG_CANCEL_CURRENT | FLAG_IMMUTABLE));
         }
 
         Intent channelListIntent = new Intent(mService, MumlaActivity.class);
@@ -317,8 +297,6 @@ public class MumlaConnectionNotification {
     }
 
     public interface OnActionListener {
-        void onMuteToggled();
-        void onDeafenToggled();
         default void onCancelReconnect() {}
     }
 }

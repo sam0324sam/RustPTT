@@ -25,8 +25,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.content.res.TypedArray;
-import android.graphics.PorterDuff;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -308,33 +306,10 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
             return;
         }
 
-        MenuItem muteItem = menu.findItem(R.id.menu_mute_button);
-        MenuItem deafenItem = menu.findItem(R.id.menu_deafen_button);
-
+        // No mute or deafen buttons: a radio never needs them, and a stray key press silenced PTT.
         if (getService() != null && getService().isConnected()) {
             try {
                 IHumlaSession session = getService().HumlaSession();
-                TypedArray ta = getActivity().getTheme().obtainStyledAttributes(
-                        new int[]{android.R.attr.textColorPrimaryInverse});
-                int foregroundColor;
-                try {
-                    foregroundColor = ta.getColor(0, -1);
-                } finally {
-                    ta.recycle();
-                }
-
-                IUser self = session.getSessionUser();
-                if (self != null && muteItem != null && deafenItem != null) {
-                    muteItem.setIcon(self.isSelfMuted() ? R.drawable.ic_action_microphone_muted : R.drawable.ic_action_microphone);
-                    deafenItem.setIcon(self.isSelfDeafened() ? R.drawable.ic_action_audio_muted : R.drawable.ic_action_audio);
-                    if (muteItem.getIcon() != null) {
-                        muteItem.getIcon().mutate().setColorFilter(foregroundColor, PorterDuff.Mode.MULTIPLY);
-                    }
-                    if (deafenItem.getIcon() != null) {
-                        deafenItem.getIcon().mutate().setColorFilter(foregroundColor, PorterDuff.Mode.MULTIPLY);
-                    }
-                }
-
                 MenuItem bluetoothItem = menu.findItem(R.id.menu_bluetooth);
                 if (bluetoothItem != null) {
                     bluetoothItem.setChecked(session.usingBluetoothSco());
@@ -359,29 +334,7 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
         try {
             IHumlaSession session = getService().HumlaSession();
             int itemId = item.getItemId();
-            if (itemId == R.id.menu_mute_button) {
-                IUser self = session.getSessionUser();
-                if (self != null) {
-                    boolean muted = !self.isSelfMuted();
-                    boolean deafened = self.isSelfDeafened();
-                    deafened &= muted; // Undeafen if mute is off
-                    session.setSelfMuteDeafState(muted, deafened);
-                }
-                if (getActivity() != null) {
-                    getActivity().supportInvalidateOptionsMenu();
-                }
-                return true;
-            } else if (itemId == R.id.menu_deafen_button) {
-                IUser self = session.getSessionUser();
-                if (self != null) {
-                    boolean deafened = !self.isSelfDeafened();
-                    session.setSelfMuteDeafState(deafened, deafened);
-                }
-                if (getActivity() != null) {
-                    getActivity().supportInvalidateOptionsMenu();
-                }
-                return true;
-            } else if (itemId == R.id.menu_bluetooth) {
+            if (itemId == R.id.menu_bluetooth) {
                 item.setChecked(!item.isChecked());
                 if (item.isChecked()) {
                     session.enableBluetoothSco();
