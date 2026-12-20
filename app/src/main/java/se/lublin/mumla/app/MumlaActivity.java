@@ -37,7 +37,6 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewTreeObserver;
-import android.view.WindowManager;
 import android.widget.AdapterView;
 import android.widget.EditText;
 import android.widget.ListView;
@@ -552,14 +551,8 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         }
 
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true);
-            setTurnScreenOn(true);
-        } else {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                    | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
-        }
+        // No show-when-locked / turn-screen-on: a locked phone stays locked (no PTT on the lock
+        // screen), and the radios have no keyguard to show over.
     }
 
     @Override
@@ -634,6 +627,15 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         mDrawerToggle.syncState();
     }
 
+    /** Every key press and touch delivered to this activity restarts the idle pocket-lock count. */
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        if (mService != null) {
+            mService.notifyUserActivity();
+        }
+    }
+
     @Override
     protected void onResumeFragments() {
         super.onResumeFragments();
@@ -647,6 +649,9 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     @Override
     protected void onResume() {
         super.onResume();
+        if (mService != null) {
+            mService.notifyUserActivity(); // back from the pocket lock or another app
+        }
         TelemetryStore.getInstance(this).startMainLooperWatchdog();
         scheduleBackgroundStartupSync(false);
         Intent connectIntent = new Intent(this, MumlaService.class);
@@ -750,6 +755,10 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        // Some branches below consume the key before super (and so onUserInteraction) sees it.
+        if (event.getAction() == KeyEvent.ACTION_DOWN && mService != null) {
+            mService.notifyUserActivity();
+        }
         if (PocketLockActivity.isLockedOrRecentlyUnlocked()) {
             int code = event.getKeyCode();
             if (code == KeyEvent.KEYCODE_F4 || code == 134 ||

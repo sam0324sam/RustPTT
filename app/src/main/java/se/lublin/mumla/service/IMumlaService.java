@@ -23,4 +23,7 @@ public interface IMumlaService extends IHumlaService {
     void clearMessageLog();
 
     void setSuppressNotifications(boolean suppressNotifications);
+
+    /** A key press or touch in the app: restarts the idle pocket-lock count (radio only). */
+    void notifyUserActivity();
 }

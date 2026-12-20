@@ -45,6 +45,20 @@
     </PreferenceCategory>
 
     <PreferenceCategory
+        android:title="@string/pref_idle_lock_title"
+        app:iconSpaceReserved="false">
+
+        <ListPreference
+            android:defaultValue="3"
+            android:entries="@array/idlePocketLockNames"
+            android:entryValues="@array/idlePocketLockValues"
+            android:key="idle_pocket_lock_minutes"
+            android:title="@string/pref_idle_pocket_lock"
+            android:summary="@string/pref_idle_pocket_lock_sum"
+            app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory
         android:title="@string/pref_timezone_guardian_title"
         app:iconSpaceReserved="false">
 

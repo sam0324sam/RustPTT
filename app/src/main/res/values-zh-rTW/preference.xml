@@ -103,4 +103,14 @@
     <string name="pref_auto_timezone_sum">開機連網與每小時自動透過 IP 偵測所在國家時區，防止走時變為 GMT+0。</string>
     <string name="pref_manual_timezone">強制覆蓋 / 備用時區</string>
     <string name="pref_manual_timezone_sum">當關閉自動偵測或無網路時，每小時強制將系統時區覆蓋為此設定。</string>
+    <string name="pref_idle_lock_title">螢幕鎖定</string>
+    <string name="pref_idle_pocket_lock">閒置自動口袋鎖</string>
+    <string name="pref_idle_pocket_lock_sum">僅對講機：在頻道內這段時間沒按任何鍵就自動鎖住按鍵（別人講話不算），解鎖方式不變。目前：%s</string>
+    <string-array name="idlePocketLockNames">
+        <item>關閉</item>
+        <item>1 分鐘</item>
+        <item>3 分鐘</item>
+        <item>5 分鐘</item>
+        <item>10 分鐘</item>
+    </string-array>
 </resources>

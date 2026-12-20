@@ -173,6 +173,10 @@ public class Settings {
     public static final String PREF_AUTO_TIMEZONE = "auto_timezone";
     public static final boolean DEFAULT_AUTO_TIMEZONE = true;
 
+    /** Radio only: minutes in a channel with no key pressed before the pocket lock turns on; "0" = off. */
+    public static final String PREF_IDLE_POCKET_LOCK = "idle_pocket_lock_minutes";
+    public static final String DEFAULT_IDLE_POCKET_LOCK = "3";
+
     public static final String PREF_MANUAL_TIMEZONE = "manual_timezone";
     public static final String DEFAULT_MANUAL_TIMEZONE = "Asia/Taipei";
 
@@ -474,6 +478,10 @@ public class Settings {
 
     public void setAutoTimezoneEnabled(boolean enabled) {
         preferences.edit().putBoolean(PREF_AUTO_TIMEZONE, enabled).apply();
+    }
+
+    public String getIdlePocketLockRaw() {
+        return preferences.getString(PREF_IDLE_POCKET_LOCK, DEFAULT_IDLE_POCKET_LOCK);
     }
 
     public String getManualTimezone() {

@@ -127,6 +127,8 @@ public class MumlaService extends HumlaService implements
     private BroadcastReceiver mTalkReceiver;
     private PttSoundManager mPttSoundManager;
     private Handler mUiHandler;
+    private IdlePocketLock mIdlePocketLock;
+    private BroadcastReceiver mScreenOnReceiver;
     private long mLastIncomingVoiceEndTime = 0;
     private long mLastBusyToastTime = 0;
     private volatile long mLastLocalSoundEndTime = 0;
@@ -237,6 +239,9 @@ public class MumlaService extends HumlaService implements
         @Override
         public void onDisconnected(HumlaException e) {
             mActiveRemoteSpeakers.clear();
+            if (mIdlePocketLock != null) {
+                mIdlePocketLock.reschedule(); // not in a channel any more: disarms
+            }
             detachMapState();
             stopTalkingAndCleanup();
             updateHardwareLed(true);
@@ -438,6 +443,7 @@ public class MumlaService extends HumlaService implements
         mPTTSoundEnabled = mSettings.isPttSoundEnabled();
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(this);
         preferences.registerOnSharedPreferenceChangeListener(this);
+        startIdlePocketLock();
 
         mMessageNotification = new MumlaMessageNotification(MumlaService.this);
         mPttDebouncer = new PttEventDebouncer();
@@ -595,6 +601,7 @@ public class MumlaService extends HumlaService implements
 
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(this);
         preferences.unregisterOnSharedPreferenceChangeListener(this);
+        stopIdlePocketLock();
         if (mTalkReceiver != null) {
             try {
                 unregisterReceiver(mTalkReceiver);
@@ -692,6 +699,10 @@ public class MumlaService extends HumlaService implements
             }
         } catch (Exception ignored) {}
 
+        if (mIdlePocketLock != null) {
+            mIdlePocketLock.onUserActivity(); // joining a channel starts the idle count
+        }
+
         // Restore mute/deafen state
         if (mSettings.isMuted() || mSettings.isDeafened()) {
             setSelfMuteDeafState(mSettings.isMuted(), mSettings.isDeafened());
@@ -737,6 +748,11 @@ public class MumlaService extends HumlaService implements
         Bundle changedExtras = new Bundle();
         boolean requiresReconnect = false;
         switch (key) {
+            case Settings.PREF_IDLE_POCKET_LOCK:
+                if (mIdlePocketLock != null) {
+                    mIdlePocketLock.onUserActivity(); // the new time counts from now
+                }
+                break;
             case Settings.PREF_AMPLITUDE_BOOST:
                 changedExtras.putFloat(EXTRAS_AMPLITUDE_BOOST,
                         mSettings.getAmplitudeBoostMultiplier());
@@ -1025,6 +1041,7 @@ public class MumlaService extends HumlaService implements
 
     @Override
     public void onTalkKeyDown() {
+        notifyUserActivity();
         long pttStartMs = SystemClock.elapsedRealtime();
         Log.d(TAG, "onTalkKeyDown triggered");
 
@@ -1108,6 +1125,7 @@ public class MumlaService extends HumlaService implements
 
     @Override
     public void onTalkKeyUp() {
+        notifyUserActivity();
         Log.d(TAG, "onTalkKeyUp triggered");
         boolean wasActive = isTalking() || mPendingPermitTx;
         stopTalkingAndCleanup();
@@ -1254,11 +1272,50 @@ public class MumlaService extends HumlaService implements
         }
     }
 
+    /** A key press, touch or PTT: restarts the idle pocket-lock count. Any thread. */
+    @Override
+    public void notifyUserActivity() {
+        if (mIdlePocketLock != null) {
+            mIdlePocketLock.onUserActivity();
+        }
+    }
+
+    private void startIdlePocketLock() {
+        mIdlePocketLock = new IdlePocketLock(mUiHandler, new IdlePocketLock.Host() {
+            @Override public boolean isRadio() { return DeviceRole.current(MumlaService.this) == DeviceRole.RADIO; }
+            @Override public boolean isInChannel() { return MumlaService.this.isInChannel(); }
+            @Override public boolean isPocketLocked() { return PocketLockActivity.isLocked(); }
+            @Override public int idleLockMinutes() { return IdlePocketLock.parseMinutes(mSettings.getIdlePocketLockRaw()); }
+            @Override public void lock() { triggerPocketLock(); }
+        });
+        mScreenOnReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (mIdlePocketLock != null) {
+                    mIdlePocketLock.onScreenOn();
+                }
+            }
+        };
+        // A system broadcast: registering it needs no export flag on any API level.
+        registerReceiver(mScreenOnReceiver, new IntentFilter(Intent.ACTION_SCREEN_ON));
+    }
+
+    private void stopIdlePocketLock() {
+        if (mIdlePocketLock != null) {
+            mIdlePocketLock.stop();
+            mIdlePocketLock = null;
+        }
+        if (mScreenOnReceiver != null) {
+            try { unregisterReceiver(mScreenOnReceiver); } catch (IllegalArgumentException ignored) {}
+            mScreenOnReceiver = null;
+        }
+    }
+
     public synchronized void triggerPocketLock() {
         if (PocketLockActivity.isLocked()) {
             return;
         }
-        Log.i(TAG, "F4 / Volume-Down Long Press -> Triggering Pocket Lock Mode");
+        Log.i(TAG, "Triggering Pocket Lock Mode");
         acquireToneWakeLock(800);
 
         if (mPttSoundManager != null) {

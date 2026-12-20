@@ -130,4 +130,14 @@
     <string name="pref_auto_timezone_sum">Automatically sync device timezone based on network IP on startup and every hour.</string>
     <string name="pref_manual_timezone">Forced / Fallback timezone</string>
     <string name="pref_manual_timezone_sum">Timezone to enforce every hour when auto-detect is disabled or network is unavailable.</string>
+    <string name="pref_idle_lock_title">Screen lock</string>
+    <string name="pref_idle_pocket_lock">Auto pocket lock when idle</string>
+    <string name="pref_idle_pocket_lock_sum">Radio only: lock the keys after this long in a channel with no key pressed (others talking does not count). Unlock as usual. Current: %s</string>
+    <string-array name="idlePocketLockNames">
+        <item>Off</item>
+        <item>1 minute</item>
+        <item>3 minutes</item>
+        <item>5 minutes</item>
+        <item>10 minutes</item>
+    </string-array>
 </resources>
