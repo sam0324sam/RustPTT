@@ -2,6 +2,8 @@ package se.lublin.mumla.util;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.util.Log;
 import android.widget.Toast;
@@ -287,8 +289,17 @@ public final class AppUpdaterManager {
 
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            // A fresh installer task every time. Without CLEAR_TASK the installer task of the previous update
+            // (its "App installed" screen never closed) is reused and grows, and its new screen can lose the
+            // read grant: "Permission Denial ... requires grantUriPermission()", seen on a G393.
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            // Grant the installer itself too, so reading the APK does not hang on one activity's grant.
+            for (ResolveInfo ri : context.getPackageManager()
+                    .queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)) {
+                context.grantUriPermission(ri.activityInfo.packageName, apkUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
             context.startActivity(intent);
         } catch (Exception e) {
             Log.e(TAG, "Failed to launch APK installer", e);
