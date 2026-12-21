@@ -42,7 +42,12 @@ import org.minidns.dnsserverlookup.android21.AndroidUsingLinkProperties;
 
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import se.lublin.humla.audio.AudioOutput;
 import se.lublin.humla.audio.BluetoothScoReceiver;
@@ -1035,6 +1040,31 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
      * @return true if a reconnect is required for changes to take effect.
      * @see se.lublin.humla.HumlaService
      */
+    /**
+     * Extras whose change needs the AudioHandler rebuilt. The detection threshold is not one:
+     * it is applied live to the shared ActivityInputMode.
+     */
+    private static final Set<String> AUDIO_EXTRAS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            EXTRAS_AMPLITUDE_BOOST,
+            EXTRAS_TRANSMIT_MODE,
+            EXTRAS_INPUT_RATE,
+            EXTRAS_INPUT_QUALITY,
+            EXTRAS_AUDIO_SOURCE,
+            EXTRAS_AUDIO_STREAM,
+            EXTRAS_FRAMES_PER_PACKET,
+            EXTRAS_HALF_DUPLEX,
+            EXTRAS_ENABLE_PREPROCESSOR,
+            EXTRAS_ECHO_CANCELLATION_METHOD)));
+
+    /** Whether any of the given extras keys needs the audio subsystem rebuilt. */
+    static boolean touchesAudio(Collection<String> keys) {
+        if (keys == null) return false;
+        for (String key : keys) {
+            if (AUDIO_EXTRAS.contains(key)) return true;
+        }
+        return false;
+    }
+
     public boolean configureExtras(Bundle extras) throws AudioException {
         boolean reconnectNeeded = false;
         if (extras.containsKey(EXTRAS_SERVER)) {
@@ -1134,7 +1164,12 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             reconnectNeeded = true;
         }
         if (extras.containsKey(EXTRAS_RUSTPTT_ROLE)) {
-            mRustpttRole = extras.getInt(EXTRAS_RUSTPTT_ROLE, 0);
+            int role = extras.getInt(EXTRAS_RUSTPTT_ROLE, 0);
+            if (role != mRustpttRole) {
+                mRustpttRole = role;
+                // The role is only announced on Authenticate.
+                reconnectNeeded = true;
+            }
         }
         if (extras.containsKey(EXTRAS_HALF_DUPLEX)) {
             mHalfDuplexPref = extras.getBoolean(EXTRAS_HALF_DUPLEX);
@@ -1156,8 +1191,9 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             mAudioBuilder.setEchoCancellationMethod(extras.getString(EXTRAS_ECHO_CANCELLATION_METHOD));
         }
 
-        // Reload audio subsystem if initialized
-        if (mAudioHandler != null && mAudioHandler.isInitialized()) {
+        // Reload audio subsystem if initialized and an audio setting changed; rebuilding it
+        // for any other key would cut off voice that is playing.
+        if (touchesAudio(extras.keySet()) && mAudioHandler != null && mAudioHandler.isInitialized()) {
             createAudioHandler();
             Log.i(TAG, "Audio subsystem reloaded after settings change.");
         }
