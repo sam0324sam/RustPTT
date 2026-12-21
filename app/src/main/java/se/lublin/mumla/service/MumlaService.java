@@ -28,6 +28,7 @@ import android.media.AudioManager;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -45,6 +46,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -136,10 +138,18 @@ public class MumlaService extends HumlaService implements
     private BroadcastReceiver mTalkReceiver;
     private PttSoundManager mPttSoundManager;
     private Handler mUiHandler;
+    /**
+     * The PTT state machine runs here, not on the main looper: a screen wake or a busy UI can
+     * block the main thread for ~100 ms right when a press is granted and its TX gate opens.
+     * Owns mPendingPermitTx, the permit gate times, the liveness probe sequence, the debouncer
+     * decisions, the key pre-warm state and the PTT timers (TOT, gate fallback).
+     */
+    private HandlerThread mPttThread;
+    private Handler mPttHandler;
     private IdlePocketLock mIdlePocketLock;
     private BroadcastReceiver mScreenOnReceiver;
-    private long mLastIncomingVoiceEndTime = 0;
-    private long mLastBusyToastTime = 0;
+    private volatile long mLastIncomingVoiceEndTime = 0;
+    private volatile long mLastBusyToastTime = 0;
     private volatile long mLastLocalSoundEndTime = 0;
     private boolean mPttWatchdogHeld = false;
 
@@ -185,29 +195,42 @@ public class MumlaService extends HumlaService implements
     /** Local-sound guard for the native permit tone: 50 ms tone + 100 ms drain tail + margin. */
     private static final long PERMIT_TONE_LOCAL_SOUND_MS = 230L;
     /**
-     * With a pre-warmed mic the TX gate opens when the native permit tone leaves the speaker
-     * (onPermitToneAcousticEnd); if that report never comes, it opens this long after the grant.
+     * With a gated mic the TX gate is the permit tone's acoustic end as the output reports it
+     * (onPermitToneAcousticEnd). If no report has come this long after the tone was queued, the
+     * gate is estimated from the queue time instead (see {@link #PERMIT_TONE_FALLBACK_LATENCY_MS}).
      */
-    private static final long PERMIT_GATE_MAX_WAIT_MS = 250L;
+    private static final long PERMIT_TONE_END_REPORT_MAX_WAIT_MS = 400L;
     /**
-     * Added to the tone's acoustic end before the gate opens: the speaker cone and small-room
-     * echoes ring for a few ms after the last sample, which the mic beside it would pick up.
+     * Output latency assumed by that estimate. Deliberately short: a gate that opens a few ms
+     * early lets at most the tail of the beep into TX, while one that opens late would cut the
+     * first word. Encoding starts at the gate's capture time whenever the decision arrives.
      */
-    private static final long PERMIT_TONE_ACOUSTIC_TAIL_MS = 10L;
-    /** {@link System#nanoTime()} at which the pending gate opens, or 0 for "when it fires". */
+    private static final long PERMIT_TONE_FALLBACK_LATENCY_MS = 10L;
+    /**
+     * Added to the tone's acoustic end before the gate opens. Zero on purpose: a person needs
+     * at least ~150 ms after hearing a 50 ms beep before speech starts, so opening right at the
+     * measured end (or a little early) loses nothing, while any margin here risks the first
+     * syllable of a fast talker if the measurement runs late.
+     */
+    private static final long PERMIT_TONE_ACOUSTIC_TAIL_MS = 0L;
+    /** PTT thread: {@link System#nanoTime()} of the gate, or 0 for "estimate when it fires". */
     private long mPermitGateNanos = 0L;
     private long mPermitGrantNanos = 0L;
+    /** PTT thread: when this press's permit tone went into the mixer, or 0. */
+    private long mPermitToneQueuedNanos = 0L;
     private static final long LED_BUSY_FLASH_MS = 500L;
     private static final long LED_KEY_RESYNC_MS = 80L;
-    private boolean mPendingPermitTx = false;
+    /** Written on the PTT thread; read by the LED and floor logic on the main thread too. */
+    private volatile boolean mPendingPermitTx = false;
     /**
      * UDP voice to a dead server fails silently, so every granted press also checks the server
      * answers; no answer within this time plays the server-down tone and reconnects.
      */
     private static final long PTT_LIVENESS_TIMEOUT_MS = 2_000L;
-    /** Only the latest press's probe counts; main thread only. */
+    /** Only the latest press's probe counts; PTT thread only. */
     private long mLivenessProbeSeq = 0L;
-    private final Set<Integer> mActiveRemoteSpeakers = new HashSet<>();
+    /** Main thread writes (talk-state callbacks); the PTT thread reads it for floor checks. */
+    private final Set<Integer> mActiveRemoteSpeakers = ConcurrentHashMap.newKeySet();
     private volatile boolean mLowBatteryLedActive = false;
     private volatile long mLedBusyUntilMs = 0L;
     private final Runnable mLedResyncRunnable = () -> updateHardwareLed(true);
@@ -233,18 +256,30 @@ public class MumlaService extends HumlaService implements
             disarmPttCapture();
             return;
         }
-        long gateNanos = mPermitGateNanos != 0L ? mPermitGateNanos : System.nanoTime();
         long nowNanos = System.nanoTime();
+        long gateNanos;
+        String source;
+        if (mPermitGateNanos != 0L) {
+            gateNanos = mPermitGateNanos;
+            source = "tone end";
+        } else if (mPermitToneQueuedNanos != 0L) {
+            gateNanos = mPermitToneQueuedNanos + (se.lublin.humla.audio.NativeAudio.PERMIT_TONE_DURATION_MS
+                    + PERMIT_TONE_FALLBACK_LATENCY_MS) * 1_000_000L;
+            source = "timer";
+        } else {
+            gateNanos = nowNanos;
+            source = "guard";
+        }
         Log.i("MumlaPttDiag", "TX gate opens " + (gateNanos - mPermitGrantNanos) / 1_000_000L
-                + " ms after the grant (" + (mPermitGateNanos != 0L ? "tone end" : "timer")
+                + " ms after the grant (" + source
                 + ", talk-on " + (nowNanos - mPermitGrantNanos) / 1_000_000L + " ms after the grant)");
-        openTxGate(gateNanos);
+        openTxGate(gateNanos, source);
         if (!mPttWatchdogHeld) {
             mPttWatchdogHeld = true;
             TelemetryStore.getInstance(this).startMainLooperWatchdog();
         }
-        mUiHandler.removeCallbacks(mTotRunnable);
-        mUiHandler.postDelayed(mTotRunnable, TOT_TIMEOUT_MS);
+        mPttHandler.removeCallbacks(mTotRunnable);
+        mPttHandler.postDelayed(mTotRunnable, TOT_TIMEOUT_MS);
     };
 
     private final HumlaObserver mObserver = new HumlaObserver() {
@@ -294,7 +329,7 @@ public class MumlaService extends HumlaService implements
                 mIdlePocketLock.reschedule(); // not in a channel any more: disarms
             }
             detachMapState();
-            stopTalkingAndCleanup();
+            runOnPtt(MumlaService.this::stopTalkingAndCleanup);
             updateHardwareLed(true);
             // Keeps GPS sampling (GPS only, queued) while auto-reconnecting; stops it when logged out.
             GpsBeaconManager.getInstance(MumlaService.this).onConnectionStateChanged();
@@ -425,20 +460,24 @@ public class MumlaService extends HumlaService implements
                         // Someone else is speaking in our channel -> yield floor immediately!
                         // Incoming start/end signaling tones are synthesized directly in Rust RxMixerEngine.
                         mActiveRemoteSpeakers.add(user.getSession());
-                        if (isTalking() || mPendingPermitTx) {
-                            Log.w(TAG, "Floor conflict detected! Yielding floor to remote user: " + user.getName());
-                            TelemetryStore telemetry = TelemetryStore.getInstance(MumlaService.this);
-                            telemetry.incrementCounter("ptt_floor_yield_total");
-                            telemetry.recordEvent("PTT-303", user.getSession(), 0);
-                            stopTalkingAndCleanup();
-                            if (mPttSoundManager != null) {
-                                mPttSoundManager.playBusyTone();
+                        final int remoteSession = user.getSession();
+                        final String remoteName = user.getName();
+                        runOnPtt(() -> {
+                            if (isTalking() || mPendingPermitTx) {
+                                Log.w(TAG, "Floor conflict detected! Yielding floor to remote user: " + remoteName);
+                                TelemetryStore telemetry = TelemetryStore.getInstance(MumlaService.this);
+                                telemetry.incrementCounter("ptt_floor_yield_total");
+                                telemetry.recordEvent("PTT-303", remoteSession, 0);
+                                stopTalkingAndCleanup();
+                                if (mPttSoundManager != null) {
+                                    mPttSoundManager.playBusyTone();
+                                }
+                                triggerBusyLed();
+                                showFloorBusyToast("搶MIC失敗，頻道已被佔用");
+                            } else {
+                                updateHardwareLed(false);
                             }
-                            triggerBusyLed();
-                            showFloorBusyToast("搶MIC失敗，頻道已被佔用");
-                        } else {
-                            updateHardwareLed(false);
-                        }
+                        });
                     } else {
                         // Remote speaker stopped speaking -> record floor release cooldown; Rust RxMixerEngine plays the roger beep.
                         mLastIncomingVoiceEndTime = SystemClock.elapsedRealtime();
@@ -526,6 +565,9 @@ public class MumlaService extends HumlaService implements
     public void onCreate() {
         super.onCreate();
         mUiHandler = new Handler(Looper.getMainLooper());
+        mPttThread = new HandlerThread("MumlaPtt", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
+        mPttThread.start();
+        mPttHandler = new Handler(mPttThread.getLooper());
         TelemetryStore.getInstance(this).markSessionAlive(BuildConfig.GIT_SHA);
         registerObserver(mObserver);
 
@@ -576,7 +618,7 @@ public class MumlaService extends HumlaService implements
         sInstance = this;
         initBatteryMonitoring();
 
-        mHardwareKeyBridge = new HardwareKeyBridge(this, mUiHandler, new HardwareKeyBridge.Callback() {
+        mHardwareKeyBridge = new HardwareKeyBridge(this, mUiHandler, mPttHandler, new HardwareKeyBridge.Callback() {
             @Override
             public void onPttDown(@NonNull PttEventDebouncer.Source source) {
                 onPttDownFromSource(source);
@@ -663,7 +705,11 @@ public class MumlaService extends HumlaService implements
             mHardwareKeyBridge.stop();
             mHardwareKeyBridge = null;
         }
-        stopTalkingAndCleanup();
+        runOnPtt(this::stopTalkingAndCleanup);
+        if (mPttThread != null) {
+            // Runs the cleanup above first, then ends the thread (pending timers are dropped).
+            mPttThread.quitSafely();
+        }
         se.lublin.humla.audio.NativeAudio.setHardwareLedState(
                 se.lublin.humla.audio.NativeAudio.LED_OFF, true);
         setProximitySensorOn(false);
@@ -812,7 +858,7 @@ public class MumlaService extends HumlaService implements
 
     @Override
     public void onConnectionDisconnected(HumlaException e) {
-        stopTalkingAndCleanup();
+        runOnPtt(this::stopTalkingAndCleanup);
         super.onConnectionDisconnected(e);
         AppUpdaterManager.onDisconnected();
         logUploader().onDisconnected();
@@ -1084,6 +1130,10 @@ public class MumlaService extends HumlaService implements
      * Deduplicates dual-path triggers within 80ms to eliminate double busy tones and state races.
      */
     public void onPttDownFromSource(@NonNull PttEventDebouncer.Source source) {
+        runOnPtt(() -> pttDownFromSource(source));
+    }
+
+    private void pttDownFromSource(@NonNull PttEventDebouncer.Source source) {
         if (mPttDebouncer != null && !mPttDebouncer.shouldAcceptDown(source)) {
             TelemetryStore telemetry = TelemetryStore.getInstance(this);
             telemetry.incrementCounter("ptt_duplicate_deduped_total");
@@ -1098,6 +1148,10 @@ public class MumlaService extends HumlaService implements
      * Source-aware entry point for hardware PTT UP events (BroadcastReceiver & Logcat bridge).
      */
     public void onPttUpFromSource(@NonNull PttEventDebouncer.Source source) {
+        runOnPtt(() -> pttUpFromSource(source));
+    }
+
+    private void pttUpFromSource(@NonNull PttEventDebouncer.Source source) {
         if (mPttDebouncer != null && !mPttDebouncer.shouldAcceptUp(source)) {
             TelemetryStore telemetry = TelemetryStore.getInstance(this);
             telemetry.incrementCounter("ptt_duplicate_deduped_total");
@@ -1129,15 +1183,30 @@ public class MumlaService extends HumlaService implements
         }
         Log.i("MumlaPttDiag", "key pre-warm: PTT key line seen; speaker "
                 + (primed ? "primed" : "not primed (no native output)"));
-        if (mUiHandler != null) {
-            mUiHandler.removeCallbacks(mPttKeyPrewarmTimeout);
-            mUiHandler.postDelayed(mPttKeyPrewarmTimeout, PttKeyPrewarm.PREWARM_TIMEOUT_MS);
+        mPttHandler.removeCallbacks(mPttKeyPrewarmTimeout);
+        mPttHandler.postDelayed(mPttKeyPrewarmTimeout, PttKeyPrewarm.PREWARM_TIMEOUT_MS);
+    }
+
+    /** Runs {@code r} on the PTT thread (inline if already there). */
+    private void runOnPtt(Runnable r) {
+        Handler h = mPttHandler;
+        if (h == null || Looper.myLooper() == h.getLooper()) {
+            r.run();
+        } else {
+            h.post(r);
         }
     }
 
     @Override
     public void onTalkKeyDown() {
-        notifyUserActivity();
+        final long pressNanos = System.nanoTime();
+        runOnPtt(() -> talkKeyDown(pressNanos));
+    }
+
+    private void talkKeyDown(long pressNanos) {
+        if (mUiHandler != null) {
+            mUiHandler.post(this::notifyUserActivity);
+        }
         long pttStartMs = SystemClock.elapsedRealtime();
         Log.d(TAG, "onTalkKeyDown triggered");
         long prewarmLead = mPttKeyPrewarm.onPress(pttStartMs);
@@ -1190,7 +1259,7 @@ public class MumlaService extends HumlaService implements
         if (isTalking() || mPendingPermitTx) {
             return;
         }
-        grantTalkPermit(pttStartMs);
+        grantTalkPermit(pttStartMs, pressNanos);
         startPttLivenessProbe();
     }
 
@@ -1200,7 +1269,7 @@ public class MumlaService extends HumlaService implements
         Log.i(TAG, "PTT liveness probe: last server data "
                 + (sinceServerMs == Long.MAX_VALUE ? "unknown" : sinceServerMs + " ms ago"));
         probeServerLiveness(PTT_LIVENESS_TIMEOUT_MS,
-                (alive, elapsedMs) -> AppExecutors.mainHandler().post(
+                (alive, elapsedMs) -> mPttHandler.post(
                         () -> onPttLivenessResult(seq, alive, elapsedMs)));
     }
 
@@ -1218,6 +1287,8 @@ public class MumlaService extends HumlaService implements
         telemetry.incrementCounter("ptt_server_down_total");
         Log.w(TAG, "PTT liveness probe: no answer from the server after " + elapsedMs
                 + " ms; playing the server-down tone and reconnecting now");
+        // Voice held back for a dead server would only arrive stale.
+        dropQueuedVoice();
         if (mPttSoundManager != null) {
             mPttSoundManager.stopAllActiveTones();
             mPttSoundManager.playServerDownTone();
@@ -1227,7 +1298,7 @@ public class MumlaService extends HumlaService implements
     }
 
     /** Plays the permit tone and opens the mic after its guard (step 3 of onTalkKeyDown). */
-    private void grantTalkPermit(long pttStartMs) {
+    private void grantTalkPermit(long pttStartMs, long pressNanos) {
         TelemetryStore telemetry = TelemetryStore.getInstance(this);
         if (mVoiceAnnouncementPlayer != null) {
             mVoiceAnnouncementPlayer.stop();
@@ -1243,7 +1314,8 @@ public class MumlaService extends HumlaService implements
         // the pre-warmed mic drops everything captured before that; the Java tone keeps a guard.
         mPermitGrantNanos = System.nanoTime();
         mPermitGateNanos = 0L;
-        int arm = armPttCapture();
+        mPermitToneQueuedNanos = 0L;
+        int arm = armPttCapture(pressNanos);
         boolean playedNative = (arm & AudioHandler.ARM_NATIVE_TONE) != 0;
         boolean gated = (arm & AudioHandler.ARM_GATED) != 0;
         if (playedNative) {
@@ -1251,14 +1323,19 @@ public class MumlaService extends HumlaService implements
         } else if (mPttSoundManager != null) {
             mPttSoundManager.playPermitTone();
         }
-        if (mUiHandler != null) {
+        if (mPttHandler != null) {
             mPendingPermitTx = true;
-            long guardMs = gated ? PERMIT_GATE_MAX_WAIT_MS : PERMIT_TONE_MIC_GUARD_MS;
-            mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
-            mUiHandler.postDelayed(mDelayedPermitTxRunnable, guardMs);
-            Log.i(TAG, "PTT granted: Playing " + (playedNative ? "Rust" : "Java")
-                    + " DMR permit tone (" + (gated ? "mic pre-warmed, TX gate at the tone's end, at most "
-                    : "") + guardMs + "ms guard before TX)");
+            mPttHandler.removeCallbacks(mDelayedPermitTxRunnable);
+            if (gated) {
+                // The tone waits for the mic; its queue time arms the fallback
+                // (onPermitToneQueued) and its measured end opens the gate.
+                Log.i(TAG, "PTT granted: Rust DMR permit tone once the mic delivers;"
+                        + " TX gate at the tone's measured end");
+            } else {
+                mPttHandler.postDelayed(mDelayedPermitTxRunnable, PERMIT_TONE_MIC_GUARD_MS);
+                Log.i(TAG, "PTT granted: Playing " + (playedNative ? "Rust" : "Java")
+                        + " DMR permit tone (" + PERMIT_TONE_MIC_GUARD_MS + "ms guard before TX)");
+            }
         } else {
             setTalkingState(true);
             if (!mPttWatchdogHeld) {
@@ -1272,25 +1349,68 @@ public class MumlaService extends HumlaService implements
     }
 
     @Override
+    protected void onPermitToneQueued(long nanoTime) {
+        Handler h = mPttHandler;
+        if (h == null) {
+            return;
+        }
+        // Always posted: when the mic was already warm this runs inside grantTalkPermit.
+        h.post(() -> {
+            if (!mPendingPermitTx || nanoTime < mPermitGrantNanos || mPermitGateNanos != 0L) {
+                return;
+            }
+            mPermitToneQueuedNanos = nanoTime;
+            h.removeCallbacks(mDelayedPermitTxRunnable);
+            h.postDelayed(mDelayedPermitTxRunnable, PERMIT_TONE_END_REPORT_MAX_WAIT_MS);
+        });
+    }
+
+    @Override
+    protected void onPttMicFailed() {
+        runOnPtt(() -> {
+            if (!mPendingPermitTx) {
+                return;
+            }
+            Log.w(TAG, "PTT failed: the mic did not start; playing the error tone");
+            TelemetryStore.getInstance(this).incrementCounter("ptt_mic_failed_total");
+            stopTalkingAndCleanup();
+            if (mPttSoundManager != null) {
+                mPttSoundManager.playServerDownTone();
+            }
+            showFloorBusyToast("麥克風無法啟動");
+        });
+    }
+
+    @Override
     protected void onPermitToneAcousticEnd(long nanoTime) {
         final long gateNanos = nanoTime + PERMIT_TONE_ACOUSTIC_TAIL_MS * 1_000_000L;
-        AppExecutors.mainHandler().post(() -> {
+        Handler h = mPttHandler;
+        if (h == null) {
+            return;
+        }
+        h.post(() -> {
             // Only the current press's tone counts.
-            if (!mPendingPermitTx || mUiHandler == null || gateNanos < mPermitGrantNanos) {
+            if (!mPendingPermitTx || gateNanos < mPermitGrantNanos) {
                 return;
             }
             mPermitGateNanos = gateNanos;
-            mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
-            // Talk-on now with the gate time in the future: the record thread drops frames captured
-            // before the gate by their capture time, so a busy main thread can never eat speech
-            // captured just after it (as waiting here until the gate time could).
+            h.removeCallbacks(mDelayedPermitTxRunnable);
+            // Talk-on now with the gate time (past or future): the record thread starts encoding
+            // at the first frame captured at the gate, out of the frames it kept, so a late
+            // decision never costs speech.
             mDelayedPermitTxRunnable.run();
         });
     }
 
     @Override
     public void onTalkKeyUp() {
-        notifyUserActivity();
+        runOnPtt(this::talkKeyUp);
+    }
+
+    private void talkKeyUp() {
+        if (mUiHandler != null) {
+            mUiHandler.post(this::notifyUserActivity);
+        }
         Log.d(TAG, "onTalkKeyUp triggered");
         mPttKeyPrewarm.onRelease(SystemClock.elapsedRealtime());
         boolean wasActive = isTalking() || mPendingPermitTx;
@@ -1313,10 +1433,11 @@ public class MumlaService extends HumlaService implements
     private void stopTalkingAndCleanup() {
         mPendingPermitTx = false;
         mPermitGateNanos = 0L;
+        mPermitToneQueuedNanos = 0L;
         disarmPttCapture();
-        if (mUiHandler != null) {
-            mUiHandler.removeCallbacks(mTotRunnable);
-            mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
+        if (mPttHandler != null) {
+            mPttHandler.removeCallbacks(mTotRunnable);
+            mPttHandler.removeCallbacks(mDelayedPermitTxRunnable);
         }
         if (mPttDebouncer != null) {
             mPttDebouncer.clearPressedState();

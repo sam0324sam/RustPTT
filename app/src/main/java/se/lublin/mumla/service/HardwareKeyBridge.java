@@ -55,6 +55,8 @@ public final class HardwareKeyBridge {
 
     private final Context mAppContext;
     private final Handler mUiHandler;
+    /** PTT down/up and key lines go here, never through the main looper. */
+    private final Handler mPttHandler;
     private final Callback mCallback;
 
     // Pre-allocated Runnables for zero-allocation logcat dispatch
@@ -71,11 +73,17 @@ public final class HardwareKeyBridge {
     private volatile boolean mRunning = false;
     private volatile Process mLogcatProcess;
 
+    /**
+     * @param uiHandler  pocket-lock key events (main thread)
+     * @param pttHandler PTT down/up and PTT key lines
+     */
     public HardwareKeyBridge(@NonNull Context context,
                              @NonNull Handler uiHandler,
+                             @NonNull Handler pttHandler,
                              @NonNull Callback callback) {
         mAppContext = context.getApplicationContext();
         mUiHandler = uiHandler;
+        mPttHandler = pttHandler;
         mCallback = callback;
 
         mTalkDownRunnable = () -> mCallback.onPttDown(PttEventDebouncer.Source.LOGCAT);
@@ -138,12 +146,12 @@ public final class HardwareKeyBridge {
                     while (mRunning && (line = reader.readLine()) != null) {
                         if (PttKeyPrewarm.isPttKeyLine(line)) {
                             // Not exclusive: the same line still feeds the checks below.
-                            mUiHandler.postAtFrontOfQueue(mPttKeyLineRunnable);
+                            mPttHandler.postAtFrontOfQueue(mPttKeyLineRunnable);
                         }
                         if (line.contains("unipro.hotkey.ptt.down")) {
-                            mUiHandler.post(mTalkDownRunnable);
+                            mPttHandler.post(mTalkDownRunnable);
                         } else if (line.contains("unipro.hotkey.ptt.up")) {
-                            mUiHandler.post(mTalkUpRunnable);
+                            mPttHandler.post(mTalkUpRunnable);
                         } else if (line.contains("MSG_KEY_F4_LONG_PRESS_TIMEOUT")) {
                             mUiHandler.post(mPocketLockRunnable);
                         } else if (mCallback.isPocketLocked() && line.contains("unipro.hotkey.p3.down")) {

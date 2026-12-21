@@ -22,6 +22,7 @@ import android.media.AudioManager;
 import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
@@ -34,7 +35,9 @@ import se.lublin.humla.audio.AudioInput;
 import se.lublin.humla.audio.AudioOutput;
 import se.lublin.humla.audio.MicWarmWindow;
 import se.lublin.humla.audio.NativeAudio;
-import se.lublin.humla.audio.TxFrameGate;
+import se.lublin.humla.audio.PreGateRing;
+import se.lublin.humla.audio.PttTxPress;
+import se.lublin.humla.audio.VoiceSendQueue;
 import se.lublin.humla.audio.encoder.IEncoder;
 import se.lublin.humla.audio.encoder.OpusEncoder;
 import se.lublin.humla.audio.encoder.PreprocessingEncoder;
@@ -123,8 +126,48 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     private boolean mPressActive;
     /** Main thread: starts the mic for the window once the speaker has drained. */
     private final Runnable mStartWarmMic = this::startWarmMicAfterDrain;
-    /** Record thread only: drops PTT frames captured before the permit tone ended. */
-    private final TxFrameGate mTxGate = new TxFrameGate();
+    /**
+     * How much captured audio a press keeps from the moment its mic is ready until the TX gate
+     * is known. The gate (the permit tone's measured acoustic end) is decided after the fact
+     * and reaches the record thread late; encoding then starts from the first sample captured
+     * at the gate, out of this ring, so no word spoken right after the beep is lost however
+     * late the decision arrives. Must cover mic ready -> beep end -> gate delivered (about
+     * 150-250 ms) with a wide margin.
+     */
+    private static final long PRE_GATE_RING_MS = 600L;
+    /** Record thread only. */
+    private PreGateRing mPreGateRing;
+    private short[] mBacklogFrame;
+    /**
+     * A mic whose newest frame was captured at most this long ago is already delivering: a
+     * press arriving then is ready at once (warm window, or the drain after a release).
+     */
+    private static final long MIC_LIVE_MAX_FRAME_AGE_NANOS = 150_000_000L;
+    /** The press being armed or transmitting (per-press diagnostics and mic readiness). */
+    private volatile PttTxPress mPress;
+    /** Encoded voice waits here while the transport cannot take it; see {@link VoiceSendQueue}. */
+    private static final long SEND_QUEUE_MS = 3000L;
+    /** Smallest packet (one 10 ms frame), so the queue holds at least {@link #SEND_QUEUE_MS}. */
+    private static final long MIN_PACKET_MS = 10L;
+    private final VoiceSendQueue mSendQueue;
+    /** How long a released press's diagnostic line waits for its queue to drain. */
+    private static final long PRESS_SUMMARY_MAX_WAIT_MS = 3500L;
+    private static final long PRESS_SUMMARY_POLL_MS = 50L;
+    private static Handler sTxHandler;
+
+    /**
+     * Shared high-priority thread for the TX path's timers and send retries, so none of them
+     * waits on a busy main looper.
+     */
+    private static synchronized Handler txHandler() {
+        if (sTxHandler == null) {
+            HandlerThread t = new HandlerThread("MumlaTx",
+                    android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+            t.start();
+            sTxHandler = new Handler(t.getLooper());
+        }
+        return sTxHandler;
+    }
     /**
      * While an armed press's mic start is in flight, local tones wait for it (see
      * {@link #armTransmit}): {@link #TONE_DEFER_OFF} when tones play at once,
@@ -141,25 +184,14 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
      * mic is armed anyway.
      */
     private static final long ARM_AFTER_PRIME_MAX_MS = 30L;
+    /**
+     * A press released before its mic delivered keeps later tones waiting at most this long
+     * for a mic start that may still be in flight (its output invalidation would cut them).
+     */
+    private static final long TONE_DEFER_AFTER_RELEASE_MAX_MS = 150L;
     /** Bumped by every arm and disarm, so a late arm callback cannot re-arm a released press. */
     private final AtomicLong mArmSeq = new AtomicLong();
-    /**
-     * Safety net only: longest the permit tone waits for the record thread to start the mic.
-     * On the G393 the policy's output invalidation waits for the HAL lock, which the speaker
-     * path holds while it powers up (~55-75 ms), and AudioRecord.startRecording() returns 3-5 ms
-     * after it. A 60 ms timer raced that and lost the tone's first 20-45 ms on 3 of 5 presses.
-     */
-    private static final long PERMIT_TONE_MAX_DEFER_MS = 150L;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
-    /** Diagnostics: log the first captured frame of an armed press and the first packet sent. */
-    private volatile boolean mLogFirstArmedFrame;
-    private boolean mLogFirstPacket;
-    private final Runnable mPermitToneFallback = () -> {
-        if (releaseDeferredTone()) {
-            Log.w("MumlaPttDiag", "mic did not start within " + PERMIT_TONE_MAX_DEFER_MS
-                    + " ms; playing the waiting tone anyway");
-        }
-    };
     private volatile long mNativeAaudioInputHandle = 0L;
     private volatile boolean mAaudioTxRunning = false;
     private Thread mAaudioTxThread;
@@ -185,6 +217,24 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         mEchoCancellationMethod = echoCancellationMethod;
         mEncodeListener = encodeListener;
         mOutputListener = outputListener;
+        mSendQueue = new VoiceSendQueue(new VoiceSendQueue.Transport() {
+            @Override
+            public boolean isReady() {
+                return encodeListener.isTransportReady();
+            }
+
+            @Override
+            public void send(byte[] data, int length) {
+                encodeListener.onAudioEncoded(data, length);
+            }
+        }, (flush, delayMs) -> txHandler().postDelayed(flush, delayMs),
+                VoiceSendQueue.packetsFor(SEND_QUEUE_MS, MIN_PACKET_MS));
+        mSendQueue.setListener((nanoTime, queuedBehind) -> {
+            PttTxPress press = mPress;
+            if (press != null) {
+                press.onPacketSent(nanoTime);
+            }
+        });
         mTalking = false;
         mTargetId = targetId;
 
@@ -232,6 +282,14 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 @Override
                 public void onOutputDrained(long acousticEndNanos) {
                     onSpeakerDrained(acousticEndNanos);
+                }
+
+                @Override
+                public void onPermitTonePresented(long startNanos, long endNanos, String level) {
+                    PttTxPress press = mPress;
+                    if (press != null) {
+                        press.onBeepPresented(startNanos, endNanos, level);
+                    }
                 }
             });
         }
@@ -523,16 +581,27 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         return mOutput.playNativeLocalTone(toneType);
     }
 
-    /** Ends the tone deferral and plays the waiting tone, if any. @return true if one was waiting */
-    private boolean releaseDeferredTone() {
+    /**
+     * Ends the tone deferral and plays the waiting tone, if any.
+     *
+     * @param holdStart keep deferring if the waiting tone is the permit tone (its mic is not
+     *                  ready yet); any other waiting tone is released
+     * @return true if a tone was waiting and the deferral ended
+     */
+    private boolean releaseDeferredTone(boolean holdStart) {
         int tone;
         synchronized (mToneDeferLock) {
             tone = mDeferredTone;
+            if (holdStart && tone == NativeAudio.RX_LOCAL_TONE_START) {
+                return false;
+            }
             mDeferredTone = TONE_DEFER_OFF;
         }
-        mMainHandler.removeCallbacks(mPermitToneFallback);
         if (tone > TONE_DEFER_NOTHING) {
             mOutput.playNativeLocalTone(tone);
+            if (tone == NativeAudio.RX_LOCAL_TONE_START) {
+                onPermitToneQueued();
+            }
         }
         return tone != TONE_DEFER_OFF;
     }
@@ -543,32 +612,49 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         }
     }
 
-    /** {@link #armTransmit} result: the mic pre-warms and frames wait for the TX gate. */
+    /** The permit tone went into the mixer: the beep is on its way to the speaker. */
+    private void onPermitToneQueued() {
+        long now = System.nanoTime();
+        PttTxPress press = mPress;
+        if (press != null) {
+            press.onToneQueued(now);
+        }
+        mEncodeListener.onPermitToneQueued(now);
+    }
+
+    /** {@link #armTransmit} result: the mic captures and frames wait for the TX gate. */
     public static final int ARM_GATED = 1;
     /** {@link #armTransmit} result: the permit tone plays through the native mixer. */
     public static final int ARM_NATIVE_TONE = 2;
 
     /**
-     * Starts a granted PTT press: plays the native permit tone and, on the AudioRecord TX path,
-     * starts the mic at once with every frame dropped until talk-on opens the gate (see
-     * {@link ToggleInputMode#setTalkingOn(boolean, long)}).
+     * Starts a granted PTT press on the AudioRecord TX path. The order is event driven, so it
+     * holds on any device whatever its start-up times:
+     * <ol>
+     * <li>the mic starts (or is already capturing, e.g. in the conversation warm window);</li>
+     * <li>the permit tone is queued only once the first captured frame of this press has
+     * arrived ({@link AudioEncodeListener#onPttMicReady}), so the mic is always capturing
+     * before the beep can be heard. A mic that delivers nothing within
+     * {@link PttTxPress#MIC_READY_TIMEOUT_NANOS} fails the press
+     * ({@link AudioEncodeListener#onPttMicFailed}) and the beep never plays;</li>
+     * <li>from mic-ready on every frame is kept with its capture time (see
+     * {@link #PRE_GATE_RING_MS}) until talk-on brings the gate, the beep's measured acoustic
+     * end; encoding then starts at the first sample captured at the gate.</li>
+     * </ol>
      *
-     * <p>On the G393 (msm8909, Android 8.1) the CAF audio policy has record/playback
-     * concurrency on ({@code vendor.audio.rec.playback.conc.disabled=true}): every AudioRecord
-     * start and stop invalidates all output streams, which kills our AudioTrack and drops
-     * whatever it had buffered. So when the mic must start, the output is started first
-     * (empty, to claim the HAL ahead of the mic) and the tone is queued only once AudioRecord
-     * has started. The invalidation itself happens only once the speaker path has powered up
-     * (it waits for the HAL lock), so startRecording() returning is the earliest safe moment and
-     * costs the beep nothing: the speaker could not play it any sooner. The tone then goes into
-     * the re-created track and plays whole.
+     * <p>On the G393 (msm8909, Android 8.1) every AudioRecord start and stop invalidates all
+     * output streams (record/playback concurrency, {@code vendor.audio.rec.playback.conc.disabled}),
+     * which drops whatever the AudioTrack had buffered. Queuing the tone only after the first
+     * frame also keeps it out of that invalidation. The output is primed (started empty) ahead
+     * of the mic so the speaker path takes the HAL lock first.
      *
      * <p>Without the native mixer nothing is armed, so the caller's Java tone keeps the old
-     * fixed guard.
+     * fixed guard. The AAudio input path (API 28+) is not gated either.
      *
+     * @param pressNanos {@link System#nanoTime()} of the key press, for diagnostics
      * @return {@link #ARM_GATED} and/or {@link #ARM_NATIVE_TONE}
      */
-    public int armTransmit() {
+    public int armTransmit(long pressNanos) {
         if (mOutput.getNativeRxHandle() == 0L) {
             return 0;
         }
@@ -580,11 +666,13 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
             return ARM_NATIVE_TONE;
         }
-        releaseDeferredTone();
+        releaseDeferredTone(false);
         mWarmWindow.onLocalPress();
         mMainHandler.removeCallbacks(mStartWarmMic);
-        // A mic that is still capturing (conversation warm window, or the 400 ms after a
-        // release) needs no start and causes no invalidation, so the tone can play at once.
+        final long now = System.nanoTime();
+        final PttTxPress press = new PttTxPress(pressNanos, now);
+        mPress = press;
+        mSendQueue.takeHighWater(); // per-press high-water mark
         final ToggleInputMode toggle = (ToggleInputMode) mInputMode;
         final long seq = mArmSeq.incrementAndGet();
         final Runnable armMic = () -> {
@@ -596,24 +684,49 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 }
             }
         };
-        boolean defer = !mInput.isCaptureLive() && mOutput.primeForPermitTone(armMic);
-        if (defer) {
-            synchronized (mToneDeferLock) {
-                mDeferredTone = NativeAudio.RX_LOCAL_TONE_START;
-            }
-            mMainHandler.postDelayed(mPermitToneFallback, PERMIT_TONE_MAX_DEFER_MS);
-        } else {
+        // A mic that is still delivering frames (warm window, or the drain after a release)
+        // needs no start and causes no invalidation: it is ready now.
+        boolean live = mInput.isCaptureLive()
+                && now - mInput.getLastFrameStartNanos() <= MIC_LIVE_MAX_FRAME_AGE_NANOS;
+        if (press.onArm(live)) {
+            armMic.run();
+            Log.i("MumlaPttDiag", "armed: mic already capturing, permit tone now");
+            mEncodeListener.onPttMicReady(now);
             playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
+            onPermitToneQueued();
+            return ARM_GATED | ARM_NATIVE_TONE;
         }
-        Log.i("MumlaPttDiag", "armed: " + (defer ? "mic pre-warm, permit tone waits for the mic"
-                : "mic already warm, permit tone now"));
-        mLogFirstArmedFrame = true;
-        if (defer) {
-            mMainHandler.postDelayed(armMic, ARM_AFTER_PRIME_MAX_MS);
+        synchronized (mToneDeferLock) {
+            mDeferredTone = NativeAudio.RX_LOCAL_TONE_START;
+        }
+        boolean primed = mOutput.primeForPermitTone(armMic);
+        Log.i("MumlaPttDiag", "armed: mic starting, permit tone waits for its first frame");
+        if (primed) {
+            txHandler().postDelayed(armMic, ARM_AFTER_PRIME_MAX_MS);
         } else {
             armMic.run();
         }
+        txHandler().postDelayed(() -> checkMicReady(press, seq),
+                PttTxPress.MIC_READY_TIMEOUT_NANOS / 1_000_000L);
         return ARM_GATED | ARM_NATIVE_TONE;
+    }
+
+    /** TX thread: fails a press whose mic delivered nothing in time. */
+    private void checkMicReady(PttTxPress press, long seq) {
+        synchronized (mToneDeferLock) {
+            if (mPress != press || mArmSeq.get() != seq
+                    || !press.isMicReadyOverdue(System.nanoTime())) {
+                return;
+            }
+            if (mDeferredTone == NativeAudio.RX_LOCAL_TONE_START) {
+                mDeferredTone = TONE_DEFER_NOTHING;
+            }
+        }
+        // The beep never played; end the deferral so the caller's error tone can.
+        releaseDeferredTone(false);
+        Log.w("MumlaPttDiag", "mic delivered no frame within "
+                + PttTxPress.MIC_READY_TIMEOUT_NANOS / 1_000_000L + " ms; press fails");
+        mEncodeListener.onPttMicFailed();
     }
 
     /**
@@ -622,8 +735,9 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
      * played from now on (the release tone of a quick tap) keep waiting for it.
      */
     public void disarmTransmit() {
+        final long seq;
         synchronized (mToneDeferLock) {
-            mArmSeq.incrementAndGet();
+            seq = mArmSeq.incrementAndGet();
             if (mDeferredTone == NativeAudio.RX_LOCAL_TONE_START) {
                 mDeferredTone = TONE_DEFER_NOTHING;
             }
@@ -631,15 +745,57 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 ((ToggleInputMode) mInputMode).setArmed(false);
             }
         }
+        PttTxPress press = mPress;
+        if (press != null) {
+            press.onRelease(System.nanoTime());
+            if (!press.isMicReady()) {
+                // No frame was captured for it, so the record thread never saw this press:
+                // its diagnostic line is complete now (nothing can have been sent).
+                Log.i("MumlaPttDiag", "press: " + press.summary());
+                // Released before its mic delivered: the mic may never start now, so a tone
+                // played meanwhile (the roger tone) must not wait for it for long.
+                txHandler().postDelayed(() -> {
+                    if (mArmSeq.get() == seq && releaseDeferredTone(false)) {
+                        Log.i("MumlaPttDiag", "released before the mic started; waiting tone played");
+                    }
+                }, TONE_DEFER_AFTER_RELEASE_MAX_MS);
+            }
+        }
     }
 
     /**
      * Record thread: the mic is capturing (or will not start after all), so a waiting tone can
-     * no longer be cut by its invalidation.
+     * no longer be cut by its invalidation. The permit tone keeps waiting for the press's
+     * first frame.
      */
     private void onCaptureLive() {
-        if (releaseDeferredTone()) {
+        PttTxPress press = mPress;
+        boolean holdStart = press != null && !press.isMicReady();
+        if (releaseDeferredTone(holdStart)) {
             Log.i("MumlaPttDiag", "mic live; waiting tone queued");
+        }
+    }
+
+    /** Record thread: this armed press's first captured frame arrived. */
+    private void onPressMicReady(PttTxPress press, long nanos) {
+        Log.i("MumlaPttDiag", "armed mic delivers its first frame; permit tone queued");
+        mEncodeListener.onPttMicReady(nanos);
+        releaseDeferredTone(false);
+    }
+
+    /** Sends what waits in the voice send queue, if the transport can take it now. */
+    public void flushQueuedVoice() {
+        mSendQueue.flush();
+    }
+
+    /**
+     * Drops every voice packet still waiting for the transport (the server is dead; they
+     * would only arrive stale).
+     */
+    public void dropQueuedVoice() {
+        int n = mSendQueue.dropAll();
+        if (n > 0) {
+            Log.w("MumlaPttDiag", "dropped " + n + " queued voice packets (server dead)");
         }
     }
 
@@ -800,6 +956,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
      * Shuts down the audio handler, halting input and output and restoring system audio mode.
      */
     public synchronized void shutdown() {
+        mSendQueue.dropAll(); // ends its retries too
         mAaudioTxRunning = false;
         if (mAaudioTxThread != null) {
             mAaudioTxThread.interrupt();
@@ -921,22 +1078,30 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 ? (ToggleInputMode) mInputMode : null;
         boolean talkOn = mInputMode.shouldTransmit(frame, frameSize) && !mMuted;
         boolean talking = talkOn;
+        PreGateRing.Selection fromRing = null;
         if (toggle != null) {
-            if (isToneDeferred()) {
+            boolean armed = toggle.isArmed();
+            PttTxPress press = mPress;
+            if (press != null && armed && press.onFrame(System.nanoTime())) {
+                onPressMicReady(press, press.micReadyNanos());
+            } else if (isToneDeferred()) {
                 onCaptureLive();
             }
-            if (mLogFirstArmedFrame && toggle.isArmed()) {
-                mLogFirstArmedFrame = false;
-                Log.i("MumlaPttDiag", "armed mic delivers its first frame");
-            }
-            // Frames from before the gate (permit tone still sounding) are dropped unencoded.
-            int droppedBefore = mTxGate.droppedBeforeGate();
-            talking = mTxGate.admit(talkOn, toggle.getGateOpenNanos(), mInput.getLastFrameStartNanos());
-            if (talking && !mTalking) {
-                mLogFirstPacket = true;
-                Log.i("MumlaPttDiag", "TX gate open: first frame starts "
-                        + (mInput.getLastFrameStartNanos() - toggle.getGateOpenNanos()) / 1_000_000L
-                        + " ms after the gate; dropped " + droppedBefore + " pre-gate frames");
+            if (!mTalking && (armed || talkOn)) {
+                // Before the gate: keep every frame with its capture time. Once talk-on brings
+                // the gate, encoding starts at the first sample captured at it, however late
+                // the decision reached this thread.
+                PreGateRing ring = preGateRing();
+                ring.push(frame, frameSize, mInput.getLastFrameStartNanos());
+                talking = false;
+                if (talkOn) {
+                    fromRing = ring.select(toggle.getGateOpenNanos(), mInput.getSampleRate());
+                    talking = fromRing != null;
+                }
+            } else if (!armed && !talkOn && mPreGateRing != null && mPreGateRing.size() > 0) {
+                Log.i("MumlaPttDiag", "released before the TX gate: " + mPreGateRing.size()
+                        + " captured frames discarded, nothing sent");
+                mPreGateRing.clear();
             }
         }
 
@@ -966,38 +1131,10 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
 
         if (talking) {
             mIdleSinceMs = 0L;
-            int expectedFrameSize = mInput.getFrameSize();
-            if (frameSize < expectedFrameSize) {
-                Arrays.fill(frame, frameSize, expectedFrameSize, (short) 0);
-            }
-            // Boost/reduce amplitude based on user preference
-            if (mAmplitudeBoost != 1.0f) {
-                for (int i = 0; i < frameSize; i++) {
-                    float val = frame[i] * mAmplitudeBoost;
-                    if (val > Short.MAX_VALUE) {
-                        val = Short.MAX_VALUE;
-                    } else if (val < Short.MIN_VALUE) {
-                        val = Short.MIN_VALUE;
-                    }
-                    frame[i] = (short) val;
-                }
-            }
-
-            synchronized (mEncoderLock) {
-                if (mEncoder != null) {
-                    try {
-                        long startNs = System.nanoTime();
-                        int encoded = mEncoder.encode(frame, expectedFrameSize);
-                        if (encoded > 0) {
-                            long elapsedUs = (System.nanoTime() - startNs) / 1000L;
-                            long prev = mOpusEncodeAvgUs.get();
-                            mOpusEncodeAvgUs.lazySet(prev == 0L ? elapsedUs : ((prev * 7L + elapsedUs) / 8L));
-                        }
-                        mFrameCounter++;
-                    } catch (NativeAudioException e) {
-                        Log.w(TAG, "Encoder encode failed", e);
-                    }
-                }
+            if (fromRing != null) {
+                encodeFromRing(fromRing, toggle.getGateOpenNanos());
+            } else {
+                encodeFrame(frame, frameSize);
             }
         }
 
@@ -1010,10 +1147,13 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         mTalking = talking;
         if (toggle != null) {
             boolean pressActive = talkOn || toggle.isArmed();
-            if (mPressActive && !pressActive && usesWarmWindow()) {
-                mWarmWindow.onLocalRelease(SystemClock.uptimeMillis());
-                Log.i("MumlaPttDiag", "warm window: own release; mic stays warm for "
-                        + MicWarmWindow.WINDOW_MS / 1000L + " s");
+            if (mPressActive && !pressActive) {
+                if (usesWarmWindow()) {
+                    mWarmWindow.onLocalRelease(SystemClock.uptimeMillis());
+                    Log.i("MumlaPttDiag", "warm window: own release; mic stays warm for "
+                            + MicWarmWindow.WINDOW_MS / 1000L + " s");
+                }
+                logPressSummary(mPress, SystemClock.uptimeMillis());
             }
             mPressActive = pressActive;
         }
@@ -1046,6 +1186,117 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 mInputMode.waitForInput();
             }
         }
+    }
+
+    /** Record thread: the pre-gate ring, sized for the current capture format. */
+    private PreGateRing preGateRing() {
+        int frameSize = mInput.getFrameSize();
+        if (mPreGateRing == null || mBacklogFrame == null || mBacklogFrame.length != frameSize) {
+            mPreGateRing = new PreGateRing(PreGateRing.framesFor(PRE_GATE_RING_MS, frameSize,
+                    mInput.getSampleRate()), frameSize);
+            mBacklogFrame = new short[frameSize];
+        }
+        return mPreGateRing;
+    }
+
+    /**
+     * Record thread: talk-on with its gate. Encodes, in capture order, every kept frame from
+     * the one containing the gate (its samples before the gate silenced) to the newest, then
+     * empties the ring.
+     */
+    private void encodeFromRing(PreGateRing.Selection from, long gateNanos) {
+        PreGateRing ring = mPreGateRing;
+        long firstCapture = from.captureNanos;
+        int backlog = ring.size() - from.index;
+        long now = System.nanoTime();
+        PttTxPress press = mPress;
+        if (press != null) {
+            press.onFirstEncoded(firstCapture, now, backlog, from.gateBeforeRing);
+        }
+        Log.i("MumlaPttDiag", "TX gate: encoding from " + (now - firstCapture) / 1_000_000L
+                + " ms ago (gate " + (now - gateNanos) / 1_000_000L + " ms ago), " + backlog
+                + " kept frames" + (from.gateBeforeRing
+                ? "; the gate predates the oldest kept frame (" + ring.droppedFrames()
+                + " overwritten)" : ""));
+        for (int i = from.index; i < ring.size(); i++) {
+            int n = ring.copy(i, mBacklogFrame);
+            if (i == from.index && from.silenceSamples > 0) {
+                Arrays.fill(mBacklogFrame, 0, Math.min(from.silenceSamples, n), (short) 0);
+            }
+            encodeFrame(mBacklogFrame, n);
+        }
+        ring.clear();
+    }
+
+    /** Record thread: encodes one captured frame and sends any packet it completes. */
+    private void encodeFrame(short[] frame, int frameSize) {
+        int expectedFrameSize = mInput.getFrameSize();
+        if (frameSize < expectedFrameSize) {
+            Arrays.fill(frame, frameSize, expectedFrameSize, (short) 0);
+        }
+        // Boost/reduce amplitude based on user preference
+        if (mAmplitudeBoost != 1.0f) {
+            for (int i = 0; i < frameSize; i++) {
+                float val = frame[i] * mAmplitudeBoost;
+                if (val > Short.MAX_VALUE) {
+                    val = Short.MAX_VALUE;
+                } else if (val < Short.MIN_VALUE) {
+                    val = Short.MIN_VALUE;
+                }
+                frame[i] = (short) val;
+            }
+        }
+
+        synchronized (mEncoderLock) {
+            if (mEncoder != null) {
+                try {
+                    long startNs = System.nanoTime();
+                    int encoded = mEncoder.encode(frame, expectedFrameSize);
+                    if (encoded > 0) {
+                        long elapsedUs = (System.nanoTime() - startNs) / 1000L;
+                        long prev = mOpusEncodeAvgUs.get();
+                        mOpusEncodeAvgUs.lazySet(prev == 0L ? elapsedUs : ((prev * 7L + elapsedUs) / 8L));
+                    }
+                    mFrameCounter++;
+                } catch (NativeAudioException e) {
+                    Log.w(TAG, "Encoder encode failed", e);
+                }
+                if (mEncoder.isReady()) {
+                    sendEncodedAudio();
+                }
+            }
+        }
+    }
+
+    /**
+     * Talk-on is about to open the gate at {@code gateNanos}; {@code source} says how its time
+     * was found (diagnostics only).
+     */
+    public void noteTxGate(long gateNanos, String source) {
+        PttTxPress press = mPress;
+        if (press != null) {
+            press.onGate(gateNanos, source);
+        }
+    }
+
+    /**
+     * Logs a released press's diagnostic line once its voice has left (or after
+     * {@link #PRESS_SUMMARY_MAX_WAIT_MS}), so the first packet and the queue's high-water mark
+     * are in it.
+     */
+    private void logPressSummary(PttTxPress press, long releasedAtMs) {
+        if (press == null) {
+            return;
+        }
+        txHandler().postDelayed(() -> {
+            if (mSendQueue.size() > 0
+                    && SystemClock.uptimeMillis() - releasedAtMs < PRESS_SUMMARY_MAX_WAIT_MS) {
+                logPressSummary(press, releasedAtMs);
+                return;
+            }
+            press.onQueueHighWater(mSendQueue.takeHighWater());
+            Log.i("MumlaPttDiag", "press: " + press.summary());
+        }, PRESS_SUMMARY_POLL_MS);
     }
 
     /** Record thread: true once the warm window (if any) is over and the mic may suspend. */
@@ -1124,11 +1375,9 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         mEncoder.getEncodedData(mSendPacket);
         int length = mSendPacket.size();
 
-        mEncodeListener.onAudioEncoded(packetBuffer, length);
-        if (mLogFirstPacket) {
-            mLogFirstPacket = false;
-            Log.i("MumlaPttDiag", "first voice packet sent");
-        }
+        // Through the send queue: out at once while the transport can take it, held in order
+        // (sequence numbers already set) while it cannot.
+        mSendQueue.offer(packetBuffer, length);
     }
 
     public interface AudioEncodeListener {
@@ -1136,6 +1385,23 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         void onTalkingStateChanged(boolean talking);
         default long getActiveNativeUdpHandle() {
             return 0L;
+        }
+
+        /** The connection can take a voice packet now (else packets wait in order). */
+        default boolean isTransportReady() {
+            return true;
+        }
+
+        /** A granted press's mic delivered its first frame (record or calling thread). */
+        default void onPttMicReady(long nanoTime) {
+        }
+
+        /** A granted press's mic delivered nothing in time; the beep was not played. */
+        default void onPttMicFailed() {
+        }
+
+        /** The permit tone went into the mixer at {@code nanoTime}. */
+        default void onPermitToneQueued(long nanoTime) {
         }
     }
 

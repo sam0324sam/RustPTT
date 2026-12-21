@@ -189,6 +189,11 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     /** The next scheduled reconnect runs at once (see {@link #reconnectNow()}). Main thread only. */
     private boolean mReconnectWithoutDelay;
     private ConnectivityManager.NetworkCallback mNetworkCallback;
+    /**
+     * The default network is up, as last reported by the network callback (set on its binder
+     * thread, not via the main looper). Voice waits in the send queue while it is down.
+     */
+    private volatile boolean mNetworkUp = true;
     private Network mActiveNetwork;
 
     private final Runnable mReleaseVoiceWifiBoostRunnable = new Runnable() {
@@ -391,6 +396,27 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                 }
 
                 @Override
+                public boolean isTransportReady() {
+                    final HumlaConnection conn = mConnection;
+                    return mNetworkUp && conn != null && conn.isSynchronized();
+                }
+
+                @Override
+                public void onPttMicReady(long nanoTime) {
+                    HumlaService.this.onPttMicReady(nanoTime);
+                }
+
+                @Override
+                public void onPttMicFailed() {
+                    HumlaService.this.onPttMicFailed();
+                }
+
+                @Override
+                public void onPermitToneQueued(long nanoTime) {
+                    HumlaService.this.onPermitToneQueued(nanoTime);
+                }
+
+                @Override
                 public void onTalkingStateChanged(final boolean talking) {
                     if (talking) {
                         final HumlaConnection activeConn = mConnection;
@@ -544,9 +570,12 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     mActiveNetwork = cm.getActiveNetwork();
                 }
+                mNetworkUp = isNetworkAvailable();
                 mNetworkCallback = new ConnectivityManager.NetworkCallback() {
                     @Override
                     public void onAvailable(final Network network) {
+                        mNetworkUp = true;
+                        flushQueuedVoice();
                         mHandler.post(new Runnable() {
                             @Override
                             public void run() {
@@ -590,6 +619,13 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
                     @Override
                     public void onLost(final Network network) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            // Default-network callback: losing it means no network until the
+                            // next onAvailable.
+                            mNetworkUp = false;
+                        } else {
+                            mNetworkUp = isNetworkAvailable();
+                        }
                         mHandler.post(new Runnable() {
                             @Override
                             public void run() {
@@ -1523,9 +1559,9 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
      * @return {@link AudioHandler#ARM_GATED} and/or {@link AudioHandler#ARM_NATIVE_TONE};
      *         0 means nothing happened and the caller plays its own tone
      */
-    public int armPttCapture() {
+    public int armPttCapture(long pressNanos) {
         AudioHandler handler = mAudioHandler;
-        return handler != null ? handler.armTransmit() : 0;
+        return handler != null ? handler.armTransmit(pressNanos) : 0;
     }
 
     /**
@@ -1548,8 +1584,42 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
      * Talk-on with a gate: frames captured before {@code gateOpenNanos}
      * ({@link System#nanoTime()}) are dropped.
      */
-    public void openTxGate(long gateOpenNanos) {
+    public void openTxGate(long gateOpenNanos, String source) {
+        AudioHandler handler = mAudioHandler;
+        if (handler != null) {
+            handler.noteTxGate(gateOpenNanos, source);
+        }
         mToggleInputMode.setTalkingOn(true, gateOpenNanos);
+    }
+
+    /** Drops voice still waiting for the transport (the server is dead). */
+    public void dropQueuedVoice() {
+        AudioHandler handler = mAudioHandler;
+        if (handler != null) {
+            handler.dropQueuedVoice();
+        }
+    }
+
+    private void flushQueuedVoice() {
+        AudioHandler handler = mAudioHandler;
+        if (handler != null) {
+            handler.flushQueuedVoice();
+        }
+    }
+
+    /**
+     * A granted press's mic delivered its first frame; the permit tone is queued next.
+     * Called on the record thread or the caller of {@link #armPttCapture}.
+     */
+    protected void onPttMicReady(long nanoTime) {
+    }
+
+    /** A granted press's mic delivered nothing in time; the permit tone was not played. */
+    protected void onPttMicFailed() {
+    }
+
+    /** The native permit tone went into the mixer at {@code nanoTime}. */
+    protected void onPermitToneQueued(long nanoTime) {
     }
 
     /**

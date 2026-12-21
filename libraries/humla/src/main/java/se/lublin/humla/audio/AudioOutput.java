@@ -621,11 +621,45 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
         }
         long now = System.nanoTime();
         long at = mPermitToneEnd.resolve(valid, mPlaybackTimestamp.framePosition,
-                mPlaybackTimestamp.nanoTime, head, now, AudioHandler.SAMPLE_RATE, mustSettle);
+                mPlaybackTimestamp.nanoTime, head, now, AudioHandler.SAMPLE_RATE,
+                systemOutputLatencyNanos(track), mustSettle);
         if (at >= 0L) {
+            String level = mPermitToneEnd.lastLevel().name().toLowerCase(java.util.Locale.ROOT);
             Log.i("MumlaPttDiag", "permit tone leaves the speaker in " + (at - now) / 1_000_000L
-                    + " ms (" + (valid ? "timestamp" : "head") + ")");
+                    + " ms (" + level + ")");
+            RxActivityListener rx = mRxActivityListener;
+            if (rx != null) {
+                rx.onPermitTonePresented(at - NativeAudio.PERMIT_TONE_DURATION_MS * 1_000_000L,
+                        at, level);
+            }
             mListener.onPermitToneAcousticEnd(at);
+        }
+    }
+
+    /** Cached hidden {@code AudioTrack.getLatency()}, or null when the platform has none. */
+    private static java.lang.reflect.Method sGetLatency;
+    private static boolean sGetLatencyLooked;
+
+    /**
+     * Output latency below the track's own buffer as the system reports it: the hidden
+     * {@code AudioTrack.getLatency()} (ms, buffer included) minus the buffer. -1 if unknown.
+     */
+    private static long systemOutputLatencyNanos(AudioTrack track) {
+        try {
+            if (!sGetLatencyLooked) {
+                sGetLatencyLooked = true;
+                sGetLatency = AudioTrack.class.getMethod("getLatency");
+            }
+            if (sGetLatency == null) {
+                return -1L;
+            }
+            int totalMs = (Integer) sGetLatency.invoke(track);
+            int bufferFrames = track.getBufferSizeInFrames();
+            long bufferNanos = bufferFrames * 1_000_000_000L / AudioHandler.SAMPLE_RATE;
+            long below = totalMs * 1_000_000L - bufferNanos;
+            return below >= 0L ? below : -1L;
+        } catch (Throwable t) {
+            return -1L;
         }
     }
 
@@ -727,6 +761,13 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
          * included) has left the speaker by {@code acousticEndNanos} ({@link System#nanoTime()}).
          */
         void onOutputDrained(long acousticEndNanos);
+
+        /**
+         * The native permit tone is presented from {@code startNanos} to {@code endNanos}
+         * ({@link System#nanoTime()}), as found by the fallback {@code level}.
+         */
+        default void onPermitTonePresented(long startNanos, long endNanos, String level) {
+        }
     }
 
     /**

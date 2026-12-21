@@ -395,6 +395,11 @@ public final class NativeAudio {
      * Mirrors {@code rx_mixer::TALK_EVENT_PERMIT_TONE_END}.
      */
     public static final int TALK_EVENT_PERMIT_TONE_END = 0xFE;
+    /**
+     * Length of the local permit tone; mirrors {@code TONE_PERMIT_LOW_MS + TONE_PERMIT_HIGH_MS}
+     * in {@code rx_mixer.rs}.
+     */
+    public static final long PERMIT_TONE_DURATION_MS = 50L;
 
     public static final int LED_OFF = 0;
     public static final int LED_IDLE_CONNECTED = 1;
