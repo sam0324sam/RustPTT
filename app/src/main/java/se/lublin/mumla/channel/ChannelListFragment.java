@@ -56,6 +56,7 @@ import se.lublin.mumla.db.DatabaseProvider;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.HumlaServiceFragment;
 import se.lublin.mumla.service.SessionGateway;
+import se.lublin.mumla.telemetry.TelemetryCodes;
 
 public class ChannelListFragment extends HumlaServiceFragment implements OnChannelClickListener, OnUserClickListener, SharedPreferences.OnSharedPreferenceChangeListener {
     private static final String TAG = ChannelListFragment.class.getName();
@@ -110,7 +111,7 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
                     sPendingChannelJoinElapsedMs = 0L;
                     Context ctx = getContext();
                     if (ctx != null) {
-                        TelemetryStore.getInstance(ctx).recordLatencyMs("channel_switch_ms", elapsed);
+                        TelemetryStore.getInstance(ctx).recordLatencyMs(TelemetryCodes.CHANNEL_SWITCH_MS, elapsed);
                     }
                 }
             }

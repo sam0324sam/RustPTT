@@ -239,4 +239,24 @@
     <string name="reload_server_config_no_file">找不到 mumla_config.json</string>
     <string name="reload_server_config_error">mumla_config.json 讀取失敗</string>
     <string name="reload_server_config_empty">mumla_config.json 沒有任何伺服器</string>
+    <string name="settings_connect_first">請先連線</string>
+    <string name="settings_join_channel_first">請先進入頻道</string>
+    <string name="settings_debug_log_uploaded">除錯日誌已上傳</string>
+    <string name="settings_debug_log_upload_failed">上傳失敗: %1$s</string>
+    <string name="update_found_title">發現新版本</string>
+    <string name="update_found_message">新版本：%1$s\n大小：%2$.1f MB\n\n是否下載？</string>
+    <string name="update_download">下載</string>
+    <string name="update_verifying">正在驗證安裝檔…</string>
+    <string name="update_checking">正在檢查新版本…</string>
+    <string name="update_none_offered">伺服器目前沒有提供更新</string>
+    <string name="update_up_to_date">目前已是最新版本 (%1$s)</string>
+    <string name="update_offered_toast">發現新版 %1$s，請到設定按「檢查更新」下載</string>
+    <string name="update_failed_unavailable">伺服器目前無法提供更新，請稍後再試</string>
+    <string name="update_failed_changed">伺服器上的版本已更換，請重新檢查更新</string>
+    <string name="update_failed_bad_sha">安裝檔驗證失敗，請重新檢查更新</string>
+    <string name="update_failed_disconnected">連線中斷，重新連線後按「檢查更新」可續傳</string>
+    <string name="update_failed_write">更新檔寫入失敗</string>
+    <string name="update_download_label">下載新版</string>
+    <string name="update_download_label_version">下載新版 (%1$s)</string>
+    <string name="update_installer_failed">無法開啟安裝器: %1$s</string>
 </resources>

@@ -19,6 +19,7 @@ import java.util.Locale;
 
 import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.telemetry.TelemetryStore;
+import se.lublin.mumla.telemetry.TelemetryCodes;
 
 /**
  * Persists fatal uncaught exceptions to internal storage without touching SQLite
@@ -105,7 +106,7 @@ public final class CrashLogHandler implements Thread.UncaughtExceptionHandler {
 
             try {
                 TelemetryStore telemetry = TelemetryStore.getInstance(mAppContext);
-                telemetry.recordEvent(TelemetryStore.EVENT_SYS_CRASH, 0, 0);
+                telemetry.recordEvent(TelemetryCodes.EVENT_SYS_CRASH, 0, 0);
                 pw.println();
                 pw.print(telemetry.formatDiagnosticSummary(null));
             } catch (Throwable ignored) {

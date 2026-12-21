@@ -48,6 +48,7 @@ import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppExecutors;
 import se.lublin.mumla.location.LocationPermissions;
 import se.lublin.humla.ConnectionState;
+import se.lublin.mumla.telemetry.TelemetryCodes;
 
 /**
  * Low-power GPS sampler for ski walkie-talkies. Fixes ride the Mumble TCP heartbeat:
@@ -798,7 +799,7 @@ public class GpsBeaconManager {
 
     /** Minimum time from the last sample to the next one; the source of SamplingPolicy's nextAllowedMs. */
     private long computeNextBeaconIntervalMs() {
-        if (!mLatestIsCharging && mLatestBatteryPercent <= 10) {
+        if (BatteryPolicy.isCritical(mLatestBatteryPercent, mLatestIsCharging)) {
             return CRITICAL_BATTERY_INTERVAL_MS;
         }
         if (mWifiStationary) {
@@ -808,7 +809,7 @@ public class GpsBeaconManager {
         if (backoff > 0L) {
             return backoff;
         }
-        if (!mLatestIsCharging && mLatestBatteryPercent <= 20) {
+        if (BatteryPolicy.isBeaconLow(mLatestBatteryPercent, mLatestIsCharging)) {
             return LOW_BATTERY_INTERVAL_MS;
         }
         if (mOutdoorStationary) {
@@ -1032,8 +1033,8 @@ public class GpsBeaconManager {
                         + ", sig=" + mPeakSignalSats + ", maxCn0=" + Math.round(mPeakMaxCn0)
                         + ", eph=" + mPeakEphSats + ")");
                 TelemetryStore telemetry = TelemetryStore.getInstance(mContext);
-                telemetry.incrementCounter("gps_timeout_total");
-                telemetry.recordEvent(TelemetryStore.EVENT_SYS_GPS_TIMEOUT, mConsecutiveColdFailures, mPeakVisibleSats);
+                telemetry.incrementCounter(TelemetryCodes.GPS_TIMEOUT_TOTAL);
+                telemetry.recordEvent(TelemetryCodes.EVENT_SYS_GPS_TIMEOUT, mConsecutiveColdFailures, mPeakVisibleSats);
                 boolean usedGps = mFixUsesGps;
                 cancelActiveFix();
                 if (usedGps) {
@@ -1163,9 +1164,9 @@ public class GpsBeaconManager {
         }
 
         TelemetryStore telemetry = TelemetryStore.getInstance(mContext);
-        telemetry.incrementCounter("gps_sample_total");
+        telemetry.incrementCounter(TelemetryCodes.GPS_SAMPLE_TOTAL);
         if (fixDurationMs > 0L) {
-            telemetry.recordLatencyMs("gps_fix_duration_ms", fixDurationMs);
+            telemetry.recordLatencyMs(TelemetryCodes.GPS_FIX_DURATION_MS, fixDurationMs);
         }
 
         Log.i(TAG, "Location resolved via " + sourceTag

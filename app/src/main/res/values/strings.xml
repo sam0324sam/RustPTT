@@ -290,4 +290,24 @@
     <string name="reload_server_config_no_file">mumla_config.json not found</string>
     <string name="reload_server_config_error">Could not read mumla_config.json</string>
     <string name="reload_server_config_empty">mumla_config.json lists no servers</string>
+    <string name="settings_connect_first">Connect first</string>
+    <string name="settings_join_channel_first">Join a channel first</string>
+    <string name="settings_debug_log_uploaded">Debug log uploaded</string>
+    <string name="settings_debug_log_upload_failed">Upload failed: %1$s</string>
+    <string name="update_found_title">New version available</string>
+    <string name="update_found_message">New version: %1$s\nSize: %2$.1f MB\n\nDownload it?</string>
+    <string name="update_download">Download</string>
+    <string name="update_verifying">Verifying the update…</string>
+    <string name="update_checking">Checking for a new version…</string>
+    <string name="update_none_offered">The server offers no update right now</string>
+    <string name="update_up_to_date">Already up to date (%1$s)</string>
+    <string name="update_offered_toast">New version %1$s: open Settings and tap “Check for updates” to download</string>
+    <string name="update_failed_unavailable">The server cannot provide the update right now; try again later</string>
+    <string name="update_failed_changed">The version on the server changed; check for updates again</string>
+    <string name="update_failed_bad_sha">The update failed verification; check for updates again</string>
+    <string name="update_failed_disconnected">Disconnected; reconnect and tap “Check for updates” to resume</string>
+    <string name="update_failed_write">Could not write the update file</string>
+    <string name="update_download_label">Downloading update</string>
+    <string name="update_download_label_version">Downloading update (%1$s)</string>
+    <string name="update_installer_failed">Cannot open the installer: %1$s</string>
 </resources>

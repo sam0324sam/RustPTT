@@ -15,6 +15,7 @@ import se.lublin.mumla.app.DrawerAdapter;
 import se.lublin.mumla.app.MumlaActivity;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.DisplayClarityHelper;
+import se.lublin.mumla.telemetry.TelemetryCodes;
 
 public class SettingsActivity extends BaseClarityActivity {
     private static final String TAG = SettingsActivity.class.getName();
@@ -66,7 +67,7 @@ public class SettingsActivity extends BaseClarityActivity {
                             .commit();
                 } catch (Exception e) {
                     Log.w(TAG, "Failed to launch settings fragment: " + fragmentClassName, e);
-                    TelemetryStore.getInstance(this).recordEvent("UI-501", 10, 0);
+                    TelemetryStore.getInstance(this).recordEvent(TelemetryCodes.UI_ACTION_FAILED, 10, 0);
                 }
             }
         });

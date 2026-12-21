@@ -47,13 +47,6 @@ public final class TelemetryStore {
     private static final long WATCHDOG_INTERVAL_MS = 2000L;
     private static final long WATCHDOG_STALL_THRESHOLD_MS = 2000L;
 
-    // Unified error/event code constants
-    public static final String EVENT_SYS_CRASH = "SYS-401";
-    public static final String EVENT_SYS_DIRTY_EXIT = "SYS-402";
-    public static final String EVENT_SYS_MAIN_LOOPER_STALL = "SYS-403";
-    public static final String EVENT_SYS_GPS_TIMEOUT = "SYS-404";
-    public static final String EVENT_SYS_FGS_FALLBACK = "SYS-406";
-
     private static final String MARKER_PREFS_NAME = "mumla_telemetry_marker";
     private static final String KEY_SESSION_ALIVE = "session_alive";
     private static final String KEY_SESSION_VERSION = "session_version";
@@ -233,8 +226,8 @@ public final class TelemetryStore {
                 long stallMs = now - mLastPingSentMs.get();
                 if (stallMs >= WATCHDOG_STALL_THRESHOLD_MS) {
                     int clampedStall = (int) Math.min(Integer.MAX_VALUE, stallMs);
-                    recordEvent(EVENT_SYS_MAIN_LOOPER_STALL, clampedStall, 0);
-                    incrementCounter("sys_main_looper_stall_total");
+                    recordEvent(TelemetryCodes.EVENT_SYS_MAIN_LOOPER_STALL, clampedStall, 0);
+                    incrementCounter(TelemetryCodes.SYS_MAIN_LOOPER_STALL_TOTAL);
                 }
                 return;
             }
@@ -355,8 +348,8 @@ public final class TelemetryStore {
                 if (mMarkerStorage.isAlive()) {
                     mHadDirtyExit = true;
                     mLastDirtyVersion = mMarkerStorage.getVersion();
-                    recordEvent(EVENT_SYS_DIRTY_EXIT, 1, 0);
-                    incrementCounter("sys_dirty_exit_total");
+                    recordEvent(TelemetryCodes.EVENT_SYS_DIRTY_EXIT, 1, 0);
+                    incrementCounter(TelemetryCodes.SYS_DIRTY_EXIT_TOTAL);
                     Log.w(TAG, "Detected previous dirty exit (prevVersion=" + mLastDirtyVersion + ")");
                 }
             }

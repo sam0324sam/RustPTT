@@ -157,7 +157,7 @@ public class TelemetryStoreTest {
         clock.elapsedMs += 2_500L;
         driver.tick.run();
         assertEquals(1L, store.getCounter("sys_main_looper_stall_total"));
-        assertTrue(store.formatDiagnosticSummary(null).contains(TelemetryStore.EVENT_SYS_MAIN_LOOPER_STALL));
+        assertTrue(store.formatDiagnosticSummary(null).contains(TelemetryCodes.EVENT_SYS_MAIN_LOOPER_STALL));
 
         // Ref-count requires two stops
         store.stopMainLooperWatchdog();

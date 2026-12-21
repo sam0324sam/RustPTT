@@ -35,8 +35,8 @@ public final class BatteryMonitor {
     static final long UNPLUG_SETTLE_MS = 75_000L;
     static final long DISCHARGE_DEBOUNCE_MS = 10_000L;
     static final long DEFERRED_TALK_END_DELAY_MS = 400L;
-    static final int CRITICAL_UNPLUG_THRESHOLD = 20;
-    static final int CRITICAL_IMMEDIATE_THRESHOLD = 10;
+    static final int CRITICAL_UNPLUG_THRESHOLD = BatteryPolicy.UNPLUG_ANNOUNCE_PERCENT;
+    static final int CRITICAL_IMMEDIATE_THRESHOLD = BatteryPolicy.CRITICAL_PERCENT;
     static final int HYSTERESIS_MARGIN_PERCENT = 2;
 
     public interface Clock {

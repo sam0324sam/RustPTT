@@ -20,6 +20,7 @@ import android.view.WindowManager;
 
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.service.PocketLockState;
+import se.lublin.mumla.telemetry.TelemetryCodes;
 
 /**
  * 口袋純淨防誤觸鎖定層：
@@ -234,7 +235,7 @@ public class PocketLockActivity extends Activity {
             }
         } catch (Exception e) {
             Log.w(TAG, "Failed to acquire PocketLock WakeLock", e);
-            TelemetryStore.getInstance(this).recordEvent("UI-505", 1, 0);
+            TelemetryStore.getInstance(this).recordEvent(TelemetryCodes.UI_POCKET_LOCK_WAKELOCK, 1, 0);
         }
     }
 
@@ -246,7 +247,7 @@ public class PocketLockActivity extends Activity {
                 }
             } catch (Exception e) {
                 Log.w(TAG, "Failed to release PocketLock WakeLock", e);
-                TelemetryStore.getInstance(this).recordEvent("UI-505", 2, 0);
+                TelemetryStore.getInstance(this).recordEvent(TelemetryCodes.UI_POCKET_LOCK_WAKELOCK, 2, 0);
             }
             mFocusWakeLock = null;
         }

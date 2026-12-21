@@ -9,7 +9,6 @@ import androidx.preference.Preference;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
-import java.util.Locale;
 
 import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.R;
@@ -76,14 +75,15 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
             uploadLogPref.setOnPreferenceClickListener(preference -> {
                 RemoteOps service = mRemoteOps;
                 if (service == null || !service.isConnected()) {
-                    Toast.makeText(requireContext(), "請先連線", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(requireContext(), R.string.settings_connect_first, Toast.LENGTH_SHORT).show();
                     return true;
                 }
                 Toast.makeText(requireContext(), R.string.pref_uploading_log, Toast.LENGTH_SHORT).show();
                 final Context appCtx = requireContext().getApplicationContext();
                 service.uploadDebugLog(RemoteLogUploader.REASON_MANUAL, error ->
                         AppExecutors.mainHandler().post(() -> Toast.makeText(appCtx,
-                                error == null ? "除錯日誌已上傳" : "上傳失敗: " + error,
+                                error == null ? appCtx.getString(R.string.settings_debug_log_uploaded)
+                                        : appCtx.getString(R.string.settings_debug_log_upload_failed, error),
                                 Toast.LENGTH_LONG).show()));
                 return true;
             });
@@ -95,7 +95,7 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
             mCheckUpdatePref.setOnPreferenceClickListener(preference -> {
                 RemoteOps service = mRemoteOps;
                 if (service == null || !service.isInChannel()) {
-                    Toast.makeText(requireContext(), "請先進入頻道", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(requireContext(), R.string.settings_join_channel_first, Toast.LENGTH_SHORT).show();
                     return true;
                 }
                 AppUpdaterManager.checkForUpdate(requireContext());
@@ -157,32 +157,32 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
     private void reloadServerConfig() {
         // A change reaches the service through ServerConfigSync's event; it switches to the new default.
         ServerConfigSync.getInstance(requireContext()).syncAsync(true, result -> {
-                if (!isAdded()) {
-                    return;
-                }
-                String message;
-                if (result == null || result.status() == ServerConfigFileManager.SyncReport.Status.ERROR) {
-                    message = getString(R.string.reload_server_config_error);
-                } else if (result.status() == ServerConfigFileManager.SyncReport.Status.NO_FILE) {
-                    message = getString(R.string.reload_server_config_no_file);
-                } else if (result.status() == ServerConfigFileManager.SyncReport.Status.EMPTY) {
-                    message = getString(R.string.reload_server_config_empty);
-                } else {
-                    message = getString(R.string.reload_server_config_result,
-                            result.inserted(), result.updated(), result.deleted());
-                }
-                Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
+            if (!isAdded()) {
+                return;
+            }
+            String message;
+            if (result == null || result.status() == ServerConfigFileManager.SyncReport.Status.ERROR) {
+                message = getString(R.string.reload_server_config_error);
+            } else if (result.status() == ServerConfigFileManager.SyncReport.Status.NO_FILE) {
+                message = getString(R.string.reload_server_config_no_file);
+            } else if (result.status() == ServerConfigFileManager.SyncReport.Status.EMPTY) {
+                message = getString(R.string.reload_server_config_empty);
+            } else {
+                message = getString(R.string.reload_server_config_result,
+                        result.inserted(), result.updated(), result.deleted());
+            }
+            Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
         });
     }
 
     private void askToDownload(@NonNull OtaClient.Info info) {
-        String message = String.format(Locale.US, "新版本：%s\n大小：%.1f MB\n\n是否下載？",
+        String message = getString(R.string.update_found_message,
                 info.versionName(), info.size() / (1024.0 * 1024.0));
         Context appContext = requireContext().getApplicationContext();
         new MaterialAlertDialogBuilder(requireContext())
-                .setTitle("發現新版本")
+                .setTitle(R.string.update_found_title)
                 .setMessage(message)
-                .setPositiveButton("下載", (dialog, which) ->
+                .setPositiveButton(R.string.update_download, (dialog, which) ->
                         AppUpdaterManager.download(appContext, info))
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();

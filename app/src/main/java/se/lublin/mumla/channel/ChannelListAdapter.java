@@ -51,12 +51,12 @@ import se.lublin.humla.model.IUser;
 import se.lublin.humla.model.Server;
 import se.lublin.humla.model.TalkState;
 import se.lublin.mumla.R;
-import se.lublin.mumla.app.UiBackgroundExecutor;
 import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.drawable.CircleDrawable;
 import se.lublin.mumla.util.DisplayClarityHelper;
 import se.lublin.mumla.service.SessionGateway;
 import se.lublin.humla.ConnectionState;
+import se.lublin.mumla.util.AppExecutors;
 
 /**
  * Created by andrew on 31/07/13.
@@ -493,7 +493,7 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
             final int userId = user.getUserId();
             final boolean localMuted = user.isLocalMuted();
             final boolean localIgnored = user.isLocalIgnored();
-            UiBackgroundExecutor.execute(() -> {
+            AppExecutors.io().execute(() -> {
                 try {
                     if (localMuted) {
                         mDatabase.addLocalMutedUser(serverId, userId);

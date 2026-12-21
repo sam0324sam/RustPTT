@@ -37,6 +37,7 @@ import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.service.DeviceRole;
 import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.telemetry.TelemetryStore;
+import se.lublin.mumla.telemetry.TelemetryCodes;
 
 /**
  * Constructs an intent for connection to a MumlaService and executes it.
@@ -110,7 +111,7 @@ public class ServerConnectTask extends AsyncTask<Server, Void, Intent> {
             ContextCompat.startForegroundService(mAppContext, intent);
         } catch (IllegalStateException e) {
             Log.e(TAG, "Failed to start foreground MumlaService", e);
-            TelemetryStore.getInstance(mAppContext).recordEvent("UI-501", 20, 0);
+            TelemetryStore.getInstance(mAppContext).recordEvent(TelemetryCodes.UI_ACTION_FAILED, 20, 0);
         }
     }
 }

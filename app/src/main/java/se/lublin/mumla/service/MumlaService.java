@@ -82,6 +82,7 @@ import se.lublin.humla.IHumlaSession;
 import se.lublin.mumla.util.ServerConfigSync;
 import se.lublin.mumla.RuntimeState;
 import se.lublin.humla.ConnectionState;
+import se.lublin.mumla.telemetry.TelemetryCodes;
 
 /**
  * An extension of the Humla service with some added Mumla-exclusive non-standard Mumble features.
@@ -319,7 +320,7 @@ public class MumlaService extends HumlaService implements
             mNotification.show();
 
             if (isReconnecting()) {
-                TelemetryStore.getInstance(MumlaService.this).incrementCounter("reconnect_attempt_total");
+                TelemetryStore.getInstance(MumlaService.this).incrementCounter(TelemetryCodes.RECONNECT_ATTEMPT_TOTAL);
             }
 
             mErrorShown = false;
@@ -363,9 +364,9 @@ public class MumlaService extends HumlaService implements
 
             TelemetryStore telemetry = TelemetryStore.getInstance(MumlaService.this);
             if (e != null) {
-                telemetry.incrementCounter("disconnect_total");
+                telemetry.incrementCounter(TelemetryCodes.DISCONNECT_TOTAL);
                 int reasonOrd = e.getReason() != null ? e.getReason().ordinal() : -1;
-                telemetry.recordEvent("NET-101", reasonOrd, isReconnecting() ? 1 : 0);
+                telemetry.recordEvent(TelemetryCodes.NET_DISCONNECTED, reasonOrd, isReconnecting() ? 1 : 0);
             }
 
             if (e != null && isReconnecting()) {
@@ -1755,7 +1756,7 @@ public class MumlaService extends HumlaService implements
             public void onBatteryStatusChanged(@NonNull BatteryMonitor.Snapshot snapshot) {
                 GpsBeaconManager.getInstance(MumlaService.this)
                         .updateBatteryStatus(snapshot.percent, snapshot.isCharging);
-                boolean lowBatt = snapshot.percent > 0 && snapshot.percent <= 15 && !snapshot.isCharging;
+                boolean lowBatt = BatteryPolicy.isLedLow(snapshot.percent, snapshot.isCharging);
                 if (lowBatt != mLowBatteryLedActive) {
                     mLowBatteryLedActive = lowBatt;
                     updateHardwareLed(false);

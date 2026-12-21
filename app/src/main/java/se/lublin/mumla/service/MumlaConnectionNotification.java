@@ -44,6 +44,7 @@ import se.lublin.mumla.app.DrawerAdapter;
 import se.lublin.mumla.app.MumlaActivity;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.location.LocationPermissions;
+import se.lublin.mumla.telemetry.TelemetryCodes;
 
 /**
  * Single persistent foreground-service notification state machine for MumlaService.
@@ -281,7 +282,7 @@ public class MumlaConnectionNotification {
             try {
                 mService.startForeground(NotificationIds.CONNECTION, notification);
                 mForegroundActive = true;
-                telemetry.incrementCounter("fgs_start_mic_total");
+                telemetry.incrementCounter(TelemetryCodes.FGS_START_MIC_TOTAL);
                 return;
             } catch (RuntimeException e) {
                 Log.w(TAG, "Failed to start foreground service, posting regular notification instead", e);
@@ -289,8 +290,8 @@ public class MumlaConnectionNotification {
         }
 
         mForegroundActive = false;
-        telemetry.incrementCounter("fgs_fallback_notif_total");
-        telemetry.recordEvent(TelemetryStore.EVENT_SYS_FGS_FALLBACK, Build.VERSION.SDK_INT, 0);
+        telemetry.incrementCounter(TelemetryCodes.FGS_FALLBACK_NOTIF_TOTAL);
+        telemetry.recordEvent(TelemetryCodes.EVENT_SYS_FGS_FALLBACK, Build.VERSION.SDK_INT, 0);
         notifyInPlace(notification);
     }
 

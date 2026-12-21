@@ -22,6 +22,8 @@ import se.lublin.humla.protobuf.Mumble;
 import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.update.OtaClient;
 import androidx.annotation.Nullable;
+import androidx.annotation.StringRes;
+import se.lublin.mumla.R;
 
 /**
  * Checks for and downloads APK updates over the Mumble connection ({@link OtaClient}), then
@@ -129,15 +131,17 @@ public final class AppUpdaterManager {
     public static void checkForUpdate(@NonNull Context context) {
         final Context appCtx = context.getApplicationContext();
         if (sState == State.VERIFYING) {
-            showSingleToast(appCtx, sCurrentStatus.isEmpty() ? "正在驗證安裝檔…" : sCurrentStatus,
+            showSingleToast(appCtx, sCurrentStatus.isEmpty()
+                            ? appCtx.getString(R.string.update_verifying) : sCurrentStatus,
                     Toast.LENGTH_SHORT);
             return;
         }
         // A press while CHECKING or DOWNLOADING asks again: an unanswered CHECK is retried, and an
         // INFO for the version being downloaded makes OtaClient re-send GET from the .part size,
         // which recovers a stalled stream without any timer.
-        updateState(State.CHECKING, "正在檢查新版本…");
-        showSingleToast(appCtx, "正在檢查新版本…", Toast.LENGTH_SHORT);
+        String checking = appCtx.getString(R.string.update_checking);
+        updateState(State.CHECKING, checking);
+        showSingleToast(appCtx, checking, Toast.LENGTH_SHORT);
         OTA_EXECUTOR.execute(() -> client(appCtx).check());
     }
 
@@ -145,7 +149,7 @@ public final class AppUpdaterManager {
     public static void download(@NonNull Context context, @NonNull OtaClient.Info info) {
         final Context appCtx = context.getApplicationContext();
         sDownloadName = info.versionName();
-        updateState(State.DOWNLOADING, formatDownloadProgress(info.versionName(), 0, info.size()));
+        updateState(State.DOWNLOADING, formatDownloadProgress(appCtx, info.versionName(), 0, info.size()));
         OTA_EXECUTOR.execute(() -> client(appCtx).download(info));
     }
 
@@ -209,16 +213,17 @@ public final class AppUpdaterManager {
             updateState(State.IDLE, "");
             if (!newer) {
                 toast(info.size() == 0
-                        ? "伺服器目前沒有提供更新"
-                        : "目前已是最新版本 (" + BuildConfig.VERSION_NAME + ")");
+                        ? sAppContext.getString(R.string.update_none_offered)
+                        : sAppContext.getString(R.string.update_up_to_date, BuildConfig.VERSION_NAME));
                 return;
             }
             Log.i(TAG, "Update offered: " + info.versionName() + " (" + info.versionCode()
                     + ") > " + BuildConfig.VERSION_CODE);
             AppExecutors.mainHandler().post(() -> {
                 if (sListeners.isEmpty()) {
-                    showSingleToast(sAppContext, "發現新版 " + info.versionName()
-                            + "，請到設定按「檢查更新」下載", Toast.LENGTH_LONG);
+                    showSingleToast(sAppContext,
+                            sAppContext.getString(R.string.update_offered_toast, info.versionName()),
+                            Toast.LENGTH_LONG);
                 }
                 for (UpdateListener listener : sListeners) {
                     listener.onUpdateOffered(info);
@@ -229,14 +234,14 @@ public final class AppUpdaterManager {
         @Override
         public void onProgress(long have, long size) {
             if (have >= size) {
-                updateState(State.VERIFYING, "正在驗證安裝檔…");
+                updateState(State.VERIFYING, sAppContext.getString(R.string.update_verifying));
                 return;
             }
             long now = System.currentTimeMillis();
             // Throttle only while already DOWNLOADING, so a (re)started download shows at once.
             if (sState != State.DOWNLOADING || now - sLastProgressMs >= PROGRESS_NOTIFY_INTERVAL_MS) {
                 sLastProgressMs = now;
-                updateState(State.DOWNLOADING, formatDownloadProgress(sDownloadName, have, size));
+                updateState(State.DOWNLOADING, formatDownloadProgress(sAppContext, sDownloadName, have, size));
             }
         }
 
@@ -256,33 +261,36 @@ public final class AppUpdaterManager {
                     || !OtaClient.FAIL_BAD_SHA256.equals(reason);
             updateState(State.IDLE, "");
             if (userInitiated) {
-                toast(failureMessage(reason));
+                toast(sAppContext.getString(failureMessage(reason)));
             }
         }
     }
 
-    @NonNull
-    private static String failureMessage(@NonNull String reason) {
+    @StringRes
+    private static int failureMessage(@NonNull String reason) {
         switch (reason) {
             case OtaClient.FAIL_UNAVAILABLE:
-                return "伺服器目前無法提供更新，請稍後再試";
+                return R.string.update_failed_unavailable;
             case OtaClient.FAIL_CHANGED:
-                return "伺服器上的版本已更換，請重新檢查更新";
+                return R.string.update_failed_changed;
             case OtaClient.FAIL_BAD_SHA256:
-                return "安裝檔驗證失敗，請重新檢查更新";
+                return R.string.update_failed_bad_sha;
             case OtaClient.FAIL_DISCONNECTED:
-                return "連線中斷，重新連線後按「檢查更新」可續傳";
+                return R.string.update_failed_disconnected;
             default:
-                return "更新檔寫入失敗";
+                return R.string.update_failed_write;
         }
     }
 
-    private static String formatDownloadProgress(@NonNull String versionName,
+    private static String formatDownloadProgress(@NonNull Context context,
+                                                 @NonNull String versionName,
                                                  long downloadedBytes,
                                                  long totalBytes) {
         double downloadedMb = downloadedBytes / (1024.0 * 1024.0);
         // Empty after an app restart when INFO resumes an earlier .part on its own.
-        String label = versionName.isEmpty() ? "下載新版" : "下載新版 (" + versionName + ")";
+        String label = versionName.isEmpty()
+                ? context.getString(R.string.update_download_label)
+                : context.getString(R.string.update_download_label_version, versionName);
         if (totalBytes > 0) {
             int percent = (int) Math.min(100L, (downloadedBytes * 100L) / totalBytes);
             double totalMb = totalBytes / (1024.0 * 1024.0);
@@ -315,7 +323,8 @@ public final class AppUpdaterManager {
             context.startActivity(intent);
         } catch (Exception e) {
             Log.e(TAG, "Failed to launch APK installer", e);
-            showSingleToast(context, "無法開啟安裝器: " + e.getMessage(), Toast.LENGTH_LONG);
+            showSingleToast(context, context.getString(R.string.update_installer_failed, e.getMessage()),
+                    Toast.LENGTH_LONG);
         }
     }
 

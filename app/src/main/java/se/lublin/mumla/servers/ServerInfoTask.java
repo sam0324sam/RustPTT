@@ -29,6 +29,7 @@ import java.nio.ByteBuffer;
 
 import se.lublin.humla.model.Server;
 import se.lublin.mumla.telemetry.TelemetryStore;
+import se.lublin.mumla.telemetry.TelemetryCodes;
 
 /**
  * Pings the requested server and returns a ServerInfoResponse.
@@ -86,12 +87,12 @@ public class ServerInfoTask extends AsyncTask<Server, Void, ServerInfoResponse> 
 
         } catch (SocketTimeoutException e) {
             if (mAppContext != null) {
-                TelemetryStore.getInstance(mAppContext).recordEvent("UI-506", 1, 0);
+                TelemetryStore.getInstance(mAppContext).recordEvent(TelemetryCodes.UI_SERVER_INFO_FAILED, 1, 0);
             }
         } catch (Exception e) {
             Log.d(TAG, "Server ping failed for " + server.getHost() + ": " + e.getMessage());
             if (mAppContext != null) {
-                TelemetryStore.getInstance(mAppContext).recordEvent("UI-506", 2, 0);
+                TelemetryStore.getInstance(mAppContext).recordEvent(TelemetryCodes.UI_SERVER_INFO_FAILED, 2, 0);
             }
         }
 

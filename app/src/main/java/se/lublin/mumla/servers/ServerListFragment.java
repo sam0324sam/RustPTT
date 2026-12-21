@@ -41,9 +41,9 @@ import java.util.List;
 
 import se.lublin.humla.model.Server;
 import se.lublin.mumla.R;
-import se.lublin.mumla.app.UiBackgroundExecutor;
 import se.lublin.mumla.db.DatabaseProvider;
 import se.lublin.mumla.db.MumlaDatabase;
+import se.lublin.mumla.util.AppExecutors;
 
 /**
  * Displays a list of servers, and allows the user to connect and edit them.
@@ -173,7 +173,7 @@ public class ServerListFragment extends Fragment implements OnItemClickListener,
                         mServerAdapter.remove(server);
                     }
                     if (db != null) {
-                        UiBackgroundExecutor.execute(() -> {
+                        AppExecutors.io().execute(() -> {
                             try {
                                 db.removeServer(server);
                             } catch (Exception e) {
@@ -191,7 +191,7 @@ public class ServerListFragment extends Fragment implements OnItemClickListener,
         if (db == null) {
             return;
         }
-        UiBackgroundExecutor.execute(() -> {
+        AppExecutors.io().execute(() -> {
             List<Server> fetched;
             try {
                 fetched = db.getServers(mSource);
@@ -200,7 +200,7 @@ public class ServerListFragment extends Fragment implements OnItemClickListener,
                 fetched = new ArrayList<>();
             }
             final List<Server> servers = fetched != null ? new ArrayList<>(fetched) : new ArrayList<>();
-            UiBackgroundExecutor.postMain(() -> {
+            AppExecutors.runOnMain(() -> {
                 if (!isAdded() || getActivity() == null || mServerGrid == null) {
                     return;
                 }

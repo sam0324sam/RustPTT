@@ -64,6 +64,7 @@ import se.lublin.mumla.util.DisplayClarityHelper;
 import se.lublin.mumla.util.HumlaServiceFragment;
 import se.lublin.mumla.service.SessionGateway;
 import se.lublin.humla.ConnectionState;
+import se.lublin.mumla.telemetry.TelemetryCodes;
 
 /**
  * Class to encapsulate both a ChannelListFragment and ChannelChatFragment.
@@ -96,7 +97,7 @@ public class ChannelFragment extends HumlaServiceFragment implements SharedPrefe
     private final Runnable mPttFeedbackWatchdog = () -> {
         if (mTouchPttActive && isAdded() && getContext() != null) {
             Log.w(TAG, "PTT UI feedback timeout (>2s without TALKING state)");
-            TelemetryStore.getInstance(getContext()).recordEvent("UI-503", 1, 0);
+            TelemetryStore.getInstance(getContext()).recordEvent(TelemetryCodes.UI_PTT_BUTTON_ANOMALY, 1, 0);
         }
     };
 
@@ -156,7 +157,7 @@ public class ChannelFragment extends HumlaServiceFragment implements SharedPrefe
         }
         if (downTs > 0L && getContext() != null) {
             long latencyMs = Math.max(0L, SystemClock.elapsedRealtime() - downTs);
-            TelemetryStore.getInstance(getContext()).recordLatencyMs("ptt_ui_feedback_ms", latencyMs);
+            TelemetryStore.getInstance(getContext()).recordLatencyMs(TelemetryCodes.PTT_UI_FEEDBACK_MS, latencyMs);
         }
     }
 
@@ -216,7 +217,7 @@ public class ChannelFragment extends HumlaServiceFragment implements SharedPrefe
                 case MotionEvent.ACTION_CANCEL:
                     if (mTouchPttActive && getContext() != null) {
                         Log.w(TAG, "Touch PTT received ACTION_CANCEL; releasing talk key to prevent hot-mic");
-                        TelemetryStore.getInstance(getContext()).recordEvent("UI-503", 2, 0);
+                        TelemetryStore.getInstance(getContext()).recordEvent(TelemetryCodes.UI_PTT_BUTTON_ANOMALY, 2, 0);
                     }
                     // Fall through to release talk key
                 case MotionEvent.ACTION_UP:

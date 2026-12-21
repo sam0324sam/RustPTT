@@ -95,6 +95,8 @@ import se.lublin.mumla.location.LocationPermissions;
 import se.lublin.mumla.service.DisconnectInfo;
 import se.lublin.mumla.util.ServerConfigSync;
 import se.lublin.mumla.RuntimeState;
+import se.lublin.mumla.util.AppExecutors;
+import se.lublin.mumla.telemetry.TelemetryCodes;
 
 public class MumlaActivity extends BaseClarityActivity implements ListView.OnItemClickListener,
         ServerListFragment.ServerConnectHandler, HumlaServiceProvider, DatabaseProvider,
@@ -300,7 +302,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                         if (appStart > 0L) {
                             long ttidMs = Math.max(0L, SystemClock.elapsedRealtime() - appStart);
                             TelemetryStore.getInstance(getApplicationContext())
-                                    .recordLatencyMs("cold_start_ttid_ms", ttidMs);
+                                    .recordLatencyMs(TelemetryCodes.COLD_START_TTID_MS, ttidMs);
                         }
                         return true;
                     }
@@ -451,7 +453,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             return;
         }
         final ServerConfigSync sync = ServerConfigSync.getInstance(this);
-        UiBackgroundExecutor.execute(() -> {
+        AppExecutors.io().execute(() -> {
             try {
                 if (initialOpen) {
                     db.open();
@@ -760,7 +762,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         FragmentManager fm = getSupportFragmentManager();
         if (fm.isStateSaved()) {
             mPendingDrawerFragmentId = fragmentId;
-            TelemetryStore.getInstance(this).recordEvent("UI-501", 1, fragmentId);
+            TelemetryStore.getInstance(this).recordEvent(TelemetryCodes.UI_ACTION_FAILED, 1, fragmentId);
             Log.d(TAG, "Deferring loadDrawerFragment(" + fragmentId + ") because state is saved");
             return;
         }
@@ -842,7 +844,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         }
         if (mServerPendingPerm == null) {
             Log.w(TAG, "No pending server after getting permissions");
-            TelemetryStore.getInstance(this).recordEvent("UI-502", 1, 0);
+            TelemetryStore.getInstance(this).recordEvent(TelemetryCodes.UI_NO_PENDING_SERVER, 1, 0);
             return;
         }
 
@@ -984,7 +986,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                             server1.setPassword(password);
                             if (server1.isSaved() && mDatabase != null) {
                                 final MumlaDatabase db = mDatabase;
-                                UiBackgroundExecutor.execute(() -> db.updateServer(server1));
+                                AppExecutors.io().execute(() -> db.updateServer(server1));
                             }
                             connectToServer(server1);
                         });
@@ -1078,19 +1080,19 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         }
         switch (action) {
             case ADD_ACTION:
-                UiBackgroundExecutor.execute(() -> {
+                AppExecutors.io().execute(() -> {
                     if (mDatabase != null) {
                         mDatabase.addServer(server);
                     }
-                    UiBackgroundExecutor.postMain(() -> loadDrawerFragment(DrawerAdapter.ITEM_FAVOURITES));
+                    AppExecutors.runOnMain(() -> loadDrawerFragment(DrawerAdapter.ITEM_FAVOURITES));
                 });
                 break;
             case EDIT_ACTION:
-                UiBackgroundExecutor.execute(() -> {
+                AppExecutors.io().execute(() -> {
                     if (mDatabase != null) {
                         mDatabase.updateServer(server);
                     }
-                    UiBackgroundExecutor.postMain(() -> loadDrawerFragment(DrawerAdapter.ITEM_FAVOURITES));
+                    AppExecutors.runOnMain(() -> loadDrawerFragment(DrawerAdapter.ITEM_FAVOURITES));
                 });
                 break;
             case CONNECT_ACTION:
