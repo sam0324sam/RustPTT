@@ -33,6 +33,8 @@ public class ToggleInputMode implements IInputMode {
     private volatile boolean mInputOn;
     /** Mic pre-warm for a granted PTT whose permit tone is still playing; see {@link #setArmed}. */
     private volatile boolean mArmed;
+    /** Mic wanted for the conversation warm window (gate closed); see {@link #setWarm}. */
+    private volatile boolean mWarm;
     /** {@link System#nanoTime()} from which captured frames may be sent; set on talk-on. */
     private volatile long mGateOpenNanos;
     private final Lock mToggleLock;
@@ -96,15 +98,33 @@ public class ToggleInputMode implements IInputMode {
         return mArmed;
     }
 
-    /** Like {@link #waitForInput()}, but also returns once the mic is armed. */
+    /**
+     * Wakes a suspended record thread to capture for the conversation warm window: every frame
+     * is still dropped, the mic only stays started so a reply press needs no mic start.
+     */
+    public void setWarm(boolean warm) {
+        mToggleLock.lock();
+        try {
+            mWarm = warm;
+            mToggleCondition.signalAll();
+        } finally {
+            mToggleLock.unlock();
+        }
+    }
+
+    public boolean isWarm() {
+        return mWarm;
+    }
+
+    /** Like {@link #waitForInput()}, but also returns once the mic is armed or warm. */
     public void waitForInputOrArmed() {
         mToggleLock.lock();
         try {
-            if (!mInputOn && !mArmed) {
+            if (!mInputOn && !mArmed && !mWarm) {
                 Log.v(TAG, "PTT: Suspending audio input.");
                 long startTime = System.currentTimeMillis();
                 try {
-                    while (!mInputOn && !mArmed) {
+                    while (!mInputOn && !mArmed && !mWarm) {
                         mToggleCondition.await();
                     }
                 } catch (InterruptedException e) {

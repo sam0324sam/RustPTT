@@ -23,6 +23,7 @@ import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.Arrays;
@@ -31,6 +32,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import se.lublin.humla.R;
 import se.lublin.humla.audio.AudioInput;
 import se.lublin.humla.audio.AudioOutput;
+import se.lublin.humla.audio.MicWarmWindow;
 import se.lublin.humla.audio.NativeAudio;
 import se.lublin.humla.audio.TxFrameGate;
 import se.lublin.humla.audio.encoder.IEncoder;
@@ -111,6 +113,16 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     // or RecordThread ring-buffer overflow) before suspending hardware mic capture.
     private static final long MIC_SUSPEND_DELAY_MS = 400L;
     private long mIdleSinceMs = 0L;
+    /**
+     * Conversation warm window: the mic keeps capturing (frames dropped) for a while after our
+     * release or a remote spurt, so a reply press needs no mic start and no output
+     * invalidation. Lock order: this, then the ToggleInputMode lock.
+     */
+    private final MicWarmWindow mWarmWindow = new MicWarmWindow();
+    /** Record thread only: the last frame was captured for a press (talk-on or armed). */
+    private boolean mPressActive;
+    /** Main thread: starts the mic for the window once the speaker has drained. */
+    private final Runnable mStartWarmMic = this::startWarmMicAfterDrain;
     /** Record thread only: drops PTT frames captured before the permit tone ended. */
     private final TxFrameGate mTxGate = new TxFrameGate();
     /**
@@ -210,6 +222,83 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         // Always bypass Android hardware NS/AGC effects so server-side DeepFilterNet3 is the sole denoiser.
         mInput = new AudioInput(this, mAudioSource, mSampleRate, mEchoCancellationMethod, false);
         mOutput = new AudioOutput(mOutputListener);
+        if (mInputMode instanceof ToggleInputMode) {
+            mOutput.setRxActivityListener(new AudioOutput.RxActivityListener() {
+                @Override
+                public void onRemoteSpeech(boolean speaking) {
+                    onRemoteSpeechChanged(speaking);
+                }
+
+                @Override
+                public void onOutputDrained(long acousticEndNanos) {
+                    onSpeakerDrained(acousticEndNanos);
+                }
+            });
+        }
+    }
+
+    /** Playback thread. */
+    private void onRemoteSpeechChanged(boolean speaking) {
+        if (!usesWarmWindow()) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (speaking) {
+            mWarmWindow.onRemoteSpurtStart();
+            mMainHandler.removeCallbacks(mStartWarmMic);
+        } else if (mWarmWindow.onRemoteSpurtEnd(now)) {
+            Log.i("MumlaPttDiag", "warm window: remote spurt ended, mic already warm; window restarted");
+        } else {
+            Log.i("MumlaPttDiag", "warm window: remote spurt ended; mic starts once the speaker is quiet");
+        }
+    }
+
+    /** Playback thread: the track stopped and has sounded everything by acousticEndNanos. */
+    private void onSpeakerDrained(long acousticEndNanos) {
+        if (!usesWarmWindow() || !mWarmWindow.isAwaitingDrain()) {
+            return;
+        }
+        long delayMs = Math.max(0L, (acousticEndNanos - System.nanoTime() + 999_999L) / 1_000_000L);
+        mMainHandler.removeCallbacks(mStartWarmMic);
+        mMainHandler.postDelayed(mStartWarmMic, delayMs);
+    }
+
+    /** Main thread, once the roger beep and tail have left the speaker. */
+    private void startWarmMicAfterDrain() {
+        ToggleInputMode toggle = (ToggleInputMode) mInputMode;
+        boolean start;
+        synchronized (mWarmWindow) {
+            start = mWarmWindow.onOutputDrained(SystemClock.uptimeMillis());
+            if (start) {
+                toggle.setWarm(true);
+            }
+        }
+        if (start) {
+            Log.i("MumlaPttDiag", "warm window: speaker quiet after the remote spurt; starting the mic for "
+                    + MicWarmWindow.WINDOW_MS / 1000L + " s");
+        }
+    }
+
+    /** The window applies to the AudioRecord PTT path only (the AAudio TX path never suspends this way). */
+    private boolean usesWarmWindow() {
+        return mInputMode instanceof ToggleInputMode && mNativeAaudioInputHandle == 0L;
+    }
+
+    /**
+     * Speculative pre-warm for a PTT key press that may follow (the key was seen in the system
+     * log before the vendor's broadcast): powers the speaker path up, silently, for
+     * {@code holdMs}. Does nothing audible, starts no mic and grants nothing; if no press
+     * follows the hold runs out by itself.
+     *
+     * @return true if the output was primed
+     */
+    public boolean prewarmForPttKey(long holdMs) {
+        // Also with a warm mic: the speaker path's power-up (~60-70 ms) is then all that
+        // stands between the press and the beep.
+        if (mOutput.getNativeRxHandle() == 0L) {
+            return false;
+        }
+        return mOutput.prewarmOutput(holdMs * 1_000_000L);
     }
 
     /**
@@ -492,8 +581,10 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             return ARM_NATIVE_TONE;
         }
         releaseDeferredTone();
-        // A mic that is still capturing (pressed again within the idle window) causes no
-        // invalidation, so the tone can play at once.
+        mWarmWindow.onLocalPress();
+        mMainHandler.removeCallbacks(mStartWarmMic);
+        // A mic that is still capturing (conversation warm window, or the 400 ms after a
+        // release) needs no start and causes no invalidation, so the tone can play at once.
         final ToggleInputMode toggle = (ToggleInputMode) mInputMode;
         final long seq = mArmSeq.incrementAndGet();
         final Runnable armMic = () -> {
@@ -514,8 +605,8 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         } else {
             playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
         }
-        Log.i("MumlaPttDiag", "armed: mic pre-warm, permit tone "
-                + (defer ? "waits for the mic" : "now"));
+        Log.i("MumlaPttDiag", "armed: " + (defer ? "mic pre-warm, permit tone waits for the mic"
+                : "mic already warm, permit tone now"));
         mLogFirstArmedFrame = true;
         if (defer) {
             mMainHandler.postDelayed(armMic, ARM_AFTER_PRIME_MAX_MS);
@@ -917,15 +1008,26 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         }
 
         mTalking = talking;
+        if (toggle != null) {
+            boolean pressActive = talkOn || toggle.isArmed();
+            if (mPressActive && !pressActive && usesWarmWindow()) {
+                mWarmWindow.onLocalRelease(SystemClock.uptimeMillis());
+                Log.i("MumlaPttDiag", "warm window: own release; mic stays warm for "
+                        + MicWarmWindow.WINDOW_MS / 1000L + " s");
+            }
+            mPressActive = pressActive;
+        }
         if (!talking) {
             if (toggle != null) {
-                long now = android.os.SystemClock.elapsedRealtime();
+                long now = SystemClock.uptimeMillis();
                 if (talkOn || toggle.isArmed()) {
                     // Armed or waiting for the gate: keep the mic warm.
                     mIdleSinceMs = 0L;
                 } else if (mIdleSinceMs == 0L) {
                     mIdleSinceMs = now;
-                } else if (now - mIdleSinceMs >= MIC_SUSPEND_DELAY_MS) {
+                } else if (now - mIdleSinceMs >= MIC_SUSPEND_DELAY_MS && mayCoolMic(toggle, now)) {
+                    // Past the release drain and the conversation warm window: frames were
+                    // dropped all along; now the mic itself stops.
                     mIdleSinceMs = 0L;
                     if (mInput.isRecording()) {
                         // Stop AudioRecord on the record thread itself (lock-free, zero deadlock)
@@ -934,10 +1036,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                         // That stop invalidated our idle AudioTrack (see armTransmit); re-create
                         // it now so the next press does not pay for it.
                         mOutput.refreshIdleTrack();
-                        toggle.waitForInputOrArmed();
-                        if (mInput.isRecording() && (toggle.isTalkingOn() || toggle.isArmed())) {
-                            mInput.resumeHardwareCapture();
-                        }
+                        waitToResumeCapture(toggle);
                         // Mic started, or disarmed before it could start: either way no
                         // invalidation is coming, so a waiting tone can play.
                         onCaptureLive();
@@ -946,6 +1045,53 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             } else {
                 mInputMode.waitForInput();
             }
+        }
+    }
+
+    /** Record thread: true once the warm window (if any) is over and the mic may suspend. */
+    private boolean mayCoolMic(ToggleInputMode toggle, long nowMs) {
+        synchronized (mWarmWindow) {
+            if (!mWarmWindow.mayCool(nowMs)) {
+                return false;
+            }
+            toggle.setWarm(false);
+            return true;
+        }
+    }
+
+    /**
+     * Record thread, mic suspended: waits for a press (talk-on or armed) or the warm window,
+     * and restarts capture for it. A warm wake is dropped if a remote spurt began meanwhile:
+     * the mic start would invalidate the track playing it.
+     */
+    private void waitToResumeCapture(ToggleInputMode toggle) {
+        while (mInput.isRecording()) {
+            toggle.waitForInputOrArmed();
+            if (Thread.currentThread().isInterrupted() || !mInput.isRecording()) {
+                return;
+            }
+            if (toggle.isTalkingOn() || toggle.isArmed()) {
+                mInput.resumeHardwareCapture();
+                return;
+            }
+            if (!toggle.isWarm()) {
+                continue; // disarmed before the mic could start: keep waiting
+            }
+            boolean start;
+            synchronized (mWarmWindow) {
+                start = mWarmWindow.mayStartForWindow(SystemClock.uptimeMillis());
+                if (!start) {
+                    toggle.setWarm(false);
+                }
+            }
+            if (start) {
+                mInput.resumeHardwareCapture();
+                // The start invalidated the idle track (stopped, silent); re-create it now.
+                mOutput.refreshIdleTrack();
+                Log.i("MumlaPttDiag", "warm window: mic started, frames dropped until a press");
+                return;
+            }
+            Log.i("MumlaPttDiag", "warm window: remote speech began before the mic started; mic stays off");
         }
     }
 

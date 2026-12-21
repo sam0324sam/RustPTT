@@ -164,6 +164,16 @@ public class MumlaService extends HumlaService implements
     // Decoupled hardware key bridge (WindowManager logcat) + dual-path PTT debouncer
     private HardwareKeyBridge mHardwareKeyBridge;
     private PttEventDebouncer mPttDebouncer;
+    /** Speculative speaker pre-warm on the system's PTT key log line; main thread only. */
+    private final PttKeyPrewarm mPttKeyPrewarm = new PttKeyPrewarm();
+    /** After a pre-warm's hold ends the stopped track still drains its buffer (up to ~80 ms). */
+    private static final long PREWARM_ALSA_DRAIN_MS = 100L;
+    private final Runnable mPttKeyPrewarmTimeout = () -> {
+        if (mPttKeyPrewarm.onTimeout(SystemClock.elapsedRealtime())) {
+            Log.i("MumlaPttDiag", "key pre-warm lapsed: no PTT press within "
+                    + PttKeyPrewarm.PREWARM_TIMEOUT_MS + " ms");
+        }
+    };
     private BroadcastReceiver mAuxCommandReceiver;
 
     // Time-Out Timer (TOT 60s)
@@ -575,6 +585,11 @@ public class MumlaService extends HumlaService implements
             @Override
             public void onPttUp(@NonNull PttEventDebouncer.Source source) {
                 onPttUpFromSource(source);
+            }
+
+            @Override
+            public void onPttKeyLine() {
+                onPttKeyLineSeen();
             }
 
             @Override
@@ -1093,11 +1108,42 @@ public class MumlaService extends HumlaService implements
         onTalkKeyUp();
     }
 
+    /**
+     * The system logged the PTT key before the vendor's broadcast (screen off: ~47 ms before).
+     * Powers the speaker path up silently so the permit tone is not held up by it; grants and
+     * sends nothing. See {@link PttKeyPrewarm}.
+     */
+    private void onPttKeyLineSeen() {
+        boolean pressed = mPttDebouncer != null && mPttDebouncer.isPressed();
+        if (!mPttKeyPrewarm.onKeyLine(pressed, SystemClock.elapsedRealtime())) {
+            return;
+        }
+        if (!isConnectionEstablished() || !isSynchronized()) {
+            return;
+        }
+        boolean primed = prewarmPttKey(PttKeyPrewarm.PREWARM_TIMEOUT_MS);
+        if (primed) {
+            // Our own (silent) stream now runs the ALSA PCM: keep the floor check's ALSA probe
+            // from taking it for someone else's audio and rejecting the press it is for.
+            markLocalSoundPlaying(PttKeyPrewarm.PREWARM_TIMEOUT_MS + PREWARM_ALSA_DRAIN_MS);
+        }
+        Log.i("MumlaPttDiag", "key pre-warm: PTT key line seen; speaker "
+                + (primed ? "primed" : "not primed (no native output)"));
+        if (mUiHandler != null) {
+            mUiHandler.removeCallbacks(mPttKeyPrewarmTimeout);
+            mUiHandler.postDelayed(mPttKeyPrewarmTimeout, PttKeyPrewarm.PREWARM_TIMEOUT_MS);
+        }
+    }
+
     @Override
     public void onTalkKeyDown() {
         notifyUserActivity();
         long pttStartMs = SystemClock.elapsedRealtime();
         Log.d(TAG, "onTalkKeyDown triggered");
+        long prewarmLead = mPttKeyPrewarm.onPress(pttStartMs);
+        if (prewarmLead >= 0L) {
+            Log.i("MumlaPttDiag", "key pre-warm led the press by " + prewarmLead + " ms");
+        }
 
         // 0. Auto-switch to PTT mode defensively if not already in PTT
         if (getTransmitMode() != Constants.TRANSMIT_PUSH_TO_TALK) {
@@ -1246,6 +1292,7 @@ public class MumlaService extends HumlaService implements
     public void onTalkKeyUp() {
         notifyUserActivity();
         Log.d(TAG, "onTalkKeyUp triggered");
+        mPttKeyPrewarm.onRelease(SystemClock.elapsedRealtime());
         boolean wasActive = isTalking() || mPendingPermitTx;
         stopTalkingAndCleanup();
         if (wasActive) {

@@ -44,6 +44,13 @@ public final class HardwareKeyBridge {
         void onPocketVolUpEvent(boolean isDown);
         void onPocketDpadDownPress();
         void onPocketOtherKeyPress(int keyCode);
+
+        /**
+         * WindowManager logged the PTT key ({@link PttKeyPrewarm#PTT_KEYCODE}) before the vendor's
+         * down/up broadcast. Logged for both down and up: a hint only, see {@link PttKeyPrewarm}.
+         */
+        default void onPttKeyLine() {
+        }
     }
 
     private final Context mAppContext;
@@ -58,6 +65,7 @@ public final class HardwareKeyBridge {
     private final Runnable mVolUpDownRunnable;
     private final Runnable mVolUpUpRunnable;
     private final Runnable mDpadDownPressRunnable;
+    private final Runnable mPttKeyLineRunnable;
 
     private Thread mLogcatThread;
     private volatile boolean mRunning = false;
@@ -77,6 +85,7 @@ public final class HardwareKeyBridge {
         mVolUpDownRunnable = () -> mCallback.onPocketVolUpEvent(true);
         mVolUpUpRunnable = () -> mCallback.onPocketVolUpEvent(false);
         mDpadDownPressRunnable = mCallback::onPocketDpadDownPress;
+        mPttKeyLineRunnable = mCallback::onPttKeyLine;
     }
 
     public synchronized void start() {
@@ -127,6 +136,10 @@ public final class HardwareKeyBridge {
                         new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
                     while (mRunning && (line = reader.readLine()) != null) {
+                        if (PttKeyPrewarm.isPttKeyLine(line)) {
+                            // Not exclusive: the same line still feeds the checks below.
+                            mUiHandler.postAtFrontOfQueue(mPttKeyLineRunnable);
+                        }
                         if (line.contains("unipro.hotkey.ptt.down")) {
                             mUiHandler.post(mTalkDownRunnable);
                         } else if (line.contains("unipro.hotkey.ptt.up")) {

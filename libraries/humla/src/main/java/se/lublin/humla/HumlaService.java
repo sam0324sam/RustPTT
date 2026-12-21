@@ -1528,6 +1528,15 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         return handler != null ? handler.armTransmit() : 0;
     }
 
+    /**
+     * Speculative, silent speaker pre-warm for a PTT press that may follow within
+     * {@code holdMs}; see {@link AudioHandler#prewarmForPttKey(long)}.
+     */
+    public boolean prewarmPttKey(long holdMs) {
+        AudioHandler handler = mAudioHandler;
+        return handler != null && handler.prewarmForPttKey(holdMs);
+    }
+
     public void disarmPttCapture() {
         AudioHandler handler = mAudioHandler;
         if (handler != null) {

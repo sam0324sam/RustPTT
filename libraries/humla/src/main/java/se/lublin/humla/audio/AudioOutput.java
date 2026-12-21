@@ -103,6 +103,13 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
     /** Run once on the playback thread when the primed track is playing; see primeForPermitTone. */
     private volatile Runnable mOnPrimed;
     private volatile boolean mTrackRefreshRequested = false;
+    /**
+     * After the last frame leaves the AudioTrack's buffer it still takes the HAL and the speaker
+     * path ~35-45 ms (measured on the G393) to sound; this margin covers that.
+     */
+    private static final long DRAIN_OUTPUT_LATENCY_NANOS = 60_000_000L;
+    /** Remote-talk and drain notifications for the conversation warm window; may be null. */
+    private volatile RxActivityListener mRxActivityListener;
     /** Offset of the permit tone's end in the chunk just mixed, or -1; playback thread only. */
     private int mPermitToneEndOffset = -1;
     private final PermitToneEndTracker mPermitToneEnd = new PermitToneEndTracker();
@@ -557,8 +564,17 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                             + " maxMixGap=" + (burstMaxMixGapUs / 1000L) + "ms"
                             + " skipped=" + (burstSkippedFrames * 1000L / AudioHandler.SAMPLE_RATE) + "ms");
                     Log.v(TAG, "Pausing thread.");
+                    long headNow = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
                     track.stop();
                     paused = true;
+                    RxActivityListener rx = mRxActivityListener;
+                    if (rx != null) {
+                        // stop() still plays out what the track holds: report when it has sounded.
+                        long pendingFrames = Math.max(0L, framesWritten - headNow);
+                        rx.onOutputDrained(System.nanoTime()
+                                + pendingFrames * 1_000_000_000L / AudioHandler.SAMPLE_RATE
+                                + DRAIN_OUTPUT_LATENCY_NANOS);
+                    }
                 }
                 if (mTrackRefreshRequested) {
                     mTrackRefreshRequested = false;
@@ -622,6 +638,7 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                 mPermitToneEndOffset = session;
                 continue;
             }
+            boolean wasSpeaking = mNativeSpeakingCount > 0;
             TalkState talkState;
             switch (st) {
                 case 0:
@@ -644,6 +661,11 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                     break;
             }
             onTalkStateUpdated(session, talkState);
+            boolean speaking = mNativeSpeakingCount > 0;
+            RxActivityListener rx = mRxActivityListener;
+            if (rx != null && speaking != wasSpeaking) {
+                rx.onRemoteSpeech(speaking);
+            }
         }
     }
 
@@ -666,14 +688,45 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
      * @return false if there is nothing to prime (AAudio output, no native mixer)
      */
     public boolean primeForPermitTone(Runnable onPrimed) {
+        return prime(onPrimed, PRIME_HOLD_NANOS);
+    }
+
+    /**
+     * Speculative pre-warm for a PTT key that may be on its way: starts the idle track, empty,
+     * for {@code holdNanos} so the speaker HAL is already up when the press arrives. Silent; if
+     * no press follows, the hold simply runs out and the track stops as usual.
+     */
+    public boolean prewarmOutput(long holdNanos) {
+        return prime(null, holdNanos);
+    }
+
+    private boolean prime(Runnable onPrimed, long holdNanos) {
         long handle = mNativeRxHandle;
         if (handle == 0L || mNativeAaudioHandle != 0L || mAudioTrack == null || !mRunning) {
             return false;
         }
-        mOnPrimed = onPrimed;
-        mPrimeUntilNanos = System.nanoTime() + PRIME_HOLD_NANOS;
+        if (onPrimed != null) {
+            mOnPrimed = onPrimed;
+        }
+        mPrimeUntilNanos = Math.max(mPrimeUntilNanos, System.nanoTime() + holdNanos);
         NativeAudio.rxMixerNotifyAudio(handle);
         return true;
+    }
+
+    public void setRxActivityListener(RxActivityListener listener) {
+        mRxActivityListener = listener;
+    }
+
+    /** Receive-side activity for the conversation warm window. Called on the playback thread. */
+    public interface RxActivityListener {
+        /** The first remote speaker started ({@code true}) or the last one stopped. */
+        void onRemoteSpeech(boolean speaking);
+
+        /**
+         * The playback thread stopped its track: everything written (roger beep and tail
+         * included) has left the speaker by {@code acousticEndNanos} ({@link System#nanoTime()}).
+         */
+        void onOutputDrained(long acousticEndNanos);
     }
 
     /**
