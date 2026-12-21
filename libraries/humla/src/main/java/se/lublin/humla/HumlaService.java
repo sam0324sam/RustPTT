@@ -172,7 +172,13 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     private ContinuousInputMode mContinuousInputMode;
 
     private static final int INITIAL_RECONNECT_DELAY = 3000;
-    private static final int MAX_RECONNECT_DELAY = 60000;
+    /**
+     * Cap on the reconnect backoff. Only a disconnected radio waits it, so a short cap costs a
+     * connection attempt every 10 s while the server is away and nothing while connected. When a
+     * spot server is reclaimed it drops every radio just before it goes (RustPTT-Server spot.rs),
+     * so with this cap each radio is back within about 10 s of the rebuilt server answering.
+     */
+    static final int MAX_RECONNECT_DELAY = 10000;
     private int mReconnectDelay = INITIAL_RECONNECT_DELAY;
     /** Channel an auto-join is about to enter; other channels are not saved until it runs. */
     private volatile int mPendingAutoJoinChannel = LastChannelPolicy.NONE;
@@ -967,6 +973,11 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         return conn != null && conn.probeLiveness(timeoutMs, callback);
     }
 
+    /** Exponential backoff: 3, 6, then every 10 s (MAX_RECONNECT_DELAY). */
+    static int nextReconnectDelay(int current) {
+        return Math.min(current * 2, MAX_RECONNECT_DELAY);
+    }
+
     public void setReconnecting(boolean reconnecting) {
         mReconnecting = reconnecting;
         mHandler.removeCallbacks(mReconnectRunnable);
@@ -985,8 +996,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                 int delay = mReconnectDelay;
                 Log.i(TAG, "Watchdog: Scheduling reconnect attempt in " + delay + " ms (exponential backoff)");
                 mHandler.postDelayed(mReconnectRunnable, delay);
-                // Exponential backoff up to 60s
-                mReconnectDelay = Math.min(mReconnectDelay * 2, MAX_RECONNECT_DELAY);
+                mReconnectDelay = nextReconnectDelay(mReconnectDelay);
             }
         } else {
             cancelPendingReconnect(true);
