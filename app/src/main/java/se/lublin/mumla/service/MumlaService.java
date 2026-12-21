@@ -17,13 +17,11 @@
 
 package se.lublin.mumla.service;
 
-import android.Manifest;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.os.Binder;
 import android.os.Bundle;
@@ -69,9 +67,7 @@ import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.R;
 import se.lublin.mumla.Settings;
 import se.lublin.mumla.app.ServerConnectTask;
-import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
-import se.lublin.mumla.util.ServerConfigFileManager;
 import se.lublin.mumla.service.ipc.TalkBroadcastReceiver;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppExecutors;
@@ -519,42 +515,23 @@ public class MumlaService extends HumlaService implements
         }
     }
 
-    private String mStartupAutoConnectReason = "";
-    private final Runnable mStartupAutoConnect = this::runStartupAutoConnect;
+    private StartupAutoConnector mStartupAutoConnector;
 
-    private void scheduleStartupAutoConnect(String reason) {
-        mStartupAutoConnectReason = reason;
-        mUiHandler.removeCallbacks(mStartupAutoConnect);
-        mUiHandler.postDelayed(mStartupAutoConnect, StartupAutoConnect.DELAY_MS);
-    }
+    private final StartupAutoConnector.Host mStartupAutoConnectHost = new StartupAutoConnector.Host() {
+        @Override
+        public boolean isIdle() {
+            return getConnectionState() == ConnectionState.DISCONNECTED;
+        }
 
-    private void runStartupAutoConnect() {
-        final String reason = mStartupAutoConnectReason;
-        final Context ctx = getApplicationContext();
-        AppExecutors.io().execute(() -> {
-            final MumlaDatabase db = MumlaSQLiteDatabase.getInstance(ctx);
-            Server target = null;
-            try {
-                ServerConfigFileManager.syncFromConfigFile(ctx, db, mSettings);  // the activity may not have run
-                target = StartupAutoConnect.pickTarget(db.getServers(), mSettings.getLastServer());
-            } catch (Exception e) {
-                Log.w(TAG, "Startup auto-connect: could not read the servers", e);
+        @Override
+        public void connect(@NonNull Server server) {
+            if (server.isSaved()) {
+                mSettings.setLastServer(server.getId());
             }
-            final Server chosen = target;
-            mUiHandler.post(() -> {
-                boolean mic = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO)
-                        == PackageManager.PERMISSION_GRANTED;
-                boolean idle = getConnectionState() == ConnectionState.DISCONNECTED;
-                if (chosen == null || !StartupAutoConnect.shouldConnect(mSettings.isAutoConnectOnStartEnabled(),
-                        mSettings.isUserDisconnected(), idle, mic)) {
-                    return;
-                }
-                Log.i(TAG, "Startup auto-connect (" + reason + "): connecting to " + chosen.getName()
-                        + " (" + chosen.getHost() + ")");
-                new ServerConnectTask(ctx, db).execute(chosen);
-            });
-        });
-    }
+            new ServerConnectTask(getApplicationContext(),
+                    MumlaSQLiteDatabase.getInstance(getApplicationContext())).execute(server);
+        }
+    };
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -564,7 +541,7 @@ public class MumlaService extends HumlaService implements
         }
         if (intent == null || ACTION_BOOT_START.equals(action) || ACTION_AUTO_CONNECT.equals(action)) {
             // intent == null: the system restarted us after killing the process (START_STICKY below)
-            scheduleStartupAutoConnect(intent == null ? "restarted" : action.substring(action.lastIndexOf('.') + 1));
+            mStartupAutoConnector.schedule(intent == null ? "restarted" : action.substring(action.lastIndexOf('.') + 1));
         }
         if (intent != null && (ACTION_BOOT_START.equals(intent.getAction())
                 || ACTION_CONNECT.equals(intent.getAction()))) {
@@ -594,6 +571,7 @@ public class MumlaService extends HumlaService implements
 
         // Register for preference changes
         mSettings = Settings.getInstance(this);
+        mStartupAutoConnector = new StartupAutoConnector(this, mSettings, mStartupAutoConnectHost);
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(this);
         preferences.registerOnSharedPreferenceChangeListener(this);
         startIdlePocketLock();
@@ -718,6 +696,9 @@ public class MumlaService extends HumlaService implements
 
     @Override
     public void onDestroy() {
+        if (mStartupAutoConnector != null) {
+            mStartupAutoConnector.cancel();
+        }
         // HumlaService detaches observers before disconnecting, so no disconnect callback reaches us.
         detachMapState();
         GpsBeaconManager.getInstance(this).stop();
@@ -1625,6 +1606,11 @@ public class MumlaService extends HumlaService implements
     @Override
     public SessionGateway getSessionGateway() {
         return mSessionGateway;
+    }
+
+    @Override
+    public StartupAutoConnector getStartupAutoConnector() {
+        return mStartupAutoConnector;
     }
 
     private void startIdlePocketLock() {

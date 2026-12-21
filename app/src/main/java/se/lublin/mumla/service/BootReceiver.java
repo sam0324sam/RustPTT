@@ -50,7 +50,6 @@ public class BootReceiver extends BroadcastReceiver {
                 try {
                     Intent launchIntent = new Intent(appCtx, MumlaActivity.class);
                     launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                    launchIntent.putExtra(MumlaActivity.EXTRA_AUTO_CONNECT, true);
                     appCtx.startActivity(launchIntent);
                     Log.i(TAG, "Successfully launched MumlaActivity on system boot");
                 } catch (Exception e) {

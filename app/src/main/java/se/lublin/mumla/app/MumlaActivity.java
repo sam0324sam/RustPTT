@@ -68,7 +68,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import se.lublin.humla.HumlaService;
 import se.lublin.humla.IHumlaService;
 import se.lublin.humla.model.Server;
 import se.lublin.humla.util.HumlaDisconnectedException;
@@ -89,7 +88,6 @@ import se.lublin.mumla.servers.ServerEditFragment;
 import se.lublin.mumla.service.DeviceRole;
 import se.lublin.mumla.service.IMumlaService;
 import se.lublin.mumla.service.MumlaService;
-import se.lublin.mumla.service.StartupAutoConnect;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppUpdaterManager;
 import se.lublin.mumla.util.DisplayClarityHelper;
@@ -108,13 +106,11 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
      * If specified, the provided integer drawer fragment ID is shown when the activity is created.
      */
     public static final String EXTRA_DRAWER_FRAGMENT = "drawer_fragment";
-    public static final String EXTRA_AUTO_CONNECT = "se.lublin.mumla.AUTO_CONNECT";
 
     private static final String STATE_PENDING_SERVER = "state_pending_server";
     private static final String STATE_PERM_NOTIF_ASKED = "state_perm_notif_asked";
     private static final String STATE_PERM_LOC_ASKED = "state_perm_loc_asked";
     private static final String STATE_AUTO_CONNECT_ATTEMPTED = "state_auto_connect_attempted";
-    private static final String STATE_USER_MANUALLY_DISCONNECTED = "state_user_manually_disconnected";
 
     private static final AtomicBoolean sColdStartRecorded = new AtomicBoolean(false);
     private static volatile String sLastConfigFingerprint = null;
@@ -148,7 +144,8 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     private boolean mPermLocationAsked = false;
 
     private boolean mAutoConnectAttempted = false;
-    private boolean mUserManuallyDisconnected = false;
+    /** The permission requests were started for the start-up connect: the service connects at the end. */
+    private boolean mStartupConnectPending = false;
 
     private AlertDialog mConnectingDialog;
     private AlertDialog mErrorDialog;
@@ -195,45 +192,21 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         }
     };
 
+    /**
+     * Once per activity: if the service's start-up connect is due, ask the runtime permissions a
+     * hand-made connect asks, then let the service connect (see {@link #connectToServerWithPerm}).
+     */
     private void checkAndAttemptAutoConnect() {
-        if (mAutoConnectAttempted || mUserManuallyDisconnected) {
+        if (mAutoConnectAttempted || mService == null) {
             return;
         }
-        if (mSettings == null || !mSettings.isAutoConnectOnStartEnabled()) {
-            return;
-        }
-        if (mService == null || mService.getConnectionState() != HumlaService.ConnectionState.DISCONNECTED) {
-            return;
-        }
-        mAutoConnectAttempted = true;
-        attemptAutoConnect();
-    }
-
-    private void attemptAutoConnect() {
-        final MumlaDatabase db = mDatabase;
-        final Settings settings = mSettings;
-        if (db == null || settings == null) {
-            return;
-        }
-        UiBackgroundExecutor.execute(() -> {
-            Server target = null;
-            try {
-                target = StartupAutoConnect.pickTarget(db.getServers(), settings.getLastServer());
-            } catch (Exception e) {
-                Log.w(TAG, "Error in attemptAutoConnect", e);
+        mService.getStartupAutoConnector().checkDue(() -> {
+            if (mAutoConnectAttempted || isFinishing() || isDestroyed()) {
+                return;
             }
-            final Server resolvedTarget = target;
-            UiBackgroundExecutor.postMain(() -> {
-                if (resolvedTarget == null || isFinishing() || isDestroyed() || mUserManuallyDisconnected) {
-                    return;
-                }
-                if (mService != null && mService.getConnectionState() != HumlaService.ConnectionState.DISCONNECTED) {
-                    return;
-                }
-                Log.i(TAG, "Turnkey Auto-Connect: connecting to " + resolvedTarget.getName()
-                        + " (" + resolvedTarget.getHost() + ")");
-                connectToServer(resolvedTarget);
-            });
+            mAutoConnectAttempted = true;
+            mStartupConnectPending = true;
+            connectToServerWithPerm();
         });
     }
 
@@ -313,7 +286,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             mPermPostNotificationsAsked = savedInstanceState.getBoolean(STATE_PERM_NOTIF_ASKED, false);
             mPermLocationAsked = savedInstanceState.getBoolean(STATE_PERM_LOC_ASKED, false);
             mAutoConnectAttempted = savedInstanceState.getBoolean(STATE_AUTO_CONNECT_ATTEMPTED, false);
-            mUserManuallyDisconnected = savedInstanceState.getBoolean(STATE_USER_MANUALLY_DISCONNECTED, false);
         }
 
         // Measure cold-start Time-To-Initial-Display (TTID) once per process
@@ -350,7 +322,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                     mDisconnectDialog = new MaterialAlertDialogBuilder(MumlaActivity.this)
                             .setMessage(getString(R.string.disconnectSure, serverName))
                             .setPositiveButton(R.string.confirm, (dialog, which) -> {
-                                mUserManuallyDisconnected = true;
                                 mSettings.setUserDisconnected(true);
                                 if (mService != null) {
                                     mService.disconnect();
@@ -466,7 +437,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         outState.putBoolean(STATE_PERM_NOTIF_ASKED, mPermPostNotificationsAsked);
         outState.putBoolean(STATE_PERM_LOC_ASKED, mPermLocationAsked);
         outState.putBoolean(STATE_AUTO_CONNECT_ATTEMPTED, mAutoConnectAttempted);
-        outState.putBoolean(STATE_USER_MANUALLY_DISCONNECTED, mUserManuallyDisconnected);
     }
 
     /**
@@ -630,7 +600,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         if (mDrawerToggle.onOptionsItemSelected(item))
             return true;
         if (item.getItemId() == R.id.action_disconnect) {
-            mUserManuallyDisconnected = true;
             mSettings.setUserDisconnected(true);
             IMumlaService service = getService();
             if (service != null) {
@@ -831,6 +800,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     }
 
     public void connectToServer(final Server server) {
+        mStartupConnectPending = false;
         mServerPendingPerm = server;
         connectToServerWithPerm();
     }
@@ -881,6 +851,13 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             return;
         }
 
+        if (mServerPendingPerm == null && mStartupConnectPending) {
+            mStartupConnectPending = false;
+            if (mService != null) {
+                mService.getStartupAutoConnector().connectNow("activity");
+            }
+            return;
+        }
         if (mServerPendingPerm == null) {
             Log.w(TAG, "No pending server after getting permissions");
             TelemetryStore.getInstance(this).recordEvent("UI-502", 1, 0);
@@ -908,7 +885,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             return;
         }
 
-        mUserManuallyDisconnected = false;
         mSettings.setUserDisconnected(false);
         if (server.isSaved()) {
             mSettings.setLastServer(server.getId());

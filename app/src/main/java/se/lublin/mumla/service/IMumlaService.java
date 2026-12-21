@@ -29,4 +29,7 @@ public interface IMumlaService extends IHumlaService {
 
     /** Session calls for the UI that are safe while disconnected. */
     SessionGateway getSessionGateway();
+
+    /** The start-up auto-connect; the UI only asks it (see {@link StartupAutoConnector}). */
+    StartupAutoConnector getStartupAutoConnector();
 }
