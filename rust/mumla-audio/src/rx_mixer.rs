@@ -52,6 +52,9 @@ struct ToneSegment {
     amp: f32,
     total_samples: usize,
     pos_samples: usize,
+    /// Last audible segment of the local PTT permit tone: finishing it raises
+    /// [`TALK_EVENT_PERMIT_TONE_END`].
+    ends_permit_tone: bool,
 }
 
 impl ToneSegment {
@@ -61,7 +64,13 @@ impl ToneSegment {
             amp,
             total_samples: (SAMPLE_RATE as usize * duration_ms) / 1000,
             pos_samples: 0,
+            ends_permit_tone: false,
         }
+    }
+
+    fn ending_permit_tone(mut self) -> Self {
+        self.ends_permit_tone = true;
+        self
     }
 
     fn silence(duration_ms: usize) -> Self {
@@ -70,6 +79,7 @@ impl ToneSegment {
             amp: 0.0,
             total_samples: (SAMPLE_RATE as usize * duration_ms) / 1000,
             pos_samples: 0,
+            ends_permit_tone: false,
         }
     }
 
@@ -113,6 +123,8 @@ impl ToneSegment {
 struct RxToneGenerator {
     enabled: bool,
     queue: VecDeque<ToneSegment>,
+    /// Samples into the last mixed chunk at which the permit tone's final sample was mixed.
+    permit_tone_end_offset: Option<usize>,
 }
 
 impl RxToneGenerator {
@@ -120,6 +132,7 @@ impl RxToneGenerator {
         Self {
             enabled: true,
             queue: VecDeque::with_capacity(MAX_QUEUED_TONES),
+            permit_tone_end_offset: None,
         }
     }
 
@@ -185,11 +198,10 @@ impl RxToneGenerator {
             TONE_START_LOW_MS,
             TONE_START_AMP,
         ));
-        self.queue.push_back(ToneSegment::new(
-            TONE_START_HIGH_HZ,
-            TONE_START_HIGH_MS,
-            TONE_START_AMP,
-        ));
+        self.queue.push_back(
+            ToneSegment::new(TONE_START_HIGH_HZ, TONE_START_HIGH_MS, TONE_START_AMP)
+                .ending_permit_tone(),
+        );
         self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
@@ -260,13 +272,19 @@ impl RxToneGenerator {
 
     fn clear(&mut self) {
         self.queue.clear();
+        self.permit_tone_end_offset = None;
+    }
+
+    /// Returns where the permit tone ended in the last mixed chunk, once.
+    fn take_permit_tone_end(&mut self) -> Option<usize> {
+        self.permit_tone_end_offset.take()
     }
 
     fn mix_into(&mut self, out_pcm: &mut [i16]) {
         if self.queue.is_empty() {
             return;
         }
-        for sample in out_pcm.iter_mut() {
+        for (idx, sample) in out_pcm.iter_mut().enumerate() {
             while let Some(front) = self.queue.front() {
                 if front.is_finished() {
                     self.queue.pop_front();
@@ -278,6 +296,9 @@ impl RxToneGenerator {
                 break;
             };
             let tone = seg.next_sample() * f32::from(i16::MAX);
+            if seg.ends_permit_tone && seg.is_finished() {
+                self.permit_tone_end_offset = Some(idx + 1);
+            }
             let mixed = (f32::from(*sample) + tone)
                 .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
                 .round() as i16;
@@ -297,6 +318,10 @@ pub const TALK_STATE_TALKING: u8 = 0;
 pub const TALK_STATE_SHOUTING: u8 = 1;
 pub const TALK_STATE_WHISPERING: u8 = 2;
 pub const TALK_STATE_PASSIVE: u8 = 0xFF;
+/// Not a talk state: a talk event `(offset, TALK_EVENT_PERMIT_TONE_END)` says the local PTT
+/// permit tone's last sample is sample `offset - 1` of the chunk just mixed, so the caller can
+/// time when the tone leaves the speaker.
+pub const TALK_EVENT_PERMIT_TONE_END: u8 = 0xFE;
 
 /// Writes one line to Android logcat (tag `MumlaRxDiag`); no-op on host builds.
 fn rx_diag_log(msg: &str) {
@@ -967,8 +992,11 @@ impl RxMixerEngine {
         self.tone_gen.has_pending() || self.local_clip_pos < self.local_clip_pcm.len()
     }
 
-    fn mix_local_audio_into(&mut self, out_pcm: &mut [i16]) {
+    fn mix_local_audio_into(&mut self, out_pcm: &mut [i16], talk_events: &mut Vec<(i32, u8)>) {
         self.tone_gen.mix_into(out_pcm);
+        if let Some(offset) = self.tone_gen.take_permit_tone_end() {
+            talk_events.push((i32::try_from(offset).unwrap_or(i32::MAX), TALK_EVENT_PERMIT_TONE_END));
+        }
         if self.local_clip_pos < self.local_clip_pcm.len() {
             let rem = self.local_clip_pcm.len() - self.local_clip_pos;
             let take = rem.min(out_pcm.len());
@@ -1038,7 +1066,7 @@ impl RxMixerEngine {
         if self.sessions.is_empty() {
             if self.has_local_audio() {
                 out_pcm[..req].fill(0);
-                self.mix_local_audio_into(&mut out_pcm[..req]);
+                self.mix_local_audio_into(&mut out_pcm[..req], talk_events);
                 return true;
             }
             return false;
@@ -1086,7 +1114,7 @@ impl RxMixerEngine {
             }
             if self.has_local_audio() {
                 out_pcm[..req].fill(0);
-                self.mix_local_audio_into(&mut out_pcm[..req]);
+                self.mix_local_audio_into(&mut out_pcm[..req], talk_events);
                 return true;
             }
             return false;
@@ -1105,7 +1133,7 @@ impl RxMixerEngine {
         }
         self.post_proc.process_to_i16(&self.mix_accum[..req], &mut out_pcm[..req]);
         // Mix signaling tones and local voice announcements AFTER the speaker protection stage.
-        self.mix_local_audio_into(&mut out_pcm[..req]);
+        self.mix_local_audio_into(&mut out_pcm[..req], talk_events);
 
         for sid in dead_ids {
             if let Some(sess) = self.sessions.remove(&sid) {
@@ -1328,6 +1356,71 @@ mod tests {
         }
         // 45ms roger beep + 100ms drain = 145ms -> 8 chunks of 20ms
         assert_eq!(end_chunks, 8);
+    }
+
+    fn permit_end_events(events: &[(i32, u8)]) -> Vec<i32> {
+        events
+            .iter()
+            .filter(|&&(_, st)| st == TALK_EVENT_PERMIT_TONE_END)
+            .map(|&(offset, _)| offset)
+            .collect()
+    }
+
+    #[test]
+    fn permit_tone_end_is_reported_once_at_its_last_sample() {
+        let mut mixer = RxMixerEngine::new(960);
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        assert!(mixer.play_local_tone(1));
+        let mut found = Vec::new();
+        let mut chunk = 0usize;
+        while mixer.mix_next_frame(&mut out, &mut events) {
+            for offset in permit_end_events(&events) {
+                found.push((chunk, offset));
+            }
+            chunk += 1;
+            assert!(chunk < 20);
+        }
+        // 50 ms + 50 ms = 4800 samples: the last tone sample is the last sample of chunk 4.
+        assert_eq!(found, vec![(4, 960)]);
+    }
+
+    #[test]
+    fn permit_tone_end_offset_points_inside_a_chunk() {
+        // 441-sample chunks put the 4800th sample at offset 4800 - 10 * 441 = 390 of chunk 10.
+        let mut mixer = RxMixerEngine::new(441);
+        mixer.requested_samples = 441;
+        let mut out = [0i16; 441];
+        let mut events = Vec::new();
+        mixer.play_local_start_tone();
+        let mut found = Vec::new();
+        let mut chunk = 0usize;
+        while mixer.mix_next_frame(&mut out, &mut events) {
+            for offset in permit_end_events(&events) {
+                found.push((chunk, offset));
+            }
+            chunk += 1;
+            assert!(chunk < 40);
+        }
+        assert_eq!(found, vec![(10, 390)]);
+    }
+
+    #[test]
+    fn other_tones_and_a_stopped_permit_tone_report_no_end() {
+        let mut mixer = RxMixerEngine::new(960);
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        for tone_id in 2..=7 {
+            assert!(mixer.play_local_tone(tone_id));
+            while mixer.mix_next_frame(&mut out, &mut events) {
+                assert!(permit_end_events(&events).is_empty(), "tone {tone_id}");
+            }
+        }
+        assert!(mixer.play_local_tone(1));
+        assert!(mixer.mix_next_frame(&mut out, &mut events));
+        assert!(mixer.play_local_tone(0));
+        assert!(!mixer.mix_next_frame(&mut out, &mut events));
+        assert!(permit_end_events(&events).is_empty());
     }
 
     #[test]
