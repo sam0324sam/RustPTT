@@ -1,4 +1,4 @@
-package se.lublin.mumla.util;
+package se.lublin.mumla.update;
 
 import android.content.Context;
 import android.content.Intent;
@@ -24,6 +24,7 @@ import se.lublin.mumla.update.OtaClient;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import se.lublin.mumla.R;
+import se.lublin.mumla.util.AppExecutors;
 
 /**
  * Checks for and downloads APK updates over the Mumble connection ({@link OtaClient}), then

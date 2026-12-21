@@ -13,7 +13,7 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatDelegate;
 import androidx.preference.PreferenceManager;
 
-import se.lublin.mumla.util.CrashLogHandler;
+import se.lublin.mumla.logging.CrashLogHandler;
 import se.lublin.mumla.service.PocketLockState;
 
 public class MumlaApplication extends Application implements SharedPreferences.OnSharedPreferenceChangeListener {

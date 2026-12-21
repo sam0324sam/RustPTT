@@ -1,6 +1,6 @@
 package se.lublin.mumla.service;
 
-import se.lublin.mumla.util.LogUploadClient;
+import se.lublin.mumla.logging.LogUploadClient;
 
 /** The few service calls the settings screen needs, handed out by {@link MumlaService.MumlaBinder}. */
 public interface RemoteOps {

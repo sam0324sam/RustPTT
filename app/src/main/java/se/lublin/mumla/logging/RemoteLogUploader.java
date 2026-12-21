@@ -1,4 +1,4 @@
-package se.lublin.mumla.util;
+package se.lublin.mumla.logging;
 
 import android.content.Context;
 import android.os.Build;
@@ -35,6 +35,8 @@ import se.lublin.mumla.service.SessionIdentity;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.RuntimeState;
 import se.lublin.mumla.db.ServerStore;
+import se.lublin.mumla.util.AppExecutors;
+import se.lublin.mumla.util.DisplayClarityHelper;
 
 /**
  * Builds device diagnostic logs and hands crash, manual and server-requested uploads to a

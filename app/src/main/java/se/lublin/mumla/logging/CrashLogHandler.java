@@ -1,4 +1,4 @@
-package se.lublin.mumla.util;
+package se.lublin.mumla.logging;
 
 import android.content.Context;
 import android.os.Build;

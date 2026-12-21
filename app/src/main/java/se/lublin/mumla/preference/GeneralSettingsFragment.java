@@ -12,13 +12,13 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.R;
-import se.lublin.mumla.util.ServerConfigFileManager;
+import se.lublin.mumla.servers.ServerConfigFileManager;
 import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.service.TimezoneGuardianManager;
 import se.lublin.mumla.update.OtaClient;
 import se.lublin.mumla.util.AppExecutors;
-import se.lublin.mumla.util.AppUpdaterManager;
-import se.lublin.mumla.util.RemoteLogUploader;
+import se.lublin.mumla.update.AppUpdaterManager;
+import se.lublin.mumla.logging.RemoteLogUploader;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;

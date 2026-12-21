@@ -1,4 +1,4 @@
-package se.lublin.mumla.util;
+package se.lublin.mumla.audio;
 
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
@@ -11,6 +11,7 @@ import android.util.Log;
 import androidx.annotation.Nullable;
 
 import se.lublin.humla.audio.NativeAudio;
+import se.lublin.mumla.util.AppExecutors;
 
 /**
  * PTT & UI sound router backed primarily by the unified Rust {@code RxMixerEngine}

@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import se.lublin.humla.ConnectionState;
+import se.lublin.mumla.servers.ServerConfigFileManager;
 
 public class ServerConfigSyncTest {
     private String fingerprint;

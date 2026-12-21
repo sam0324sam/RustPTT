@@ -1,4 +1,4 @@
-package se.lublin.mumla.util;
+package se.lublin.mumla.logging;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;

@@ -1,4 +1,4 @@
-package se.lublin.mumla.util;
+package se.lublin.mumla.audio;
 
 import android.content.Context;
 import android.media.AudioAttributes;
@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 
 import se.lublin.humla.audio.NativeAudio;
 import se.lublin.mumla.R;
+import se.lublin.mumla.util.AppExecutors;
 
 /**
  * Dedicated in-memory PCM voice announcement engine for concise time, volume, & battery alerts.

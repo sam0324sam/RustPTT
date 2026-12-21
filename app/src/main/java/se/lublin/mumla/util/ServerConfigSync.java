@@ -22,6 +22,7 @@ import se.lublin.mumla.Settings;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
 import se.lublin.mumla.RuntimeState;
 import se.lublin.humla.ConnectionState;
+import se.lublin.mumla.servers.ServerConfigFileManager;
 
 /**
  * The one way into {@link ServerConfigFileManager#syncFromConfigFile}. It holds the config-file

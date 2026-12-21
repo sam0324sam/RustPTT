@@ -82,7 +82,7 @@ import se.lublin.mumla.service.DeviceRole;
 import se.lublin.mumla.service.IMumlaService;
 import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.telemetry.TelemetryStore;
-import se.lublin.mumla.util.AppUpdaterManager;
+import se.lublin.mumla.update.AppUpdaterManager;
 import se.lublin.mumla.util.DisplayClarityHelper;
 import se.lublin.mumla.util.HumlaServiceFragment;
 import se.lublin.mumla.util.HumlaServiceProvider;

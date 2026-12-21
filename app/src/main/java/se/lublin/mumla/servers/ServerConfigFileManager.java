@@ -1,4 +1,4 @@
-package se.lublin.mumla.util;
+package se.lublin.mumla.servers;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -32,6 +32,7 @@ import se.lublin.mumla.Settings;
 import se.lublin.mumla.db.ServerStore;
 import se.lublin.mumla.RuntimeState;
 import se.lublin.mumla.service.LastChannelStore;
+import se.lublin.mumla.logging.RemoteLogUploader;
 
 /**
  * Manages file-based server configuration (/sdcard/mumla_config.json).

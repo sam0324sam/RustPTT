@@ -1,4 +1,4 @@
-package se.lublin.mumla.util;
+package se.lublin.mumla.audio;
 
 import org.junit.Assert;
 import org.junit.Assume;
