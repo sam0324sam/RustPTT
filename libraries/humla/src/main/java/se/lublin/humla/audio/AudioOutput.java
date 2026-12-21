@@ -58,6 +58,8 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
 
     private final Map<Integer, AudioOutputSpeech> mAudioOutputs = new HashMap<>();
     private AudioTrack mAudioTrack;
+    /** Stream passed to startPlaying (STREAM_VOICE_CALL on Bluetooth SCO); reused by the AAudio fallback. */
+    private volatile int mAudioStream = AudioManager.STREAM_MUSIC;
     /** Mix chunk size in 16-bit PCM samples (20ms = 960 shorts at 48kHz). */
     private int mMixChunkSamples;
     private Thread mThread;
@@ -124,6 +126,7 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
         Log.v(TAG, "Using AudioTrack bufferBytes=" + trackBufferBytes
                 + " (min=" + minBufferSize + "), mixChunkSamples=" + mMixChunkSamples);
 
+        mAudioStream = audioStream;
         mAudioTrack = createLowLatencyAudioTrack(audioStream, trackBufferBytes);
 
         mLastObservedTrackUnderruns = 0;
@@ -319,7 +322,7 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                     int minBuf = AudioTrack.getMinBufferSize(AudioHandler.SAMPLE_RATE,
                             AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
                     int trackBufferBytes = Math.max(minBuf, AudioHandler.FRAME_SIZE * 2 * 4);
-                    mAudioTrack = createLowLatencyAudioTrack(AudioManager.STREAM_MUSIC, trackBufferBytes);
+                    mAudioTrack = createLowLatencyAudioTrack(mAudioStream, trackBufferBytes);
                 } catch (AudioInitializationException e) {
                     Log.e(TAG, "AudioTrack fallback failed", e);
                     mRunning = false;
