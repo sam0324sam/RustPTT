@@ -20,7 +20,6 @@ package se.lublin.mumla.channel;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.RemoteException;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -56,7 +55,7 @@ public class ServerInfoFragment extends HumlaServiceFragment {
                 if (isAdded() && isVisible()) {
                     updateData();
                 }
-            } catch (RemoteException | HumlaDisconnectedException | IllegalStateException e) {
+            } catch (HumlaDisconnectedException | IllegalStateException e) {
                 Log.d(TAG, "ServerInfo poll skipped: " + e.getMessage());
             }
             if (mPolling) {
@@ -91,7 +90,7 @@ public class ServerInfoFragment extends HumlaServiceFragment {
     /**
      * Updates the info from the service.
      */
-    public void updateData() throws RemoteException {
+    public void updateData() {
         if (!isAdded() || getService() == null || !getService().isConnected()) {
             return;
         }

@@ -65,10 +65,9 @@ public class ServerConnectTask extends AsyncTask<Server, Void, Intent> {
         /* Convert input method defined in settings to an integer format used by Humla. */
         int inputMethod = mSettings.getHumlaInputMethod();
 
-        int audioSource = mSettings.isHandsetMode() ?
-                MediaRecorder.AudioSource.DEFAULT : MediaRecorder.AudioSource.MIC;
-        int audioStream = mSettings.isHandsetMode() ?
-                AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC;
+        // Loudspeaker radio: always the main mic and the music stream (no handset mode).
+        int audioSource = MediaRecorder.AudioSource.MIC;
+        int audioStream = AudioManager.STREAM_MUSIC;
 
         Intent connectIntent = new Intent(mAppContext, MumlaService.class);
         connectIntent.putExtra(HumlaService.EXTRAS_SERVER, server);

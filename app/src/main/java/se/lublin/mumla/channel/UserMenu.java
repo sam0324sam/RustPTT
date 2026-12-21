@@ -24,7 +24,6 @@ import android.view.MenuItem;
 import android.view.View;
 
 import androidx.appcompat.widget.PopupMenu;
-import androidx.fragment.app.FragmentManager;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -48,7 +47,7 @@ public class UserMenu implements PermissionsPopupMenu.IOnMenuPrepareListener, Po
     private final IUserLocalStateListener mStateListener;
 
     public UserMenu(Context context, IUser user, IHumlaService service,
-                    FragmentManager fragmentManager, IUserLocalStateListener stateListener) {
+                    IUserLocalStateListener stateListener) {
         mContext = context;
         mUser = user;
         mService = service;

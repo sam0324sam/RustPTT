@@ -103,8 +103,6 @@ public class MumlaService extends HumlaService implements
     public static final String ACTION_AUTO_CONNECT = "se.lublin.mumla.action.AUTO_CONNECT";
 
     /** Undocumented constant that permits a proximity-sensing wake lock. */
-    public static final int PROXIMITY_SCREEN_OFF_WAKE_LOCK = 32;
-    public static final int RECONNECT_DELAY = 10000;
     private static final int MAX_MESSAGE_LOG_SIZE = 200; // Prevent unbounded RAM growth during multi-week uptime
 
     private final Object mMessageLogLock = new Object();
@@ -124,7 +122,6 @@ public class MumlaService extends HumlaService implements
     private MumlaMessageNotification mMessageNotification;
     private MumlaReconnectNotification mReconnectNotification;
     /** Proximity lock for handset mode. */
-    private PowerManager.WakeLock mProximityLock;
     /**
      * True if an error causing disconnection has been dismissed by the user.
      * This should serve as a hint not to bother the user.
@@ -728,7 +725,6 @@ public class MumlaService extends HumlaService implements
         if (mUiHandler != null) {
             mUiHandler.removeCallbacks(mLedResyncRunnable);
         }
-        setProximitySensorOn(false);
 
         if (mBatteryMonitor != null) {
             mBatteryMonitor.stop();
@@ -861,7 +857,6 @@ public class MumlaService extends HumlaService implements
         }
 
         // Ensure proximity lock is never left active (handset mode removed)
-        setProximitySensorOn(false);
 
         RemoteLogUploader.uploadPendingCrashIfAny(this, logUploader());
         Server target = getTargetServer();
@@ -880,7 +875,6 @@ public class MumlaService extends HumlaService implements
         logUploader().onDisconnected();
         detachMapState();
 
-        setProximitySensorOn(false);
 
         clearMessageLog();
         if (mMessageNotification != null) {
@@ -916,7 +910,6 @@ public class MumlaService extends HumlaService implements
                 changedExtras.putInt(EXTRAS_FRAMES_PER_PACKET, mSettings.getFramesPerPacket());
                 break;
             case Settings.PREF_USE_TOR:
-            case Settings.PREF_DISABLE_OPUS:
                 requiresReconnect = true;
                 break;
             default:
@@ -932,39 +925,6 @@ public class MumlaService extends HumlaService implements
 
         if (requiresReconnect && isConnectionEstablished()) {
             Toast.makeText(this, R.string.change_requires_reconnect, Toast.LENGTH_LONG).show();
-        }
-    }
-
-    private synchronized void setProximitySensorOn(boolean on) {
-        if (on) {
-            if (mProximityLock != null) {
-                try {
-                    if (mProximityLock.isHeld()) {
-                        mProximityLock.release();
-                    }
-                } catch (Exception ignored) {}
-                mProximityLock = null;
-            }
-            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-            if (pm != null) {
-                try {
-                    mProximityLock = pm.newWakeLock(PROXIMITY_SCREEN_OFF_WAKE_LOCK, "Mumla:Proximity");
-                    mProximityLock.setReferenceCounted(false);
-                    mProximityLock.acquire();
-                } catch (Exception e) {
-                    Log.w(TAG, "Failed to acquire proximity WakeLock", e);
-                    mProximityLock = null;
-                }
-            }
-        } else {
-            if (mProximityLock != null) {
-                try {
-                    if (mProximityLock.isHeld()) {
-                        mProximityLock.release();
-                    }
-                } catch (Exception ignored) {}
-                mProximityLock = null;
-            }
         }
     }
 
@@ -1134,10 +1094,6 @@ public class MumlaService extends HumlaService implements
             return true;
         }
         return false;
-    }
-
-    public boolean isChannelOrAlsaBusy() {
-        return isFloorBusy();
     }
 
     /**

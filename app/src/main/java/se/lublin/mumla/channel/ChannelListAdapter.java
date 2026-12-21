@@ -24,7 +24,6 @@ import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Drawable.ConstantState;
-import android.os.RemoteException;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.LruCache;
@@ -39,7 +38,6 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.res.ResourcesCompat;
-import androidx.fragment.app.FragmentManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import java.util.ArrayList;
@@ -59,7 +57,6 @@ import se.lublin.mumla.R;
 import se.lublin.mumla.app.UiBackgroundExecutor;
 import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.drawable.CircleDrawable;
-import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.util.DisplayClarityHelper;
 
 /**
@@ -87,7 +84,6 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
     private OnUserClickListener mUserClickListener;
     private OnChannelClickListener mChannelClickListener;
     private boolean mShowChannelUserCount;
-    private final FragmentManager mFragmentManager;
 
     // Cached display clarity settings and drawables to avoid per-bind SharedPreferences / resource lookups
     private final boolean mClarityModeEnabled;
@@ -113,13 +109,11 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
     }
 
     public ChannelListAdapter(Context context, IHumlaService service, MumlaDatabase database,
-                              FragmentManager fragmentManager,
-                              boolean showChannelUserCount) throws RemoteException {
+                              boolean showChannelUserCount) {
         setHasStableIds(true);
         mContext = context;
         mService = service;
         mDatabase = database;
-        mFragmentManager = fragmentManager;
         mShowChannelUserCount = showChannelUserCount;
 
         mClarityModeEnabled = DisplayClarityHelper.isClarityModeEnabled(context);
@@ -256,7 +250,7 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
             });
 
             cvh.mMoreButton.setOnClickListener(v -> {
-                ChannelMenu menu = new ChannelMenu(mContext, channel, mService, mDatabase, mFragmentManager);
+                ChannelMenu menu = new ChannelMenu(mContext, channel, mService);
                 menu.showPopup(v);
             });
 
@@ -297,9 +291,8 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
                     uvh.mUserHolder.getPaddingBottom());
 
             uvh.mMoreButton.setOnClickListener(v -> {
-                if (mService instanceof MumlaService) {
-                    UserMenu menu = new UserMenu(mContext, user, (MumlaService) mService,
-                            mFragmentManager, ChannelListAdapter.this);
+                if (mService != null) {
+                    UserMenu menu = new UserMenu(mContext, user, mService, ChannelListAdapter.this);
                     menu.showPopup(v);
                 }
             });
@@ -330,13 +323,8 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
 
     @Override
     public long getItemId(int position) {
-        try {
-            Long id = mNodes.get(position).getId();
-            return id != null ? id : -1L;
-        } catch (RemoteException e) {
-            Log.w(TAG, "getItemId failed", e);
-        }
-        return -1L;
+        Long id = mNodes.get(position).getId();
+        return id != null ? id : -1L;
     }
 
     /**
@@ -451,13 +439,9 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
         long itemId = session | USER_ID_MASK;
         for (int i = 0; i < mNodes.size(); i++) {
             Node node = mNodes.get(i);
-            try {
-                Long id = node.getId();
-                if (id != null && id == itemId) {
-                    return i;
-                }
-            } catch (RemoteException e) {
-                Log.w(TAG, "getUserPosition failed", e);
+            Long id = node.getId();
+            if (id != null && id == itemId) {
+                return i;
             }
         }
         return -1;
@@ -467,13 +451,9 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
         long itemId = channelId | CHANNEL_ID_MASK;
         for (int i = 0; i < mNodes.size(); i++) {
             Node node = mNodes.get(i);
-            try {
-                Long id = node.getId();
-                if (id != null && id == itemId) {
-                    return i;
-                }
-            } catch (RemoteException e) {
-                Log.w(TAG, "getChannelPosition failed", e);
+            Long id = node.getId();
+            if (id != null && id == itemId) {
+                return i;
             }
         }
         return -1;
@@ -632,7 +612,7 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
             return mUser;
         }
 
-        public Long getId() throws RemoteException {
+        public Long getId() {
             if (isChannel()) {
                 return CHANNEL_ID_MASK | mChannel.getId();
             } else if (isUser()) {

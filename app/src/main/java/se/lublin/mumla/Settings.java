@@ -20,7 +20,6 @@ package se.lublin.mumla;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Log;
-import android.view.Gravity;
 
 import androidx.preference.PreferenceManager;
 
@@ -56,22 +55,12 @@ public class Settings {
     public static final String PREF_PUSH_KEY = "talkKey";
     public static final Integer DEFAULT_PUSH_KEY = -1;
 
-    public static final String PREF_HOT_CORNER_KEY = "hotCorner";
-    public static final String ARRAY_HOT_CORNER_NONE = "none";
-    public static final String ARRAY_HOT_CORNER_TOP_LEFT = "topLeft";
-    public static final String ARRAY_HOT_CORNER_BOTTOM_LEFT = "bottomLeft";
-    public static final String ARRAY_HOT_CORNER_TOP_RIGHT = "topRight";
-    public static final String ARRAY_HOT_CORNER_BOTTOM_RIGHT = "bottomRight";
-    public static final String DEFAULT_HOT_CORNER = ARRAY_HOT_CORNER_NONE;
-
     public static final String PREF_PUSH_BUTTON_HIDE_KEY = "hidePtt";
     public static final Boolean DEFAULT_PUSH_BUTTON_HIDE = false;
 
     public static final String PREF_PTT_TOGGLE = "togglePtt";
     public static final Boolean DEFAULT_PTT_TOGGLE = false;
 
-    public static final String PREF_INPUT_RATE = "input_quality";
-    public static final String DEFAULT_RATE = "48000";
     private static final int DEFAULT_RATE_INT = 48000;
 
     public static final String PREF_INPUT_QUALITY = "input_bitrate";
@@ -80,21 +69,7 @@ public class Settings {
     public static final String PREF_AMPLITUDE_BOOST = "inputVolume";
     public static final Integer DEFAULT_AMPLITUDE_BOOST = 100;
 
-    public static final String PREF_CHAT_NOTIFY = "chatNotify";
-    public static final Boolean DEFAULT_CHAT_NOTIFY = true;
-
-    public static final String PREF_USE_TTS = "useTts";
-    public static final Boolean DEFAULT_USE_TTS = true;
-
-    public static final String PREF_SHORT_TTS_MESSAGES = "shortTtsMessages";
-    public static final boolean DEFAULT_SHORT_TTS_MESSAGES = false;
-
-    public static final String PREF_AUTO_RECONNECT = "autoReconnect";
-    public static final Boolean DEFAULT_AUTO_RECONNECT = true;
-
-    public static final String PREF_THEME = "theme";
     public static final String PREF_LANGUAGE = "language";
-    public static final String PREF_LOW_RES_CLARITY_MODE = "lowResClarityMode";
     public static final String LOW_RES_CLARITY_AUTO = "auto";
     public static final String LOW_RES_CLARITY_ON = "on";
     public static final String LOW_RES_CLARITY_OFF = "off";
@@ -111,36 +86,14 @@ public class Settings {
     public static final String PREF_DEFAULT_USERNAME = "defaultUsername";
     public static final String DEFAULT_DEFAULT_USERNAME = "Mumla_User"; // funny var name
 
-    public static final String PREF_FORCE_TCP = "forceTcp";
-    public static final Boolean DEFAULT_FORCE_TCP = false;
-
     public static final String PREF_USE_TOR = "useTor";
     public static final Boolean DEFAULT_USE_TOR = false;
-
-    public static final String PREF_DISABLE_OPUS = "disableOpus";
-    public static final Boolean DEFAULT_DISABLE_OPUS = false;
-
-    public static final String PREF_LOAD_IMAGES = "load_images";
-    public static final boolean DEFAULT_LOAD_IMAGES = true;
 
     public static final String PREF_FRAMES_PER_PACKET = "audio_per_packet";
     public static final String DEFAULT_FRAMES_PER_PACKET = "2";
     private static final int DEFAULT_FRAMES_PER_PACKET_INT = 2;
 
-    public static final String PREF_HALF_DUPLEX = "half_duplex";
-    public static final boolean DEFAULT_HALF_DUPLEX = false;
-
-    public static final String PREF_HANDSET_MODE = "handset_mode";
-    public static final boolean DEFAULT_HANDSET_MODE = false;
-
-    public static final String PREF_PREPROCESSOR_ENABLED = "preprocessor_enabled";
-    public static final boolean DEFAULT_PREPROCESSOR_ENABLED = true;
-
-    public static final String PREF_ECHO_CANCELLATION_METHOD = "echo_cancellation_method";
     public static final String DEFAULT_ECHO_CANCELLATION_METHOD = "none";
-
-    public static final String PREF_STAY_AWAKE = "stay_awake";
-    public static final boolean DEFAULT_STAY_AWAKE = false;
 
     public static final String PREF_SHOW_USER_COUNT = "show_user_count";
     public static final boolean DEFAULT_SHOW_USER_COUNT = false;
@@ -159,9 +112,6 @@ public class Settings {
 
     public static final String PREF_MANUAL_TIMEZONE = "manual_timezone";
     public static final String DEFAULT_MANUAL_TIMEZONE = "Asia/Taipei";
-
-    public static final String PREF_PEER_WIFI_LOCATION = "peer_wifi_location_fallback";
-    public static final boolean DEFAULT_PEER_WIFI_LOCATION = false;
 
     static {
         ARRAY_INPUT_METHODS = new HashSet<>();
@@ -202,12 +152,19 @@ public class Settings {
      *   its short-lived one-time reset;
      * - the client certificate choice and the first-run flag that only drove the certificate
      *   prompt (identity is the server password and name now);
-     * - the pinned-channels start-up mode (pinned channels were never shown).
+     * - the pinned-channels start-up mode (pinned channels were never shown);
+     * - settings with no screen and no reader left (hot corner, text-to-speech, Opus opt-out,
+     *   handset mode, stay awake, external images, peer Wi-Fi location, and the
+     *   upstream Mumla keys whose getters now return fixed values).
      */
     static final String[] LEGACY_KEYS = {"hub" + "_url", "hub" + "_token",
             "ptt_sound", "ptt_sound_reset_v1",
             "certificateId", "firstRun",
-            "startUpInPinnedMode"};
+            "startUpInPinnedMode",
+            "hotCorner", "useTts", "shortTtsMessages", "disableOpus", "handset_mode",
+            "stay_awake", "load_images", "peer_wifi_location_fallback",
+            "input_quality", "chatNotify", "autoReconnect", "theme", "lowResClarityMode",
+            "forceTcp", "half_duplex", "preprocessor_enabled", "echo_cancellation_method"};
 
     /** Idempotent removal of retired settings from upgraded installs. */
     static void removeLegacyKeys(SharedPreferences prefs) {
@@ -274,28 +231,6 @@ public class Settings {
         return preferences.getInt(PREF_PUSH_KEY, DEFAULT_PUSH_KEY);
     }
 
-    public String getHotCorner() {
-        return preferences.getString(PREF_HOT_CORNER_KEY, DEFAULT_HOT_CORNER);
-    }
-
-    public boolean isHotCornerEnabled() {
-        return !ARRAY_HOT_CORNER_NONE.equals(preferences.getString(PREF_HOT_CORNER_KEY, DEFAULT_HOT_CORNER));
-    }
-
-    public int getHotCornerGravity() {
-        String hc = getHotCorner();
-        if (ARRAY_HOT_CORNER_BOTTOM_LEFT.equals(hc)) {
-            return Gravity.LEFT | Gravity.BOTTOM;
-        } else if (ARRAY_HOT_CORNER_BOTTOM_RIGHT.equals(hc)) {
-            return Gravity.RIGHT | Gravity.BOTTOM;
-        } else if (ARRAY_HOT_CORNER_TOP_LEFT.equals(hc)) {
-            return Gravity.LEFT | Gravity.TOP;
-        } else if (ARRAY_HOT_CORNER_TOP_RIGHT.equals(hc)) {
-            return Gravity.RIGHT | Gravity.TOP;
-        }
-        return 0;
-    }
-
     public int getPTTButtonHeight() {
         return preferences.getInt(Settings.PREF_PTT_BUTTON_HEIGHT, DEFAULT_PTT_BUTTON_HEIGHT);
     }
@@ -331,14 +266,6 @@ public class Settings {
         return false;
     }
 
-    public boolean isTextToSpeechEnabled() {
-        return preferences.getBoolean(PREF_USE_TTS, DEFAULT_USE_TTS);
-    }
-
-    public boolean isShortTextToSpeechMessagesEnabled() {
-        return preferences.getBoolean(PREF_SHORT_TTS_MESSAGES, DEFAULT_SHORT_TTS_MESSAGES);
-    }
-
     public boolean isAutoReconnectEnabled() {
         return true;
     }
@@ -355,20 +282,8 @@ public class Settings {
         return true;
     }
 
-    public boolean isOpusDisabled() {
-        return preferences.getBoolean(PREF_DISABLE_OPUS, DEFAULT_DISABLE_OPUS);
-    }
-
     public boolean isTorEnabled() {
         return preferences.getBoolean(PREF_USE_TOR, DEFAULT_USE_TOR);
-    }
-
-    public void disableTor() {
-        preferences.edit().putBoolean(PREF_USE_TOR, false).apply();
-    }
-
-    public boolean shouldLoadExternalImages() {
-        return preferences.getBoolean(PREF_LOAD_IMAGES, DEFAULT_LOAD_IMAGES);
     }
 
     public int getFramesPerPacket() {
@@ -381,20 +296,12 @@ public class Settings {
         return false;
     }
 
-    public boolean isHandsetMode() {
-        return false;
-    }
-
     public boolean isPreprocessorEnabled() {
         return true;
     }
 
     public String getEchoCancellationMethod() {
         return DEFAULT_ECHO_CANCELLATION_METHOD;
-    }
-
-    public boolean shouldStayAwake() {
-        return false;
     }
 
     public boolean shouldShowUserCount() {
@@ -444,14 +351,6 @@ public class Settings {
 
     public void setManualTimezone(String timezone) {
         preferences.edit().putString(PREF_MANUAL_TIMEZONE, timezone).apply();
-    }
-
-    public boolean isPeerWifiLocationEnabled() {
-        return preferences.getBoolean(PREF_PEER_WIFI_LOCATION, DEFAULT_PEER_WIFI_LOCATION);
-    }
-
-    public void setPeerWifiLocationEnabled(boolean enabled) {
-        preferences.edit().putBoolean(PREF_PEER_WIFI_LOCATION, enabled).apply();
     }
 
     public String getDeviceRole() {

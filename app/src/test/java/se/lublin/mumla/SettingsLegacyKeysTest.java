@@ -112,6 +112,28 @@ public class SettingsLegacyKeysTest {
     }
 
     @Test
+    public void removesSettingsWithNoScreenAndNoReader() {
+        String[] retired = {"hotCorner", "useTts", "shortTtsMessages", "disableOpus", "handset_mode",
+                "stay_awake", "load_images", "peer_wifi_location_fallback", "input_quality",
+                "chatNotify", "autoReconnect", "theme", "lowResClarityMode", "forceTcp",
+                "half_duplex", "preprocessor_enabled", "echo_cancellation_method"};
+        Map<String, Object> data = new HashMap<>();
+        for (String key : retired) {
+            data.put(key, "stale");
+        }
+        data.put("useTor", false);
+        data.put("defaultUsername", "keep");
+        int[] applies = {0};
+        Settings.removeLegacyKeys(fake(data, applies));
+        for (String key : retired) {
+            assertFalse(key, data.containsKey(key));
+        }
+        assertTrue(data.containsKey("useTor"));
+        assertTrue(data.containsKey("defaultUsername"));
+        assertEquals(1, applies[0]);
+    }
+
+    @Test
     public void idempotentAndNoWriteWhenAbsent() {
         Map<String, Object> data = new HashMap<>();
         data.put("other", "keep");

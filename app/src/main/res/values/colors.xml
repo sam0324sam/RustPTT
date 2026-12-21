@@ -9,7 +9,6 @@
     <color name="md_theme_dark_primary_lighter_more">#0093eb</color> <!-- for higher-contrast buttons in dark mode -->
     <color name="md_theme_dark_onPrimary">#1795c2</color>
 
-    <color name="hot_corner_highlight">#ff2079ab</color>
 
     <color name="ripple_talk_state_on">#ffcc0000</color>
     <color name="ripple_talk_state_off">#ffffffff</color>

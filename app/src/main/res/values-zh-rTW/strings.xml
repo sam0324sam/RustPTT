@@ -125,7 +125,6 @@
     <string name="position">位置</string>
     <string name="confirm_reset_comment">你確定要重設使用者 %s 的註記嗎？</string>
     <string name="channel_edit">編輯頻道</string>
-    <string name="tts_failed">無法啟動文字轉語音功能</string>
     <string name="mumble_url_parse_failed">Mumble URL 無效。</string>
     <string name="invalid_password">密碼錯誤。</string>
     <string name="send_message">傳送訊息</string>
@@ -173,12 +172,9 @@
     <string name="user_menu_deafen">靜音 (收話)</string>
     <string name="user_menu_ban">加入黑名單</string>
     <string name="drawer_tokens">存取代碼</string>
-    <string name="chat_message_tts_short_link">(連結至 %1$s)</string>
     <string name="drawer_open">開啟側邊欄</string>
     <string name="drawer_close">關閉側邊欄</string>
 
-    <string name="peer_wifi_location">Wi-Fi 隊友座標備援</string>
-    <string name="peer_wifi_location_sum">室內無 GPS 訊號時，使用同 Wi-Fi 網域內隊友的座標作為備援（預設關閉以利純 GPS 測試）。</string>
     <string name="low_res_clarity_mode">小螢幕清晰模式</string>
     <string name="low_res_clarity_auto">自動（低解析度對講機自動啟用）</string>
     <string name="low_res_clarity_on">強制開啟（像素字體＋高對比）</string>

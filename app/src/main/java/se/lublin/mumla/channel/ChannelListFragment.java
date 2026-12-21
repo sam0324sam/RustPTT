@@ -28,7 +28,6 @@ import android.content.SharedPreferences;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.RemoteException;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.LayoutInflater;
@@ -288,14 +287,10 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
         if (!isAdded() || getActivity() == null) {
             return;
         }
-        try {
-            if (mChannelListAdapter == null) {
-                setupChannelList();
-            } else {
-                mChannelListAdapter.setService(service);
-            }
-        } catch (RemoteException e) {
-            Log.w(TAG, "Failed to bind ChannelListAdapter", e);
+        if (mChannelListAdapter == null) {
+            setupChannelList();
+        } else {
+            mChannelListAdapter.setService(service);
         }
     }
 
@@ -350,13 +345,12 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
         return super.onOptionsItemSelected(item);
     }
 
-    private void setupChannelList() throws RemoteException {
+    private void setupChannelList() {
         if (getActivity() == null || mDatabaseProvider == null || mChannelView == null) {
             return;
         }
         mChannelListAdapter = new ChannelListAdapter(getActivity(), getService(),
-                mDatabaseProvider.getDatabase(), getChildFragmentManager(),
-                mSettings.shouldShowUserCount());
+                mDatabaseProvider.getDatabase(), mSettings.shouldShowUserCount());
         mChannelListAdapter.setOnChannelClickListener(this);
         mChannelListAdapter.setOnUserClickListener(this);
         mChannelView.setAdapter(mChannelListAdapter);

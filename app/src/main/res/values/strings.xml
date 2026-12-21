@@ -30,7 +30,6 @@
 
     <!-- Chat formatting -->
     <string name="chat_message_to">%1$s → %2$s</string>
-    <string name="chat_message_tts_short_link">(Link to %1$s)</string>
 
     <!-- User menu -->
     <string name="user_menu_kick">Kick</string>
@@ -154,7 +153,6 @@
     <string name="position">Position</string>
     <string name="channel_edit">Edit Channel</string>
     <string name="channel_add">Add Channel</string>
-    <string name="tts_failed">Could not start TTS</string>
     <string name="mumble_url_parse_failed">Mumble URL is not valid.</string>
     <string name="invalid_password">Wrong password.</string>
     <string name="send_message">Send message</string>
@@ -225,8 +223,6 @@
     <!-- Used only by flavor "foss" -->
     <string name="donate_foss">Donate</string>
 
-    <string name="peer_wifi_location">Peer Wi-Fi Location Fallback</string>
-    <string name="peer_wifi_location_sum">Use nearby team members\' location on the same Wi-Fi when indoors with no GPS.</string>
     <string name="low_res_clarity_mode">Small-Screen Clarity Mode</string>
     <string name="low_res_clarity_auto">Auto (Low-Res Walkie-Talkie)</string>
     <string name="low_res_clarity_on">Always On (Pixel Font + High Contrast)</string>

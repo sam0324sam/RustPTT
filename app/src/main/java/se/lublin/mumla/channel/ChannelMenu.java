@@ -27,7 +27,6 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 
 import androidx.appcompat.widget.PopupMenu;
-import androidx.fragment.app.FragmentManager;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -35,7 +34,6 @@ import se.lublin.humla.IHumlaService;
 import se.lublin.humla.model.IChannel;
 import se.lublin.humla.util.HumlaDisconnectedException;
 import se.lublin.mumla.R;
-import se.lublin.mumla.db.MumlaDatabase;
 
 /**
  * Simplified channel popup menu: join, plus add/delete channel for admins.
@@ -47,8 +45,7 @@ public class ChannelMenu implements PermissionsPopupMenu.IOnMenuPrepareListener,
     private final IChannel mChannel;
     private final IHumlaService mService;
 
-    public ChannelMenu(Context context, IChannel channel, IHumlaService service,
-                       MumlaDatabase database, FragmentManager fragmentManager) {
+    public ChannelMenu(Context context, IChannel channel, IHumlaService service) {
         mContext = context;
         mChannel = channel;
         mService = service;
