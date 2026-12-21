@@ -289,9 +289,10 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 }
 
                 @Override
-                public void onPermitTonePresented(long startNanos, long endNanos, String level) {
+                public void onPermitTonePresented(long startNanos, long endNanos, String level,
+                                                  long toneOrdinal) {
                     PttTxPress press = mPress;
-                    if (press != null) {
+                    if (press != null && press.isOwnTone(toneOrdinal)) {
                         press.onBeepPresented(startNanos, endNanos, level);
                     }
                 }
@@ -619,11 +620,12 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     /** The permit tone went into the mixer: the beep is on its way to the speaker. */
     private void onPermitToneQueued() {
         long now = System.nanoTime();
+        long ordinal = mOutput.lastPermitToneOrdinal();
         PttTxPress press = mPress;
         if (press != null) {
-            press.onToneQueued(now);
+            press.onToneQueued(now, ordinal);
         }
-        mEncodeListener.onPermitToneQueued(now);
+        mEncodeListener.onPermitToneQueued(now, ordinal);
     }
 
     /** {@link #armTransmit} result: the mic captures and frames wait for the TX gate. */
@@ -662,10 +664,13 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         if (mOutput.getNativeRxHandle() == 0L) {
             return 0;
         }
+        // Gated only where the output reports the tone's acoustic end (the AudioTrack loop);
+        // the AAudio output loop does not, so it keeps the old fixed guard.
         boolean gated = mInitialized
                 && mNativeAaudioInputHandle == 0L
                 && mInputMode instanceof ToggleInputMode
-                && mInput.isRecording();
+                && mInput.isRecording()
+                && mOutput.reportsPermitToneEnd();
         if (!gated) {
             playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
             return ARM_NATIVE_TONE;
@@ -1455,8 +1460,8 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         default void onPttMicFailed() {
         }
 
-        /** The permit tone went into the mixer at {@code nanoTime}. */
-        default void onPermitToneQueued(long nanoTime) {
+        /** The permit tone {@code toneOrdinal} went into the mixer at {@code nanoTime}. */
+        default void onPermitToneQueued(long nanoTime, long toneOrdinal) {
         }
     }
 

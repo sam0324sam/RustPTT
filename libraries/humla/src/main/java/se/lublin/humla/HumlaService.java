@@ -412,8 +412,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                 }
 
                 @Override
-                public void onPermitToneQueued(long nanoTime) {
-                    HumlaService.this.onPermitToneQueued(nanoTime);
+                public void onPermitToneQueued(long nanoTime, long toneOrdinal) {
+                    HumlaService.this.onPermitToneQueued(nanoTime, toneOrdinal);
                 }
 
                 @Override
@@ -482,8 +482,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         }
 
         @Override
-        public void onPermitToneAcousticEnd(long nanoTime) {
-            HumlaService.this.onPermitToneAcousticEnd(nanoTime);
+        public void onPermitToneAcousticEnd(long nanoTime, long toneOrdinal) {
+            HumlaService.this.onPermitToneAcousticEnd(nanoTime, toneOrdinal);
         }
     };
 
@@ -1618,15 +1618,15 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     protected void onPttMicFailed() {
     }
 
-    /** The native permit tone went into the mixer at {@code nanoTime}. */
-    protected void onPermitToneQueued(long nanoTime) {
+    /** The native permit tone {@code toneOrdinal} went into the mixer at {@code nanoTime}. */
+    protected void onPermitToneQueued(long nanoTime, long toneOrdinal) {
     }
 
     /**
      * The native permit tone leaves the speaker at {@code nanoTime} ({@link System#nanoTime()}).
      * Called on the audio playback thread.
      */
-    protected void onPermitToneAcousticEnd(long nanoTime) {
+    protected void onPermitToneAcousticEnd(long nanoTime, long toneOrdinal) {
     }
 
     public int playNativeMop1Announcement(byte[] packedClips, float gain) {

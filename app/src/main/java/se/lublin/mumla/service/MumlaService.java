@@ -218,6 +218,8 @@ public class MumlaService extends HumlaService implements
     private long mPermitGrantNanos = 0L;
     /** PTT thread: when this press's permit tone went into the mixer, or 0. */
     private long mPermitToneQueuedNanos = 0L;
+    /** PTT thread: ordinal of this press's permit tone, or -1 (see PermitToneSequence). */
+    private long mPermitToneOrdinal = -1L;
     private static final long LED_BUSY_FLASH_MS = 500L;
     private static final long LED_KEY_RESYNC_MS = 80L;
     /** Written on the PTT thread; read by the LED and floor logic on the main thread too. */
@@ -1315,6 +1317,7 @@ public class MumlaService extends HumlaService implements
         mPermitGrantNanos = System.nanoTime();
         mPermitGateNanos = 0L;
         mPermitToneQueuedNanos = 0L;
+        mPermitToneOrdinal = -1L;
         int arm = armPttCapture(pressNanos);
         boolean playedNative = (arm & AudioHandler.ARM_NATIVE_TONE) != 0;
         boolean gated = (arm & AudioHandler.ARM_GATED) != 0;
@@ -1349,7 +1352,7 @@ public class MumlaService extends HumlaService implements
     }
 
     @Override
-    protected void onPermitToneQueued(long nanoTime) {
+    protected void onPermitToneQueued(long nanoTime, long toneOrdinal) {
         Handler h = mPttHandler;
         if (h == null) {
             return;
@@ -1360,6 +1363,7 @@ public class MumlaService extends HumlaService implements
                 return;
             }
             mPermitToneQueuedNanos = nanoTime;
+            mPermitToneOrdinal = toneOrdinal;
             h.removeCallbacks(mDelayedPermitTxRunnable);
             h.postDelayed(mDelayedPermitTxRunnable, PERMIT_TONE_END_REPORT_MAX_WAIT_MS);
         });
@@ -1382,15 +1386,21 @@ public class MumlaService extends HumlaService implements
     }
 
     @Override
-    protected void onPermitToneAcousticEnd(long nanoTime) {
+    protected void onPermitToneAcousticEnd(long nanoTime, long toneOrdinal) {
         final long gateNanos = nanoTime + PERMIT_TONE_ACOUSTIC_TAIL_MS * 1_000_000L;
         Handler h = mPttHandler;
         if (h == null) {
             return;
         }
         h.post(() -> {
-            // Only the current press's tone counts.
-            if (!mPendingPermitTx || gateNanos < mPermitGrantNanos) {
+            // Only the current press's tone counts: a late report of an earlier press's beep
+            // names another tone and would open this gate before this press's beep.
+            if (!mPendingPermitTx || gateNanos < mPermitGrantNanos
+                    || toneOrdinal < 0L || toneOrdinal != mPermitToneOrdinal) {
+                if (mPendingPermitTx && toneOrdinal != mPermitToneOrdinal) {
+                    Log.i("MumlaPttDiag", "ignored the end of permit tone " + toneOrdinal
+                            + " (this press's tone is " + mPermitToneOrdinal + ")");
+                }
                 return;
             }
             mPermitGateNanos = gateNanos;
@@ -1434,6 +1444,7 @@ public class MumlaService extends HumlaService implements
         mPendingPermitTx = false;
         mPermitGateNanos = 0L;
         mPermitToneQueuedNanos = 0L;
+        mPermitToneOrdinal = -1L;
         disarmPttCapture();
         if (mPttHandler != null) {
             mPttHandler.removeCallbacks(mTotRunnable);

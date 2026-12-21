@@ -113,6 +113,12 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
     /** Offset of the permit tone's end in the chunk just mixed, or -1; playback thread only. */
     private int mPermitToneEndOffset = -1;
     private final PermitToneEndTracker mPermitToneEnd = new PermitToneEndTracker();
+    /** Numbers permit tones so each end report names the tone (and press) it belongs to. */
+    private final PermitToneSequence mPermitToneSeq = new PermitToneSequence();
+    /** Playback thread: ordinal of the tone whose end the last mixed chunk reported. */
+    private long mEventToneOrdinal = -1L;
+    /** Playback thread: ordinal of the tone {@link #mPermitToneEnd} is resolving. */
+    private long mPendingToneOrdinal = -1L;
     private final AudioTimestamp mPlaybackTimestamp = new AudioTimestamp();
 
     public AudioOutput(AudioOutputListener listener) {
@@ -504,6 +510,7 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                 runOnPrimed();
                 if (mPermitToneEndOffset >= 0) {
                     mPermitToneEnd.onToneEndWritten(framesWritten + mPermitToneEndOffset);
+                    mPendingToneOrdinal = mEventToneOrdinal;
                 }
                 long writeStartNs = System.nanoTime();
                 if (lastMixEndNs != 0L) {
@@ -630,9 +637,9 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
             RxActivityListener rx = mRxActivityListener;
             if (rx != null) {
                 rx.onPermitTonePresented(at - NativeAudio.PERMIT_TONE_DURATION_MS * 1_000_000L,
-                        at, level);
+                        at, level, mPendingToneOrdinal);
             }
-            mListener.onPermitToneAcousticEnd(at);
+            mListener.onPermitToneAcousticEnd(at, mPendingToneOrdinal);
         }
     }
 
@@ -670,6 +677,7 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
             if (st == NativeAudio.TALK_EVENT_PERMIT_TONE_END) {
                 // Not a talk state: "session" is the tone end's offset in the chunk just mixed.
                 mPermitToneEndOffset = session;
+                mEventToneOrdinal = mPermitToneSeq.onEnded();
                 continue;
             }
             boolean wasSpeaking = mNativeSpeakingCount > 0;
@@ -709,7 +717,34 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
 
     public boolean playNativeLocalTone(int toneType) {
         long handle = mNativeRxHandle;
-        return handle != 0L && NativeAudio.rxMixerPlayLocalTone(handle, toneType);
+        if (handle == 0L) {
+            return false;
+        }
+        if (toneType == NativeAudio.RX_LOCAL_TONE_START) {
+            // Numbered before it is queued, so its end can never be counted ahead of it.
+            mPermitToneSeq.onQueued();
+        }
+        boolean played = NativeAudio.rxMixerPlayLocalTone(handle, toneType);
+        if (toneType == NativeAudio.RX_LOCAL_TONE_STOP) {
+            mPermitToneSeq.onAllDropped();
+        }
+        return played;
+    }
+
+    /** Ordinal of the newest permit tone queued (see {@link PermitToneSequence}). */
+    public long lastPermitToneOrdinal() {
+        return mPermitToneSeq.lastQueued();
+    }
+
+    /**
+     * True when the permit tone's acoustic end will be reported
+     * ({@link AudioOutputListener#onPermitToneAcousticEnd}): only the native mixer's
+     * AudioTrack loop maps the tone end to a presentation time. The AAudio output loop does
+     * not, so a press there keeps the fixed guard instead of the gated path.
+     */
+    public boolean reportsPermitToneEnd() {
+        return mNativeRxHandle != 0L && mNativeAaudioHandle == 0L && mAudioTrack != null
+                && mRunning;
     }
 
     /**
@@ -764,9 +799,11 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
 
         /**
          * The native permit tone is presented from {@code startNanos} to {@code endNanos}
-         * ({@link System#nanoTime()}), as found by the fallback {@code level}.
+         * ({@link System#nanoTime()}), as found by the fallback {@code level};
+         * {@code toneOrdinal} names the tone (see {@link PermitToneSequence}).
          */
-        default void onPermitTonePresented(long startNanos, long endNanos, String level) {
+        default void onPermitTonePresented(long startNanos, long endNanos, String level,
+                                           long toneOrdinal) {
         }
     }
 
@@ -1009,9 +1046,10 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
 
         /**
          * The local PTT permit tone's last sample leaves the speaker at {@code nanoTime}
-         * ({@link System#nanoTime()}). Called on the playback thread.
+         * ({@link System#nanoTime()}). {@code toneOrdinal} names the tone that ended (see
+         * {@link PermitToneSequence}); -1 if unknown. Called on the playback thread.
          */
-        default void onPermitToneAcousticEnd(long nanoTime) {
+        default void onPermitToneAcousticEnd(long nanoTime, long toneOrdinal) {
         }
     }
 }

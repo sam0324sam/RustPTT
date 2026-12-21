@@ -25,6 +25,7 @@ public final class PttTxPress {
     private volatile long mMicReadyNanos = -1L;
     private volatile boolean mMicWasWarm;
     private volatile long mToneQueuedNanos = -1L;
+    private volatile long mToneOrdinal = -1L;
     private volatile long mBeepStartNanos = -1L;
     private volatile long mBeepEndNanos = -1L;
     private volatile String mBeepLevel = "-";
@@ -85,9 +86,25 @@ public final class PttTxPress {
     }
 
     public void onToneQueued(long nanos) {
+        onToneQueued(nanos, -1L);
+    }
+
+    /** The permit tone was queued as tone {@code toneOrdinal} (see PermitToneSequence). */
+    public void onToneQueued(long nanos, long toneOrdinal) {
         if (mToneQueuedNanos < 0L) {
             mToneQueuedNanos = nanos;
+            mToneOrdinal = toneOrdinal;
         }
+    }
+
+    /** This press's permit tone, or -1 before it was queued. */
+    public long toneOrdinal() {
+        return mToneOrdinal;
+    }
+
+    /** A tone report names this press's tone (a stale one from an earlier press does not). */
+    public boolean isOwnTone(long toneOrdinal) {
+        return mToneOrdinal >= 0L && toneOrdinal == mToneOrdinal;
     }
 
     public long toneQueuedNanos() {

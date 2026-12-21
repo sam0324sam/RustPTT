@@ -117,4 +117,14 @@ public class PttTxPressTest {
         assertTrue(line, line.contains("firstEncoded=200(capture 100, backlog 10 frames)"));
         assertTrue(line, line.contains("queueHWM=12"));
     }
+
+    @Test
+    public void onlyItsOwnToneEndCounts() {
+        PttTxPress press = new PttTxPress(0L, 0L);
+        assertFalse(press.isOwnTone(-1L)); // no tone queued yet
+        press.onToneQueued(80 * MS, 7L);
+        assertTrue(press.isOwnTone(7L));
+        assertFalse(press.isOwnTone(6L)); // the previous press's beep ending late
+        assertEquals(7L, press.toneOrdinal());
+    }
 }
