@@ -51,9 +51,9 @@ public interface IHumlaService {
 
     /**
      * Returns the current connection state of the service.
-     * @return one of {@link HumlaService.ConnectionState}.
+     * @return one of {@link ConnectionState}.
      */
-    HumlaService.ConnectionState getConnectionState();
+    ConnectionState getConnectionState();
 
     /**
      * If the {@link HumlaService} disconnected due to an error, returns that error.

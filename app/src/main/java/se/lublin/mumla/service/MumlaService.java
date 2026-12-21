@@ -56,7 +56,6 @@ import se.lublin.humla.model.IUser;
 import se.lublin.humla.model.Message;
 import se.lublin.humla.model.Server;
 import se.lublin.humla.model.TalkState;
-import se.lublin.humla.net.HumlaConnection;
 import se.lublin.humla.net.HumlaTCPMessageType;
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.humla.protocol.AudioHandler;
@@ -82,6 +81,7 @@ import androidx.annotation.Nullable;
 import se.lublin.humla.IHumlaSession;
 import se.lublin.mumla.util.ServerConfigSync;
 import se.lublin.mumla.RuntimeState;
+import se.lublin.humla.ConnectionState;
 
 /**
  * An extension of the Humla service with some added Mumla-exclusive non-standard Mumble features.
@@ -630,6 +630,11 @@ public class MumlaService extends HumlaService implements
         mRuntimeState = RuntimeState.getInstance(this);
         mStartupAutoConnector = new StartupAutoConnector(this, mSettings, mStartupAutoConnectHost);
         mLastChannelStore = new LastChannelStore(this);
+        // HumlaService applies this wiring to every new connection (each reconnect builds one).
+        GpsBeaconManager gps = GpsBeaconManager.getInstance(this);
+        getRustpttLink().setPingPayloadProvider(gps.payloadProvider());
+        getRustpttLink().setHeartbeatListener(gps.heartbeatListener());
+        getRustpttLink().addMessageHandler(mRustpttLocationHandler);
         ServerConfigSync.getInstance(this).addListener(mServerConfigListener);
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(this);
         preferences.registerOnSharedPreferenceChangeListener(this);
@@ -883,16 +888,6 @@ public class MumlaService extends HumlaService implements
     };
 
     @Override
-    protected void onConnectionCreated(HumlaConnection connection) {
-        super.onConnectionCreated(connection);
-        // Every reconnect builds a new HumlaConnection, so the location wiring is redone each time.
-        GpsBeaconManager gps = GpsBeaconManager.getInstance(this);
-        connection.setRustpttPayloadProvider(gps.payloadProvider());
-        connection.setHeartbeatListener(gps.heartbeatListener());
-        connection.addTCPMessageHandlers(mRustpttLocationHandler);
-    }
-
-    @Override
     public void onConnectionSynchronized() {
         try {
             super.onConnectionSynchronized();
@@ -1067,22 +1062,12 @@ public class MumlaService extends HumlaService implements
 
     /** Sends an OTA request to the server; false when there is no synchronized connection. */
     public boolean sendRustpttOta(Mumble.RustpttOta msg) {
-        HumlaConnection connection = getConnection();
-        if (connection == null || !connection.isSynchronized()) {
-            return false;
-        }
-        connection.sendTCPMessage(msg, HumlaTCPMessageType.RustpttOta);
-        return true;
+        return getRustpttLink().send(msg, HumlaTCPMessageType.RustpttOta);
     }
 
     /** Sends a log message to the server; false when there is no synchronized connection. */
     public boolean sendRustpttLog(Mumble.RustpttLog msg) {
-        HumlaConnection connection = getConnection();
-        if (connection == null || !connection.isSynchronized()) {
-            return false;
-        }
-        connection.sendTCPMessage(msg, HumlaTCPMessageType.RustpttLog);
-        return true;
+        return getRustpttLink().send(msg, HumlaTCPMessageType.RustpttLog);
     }
 
     /** Marks the map subscription disconnected and drops the sender so MapState keeps no reference to this service. */
@@ -1094,12 +1079,7 @@ public class MumlaService extends HumlaService implements
 
     /** Sends a location message (subscribe, locate-now) to the server; false when not synchronized. */
     public boolean sendRustpttLocation(Mumble.RustpttLocation msg) {
-        HumlaConnection connection = getConnection();
-        if (connection == null || !connection.isSynchronized()) {
-            return false;
-        }
-        connection.sendTCPMessage(msg, HumlaTCPMessageType.RustpttLocation);
-        return true;
+        return getRustpttLink().send(msg, HumlaTCPMessageType.RustpttLocation);
     }
 
     /** Uploads the diagnostic log over the connection; {@code cb} gets null or an error text. */

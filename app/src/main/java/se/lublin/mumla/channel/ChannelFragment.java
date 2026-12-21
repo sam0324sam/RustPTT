@@ -48,7 +48,6 @@ import androidx.viewpager.widget.ViewPager;
 import java.util.ArrayList;
 import java.util.List;
 
-import se.lublin.humla.HumlaService;
 import se.lublin.humla.IHumlaService;
 import se.lublin.humla.model.IUser;
 import se.lublin.humla.model.WhisperTarget;
@@ -64,6 +63,7 @@ import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.DisplayClarityHelper;
 import se.lublin.mumla.util.HumlaServiceFragment;
 import se.lublin.mumla.service.SessionGateway;
+import se.lublin.humla.ConnectionState;
 
 /**
  * Class to encapsulate both a ChannelListFragment and ChannelChatFragment.
@@ -323,7 +323,7 @@ public class ChannelFragment extends HumlaServiceFragment implements SharedPrefe
     @Override
     public void onServiceBound(IHumlaService service) {
         super.onServiceBound(service);
-        if (isAdded() && service != null && service.getConnectionState() == HumlaService.ConnectionState.CONNECTED) {
+        if (isAdded() && service != null && service.getConnectionState() == ConnectionState.CONNECTED) {
             configureTargetPanel();
             configureInput();
         }

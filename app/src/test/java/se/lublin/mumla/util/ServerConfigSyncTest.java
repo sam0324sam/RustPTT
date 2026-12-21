@@ -12,7 +12,7 @@ import org.junit.Test;
 import java.util.ArrayList;
 import java.util.List;
 
-import se.lublin.humla.HumlaService.ConnectionState;
+import se.lublin.humla.ConnectionState;
 
 public class ServerConfigSyncTest {
     private String fingerprint;

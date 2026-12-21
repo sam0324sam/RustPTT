@@ -2,11 +2,11 @@ package se.lublin.mumla.service;
 
 import org.junit.Test;
 
-import se.lublin.humla.HumlaService;
-
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+
+import se.lublin.humla.ConnectionState;
 
 public class GpsBeaconNoSkyTest {
 
@@ -121,12 +121,12 @@ public class GpsBeaconNoSkyTest {
 
     @Test
     public void offlineSamplingOnlyWhileTryingToConnect() {
-        assertTrue(GpsBeaconManager.wantsOfflineSampling(HumlaService.ConnectionState.CONNECTING, false));
-        assertTrue(GpsBeaconManager.wantsOfflineSampling(HumlaService.ConnectionState.CONNECTION_LOST, true));
+        assertTrue(GpsBeaconManager.wantsOfflineSampling(ConnectionState.CONNECTING, false));
+        assertTrue(GpsBeaconManager.wantsOfflineSampling(ConnectionState.CONNECTION_LOST, true));
         // Lost and not reconnecting (e.g. rejected credentials), connected, or logged out: no offline ticks.
-        assertFalse(GpsBeaconManager.wantsOfflineSampling(HumlaService.ConnectionState.CONNECTION_LOST, false));
-        assertFalse(GpsBeaconManager.wantsOfflineSampling(HumlaService.ConnectionState.CONNECTED, false));
-        assertFalse(GpsBeaconManager.wantsOfflineSampling(HumlaService.ConnectionState.DISCONNECTED, false));
+        assertFalse(GpsBeaconManager.wantsOfflineSampling(ConnectionState.CONNECTION_LOST, false));
+        assertFalse(GpsBeaconManager.wantsOfflineSampling(ConnectionState.CONNECTED, false));
+        assertFalse(GpsBeaconManager.wantsOfflineSampling(ConnectionState.DISCONNECTED, false));
         assertFalse(GpsBeaconManager.wantsOfflineSampling(null, true));
     }
 

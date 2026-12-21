@@ -33,7 +33,6 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-import se.lublin.humla.HumlaService;
 import se.lublin.humla.model.HumlaCoreMetrics;
 import se.lublin.humla.model.IUser;
 import se.lublin.humla.net.HumlaConnection;
@@ -48,6 +47,7 @@ import se.lublin.mumla.location.SamplingPolicy;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppExecutors;
 import se.lublin.mumla.location.LocationPermissions;
+import se.lublin.humla.ConnectionState;
 
 /**
  * Low-power GPS sampler for ski walkie-talkies. Fixes ride the Mumble TCP heartbeat:
@@ -437,9 +437,9 @@ public class GpsBeaconManager {
     }
 
     /** Offline sampling runs while the service wants a connection but has none. */
-    static boolean wantsOfflineSampling(HumlaService.ConnectionState state, boolean reconnecting) {
-        return state == HumlaService.ConnectionState.CONNECTING
-                || (state == HumlaService.ConnectionState.CONNECTION_LOST && reconnecting);
+    static boolean wantsOfflineSampling(ConnectionState state, boolean reconnecting) {
+        return state == ConnectionState.CONNECTING
+                || (state == ConnectionState.CONNECTION_LOST && reconnecting);
     }
 
     /**
@@ -544,9 +544,8 @@ public class GpsBeaconManager {
 
     private void sendHeartbeatNow() {
         MumlaService service = mService;
-        HumlaConnection connection = service != null ? service.getConnection() : null;
-        if (connection != null) {
-            connection.sendTcpPingNow();
+        if (service != null) {
+            service.getRustpttLink().requestHeartbeatNow();
         }
     }
 

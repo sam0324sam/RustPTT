@@ -18,7 +18,6 @@
 package se.lublin.humla;
 
 import android.app.Service;
-import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -82,6 +81,12 @@ import se.lublin.humla.util.HumlaException;
 import se.lublin.humla.util.HumlaLogger;
 import se.lublin.humla.util.IHumlaObserver;
 import se.lublin.humla.util.VoiceTargetMode;
+import java.util.concurrent.CopyOnWriteArrayList;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import com.google.protobuf.MessageLite;
+import se.lublin.humla.net.RustpttPingPayloadProvider;
+import se.lublin.humla.protocol.HumlaTCPMessageListener;
 
 public class HumlaService extends Service implements IHumlaService, IHumlaSession, HumlaConnection.HumlaConnectionListener, HumlaLogger, BluetoothScoReceiver.Listener {
     private static final String TAG = HumlaService.class.getName();
@@ -724,7 +729,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             mModelHandler = new ModelHandler(this, mCallbacks, this,
                     mLocalMuteHistory, mLocalIgnoreHistory);
             mConnection.addTCPMessageHandlers(mModelHandler);
-            onConnectionCreated(mConnection);
+            mRustpttLink.applyTo(mConnection);
 
             mConnectionState = ConnectionState.CONNECTING;
 
@@ -739,12 +744,75 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         }
     }
 
-    /**
-     * Called for every new {@link HumlaConnection} (first connect and each reconnect) before it
-     * connects, so subclasses can attach handlers and listeners that must be in place before the first
-     * heartbeat.
-     */
-    protected void onConnectionCreated(HumlaConnection connection) {
+    /** Applies the app's RustPTT wiring to the current connection and to every new one. */
+    private final class Link implements RustpttLink {
+        private volatile RustpttPingPayloadProvider mPayloadProvider;
+        private volatile HumlaConnection.HeartbeatListener mHeartbeatListener;
+        private final List<HumlaTCPMessageListener> mHandlers = new CopyOnWriteArrayList<>();
+
+        /** Called for every new connection (first connect and each reconnect) before it connects. */
+        void applyTo(HumlaConnection connection) {
+            connection.setRustpttPayloadProvider(mPayloadProvider);
+            connection.setHeartbeatListener(mHeartbeatListener);
+            for (HumlaTCPMessageListener handler : mHandlers) {
+                connection.addTCPMessageHandlers(handler);
+            }
+        }
+
+        @Override
+        public boolean send(@NotNull MessageLite message, @NotNull HumlaTCPMessageType type) {
+            HumlaConnection connection = mConnection;
+            if (connection == null || !connection.isSynchronized()) {
+                return false;
+            }
+            connection.sendTCPMessage(message, type);
+            return true;
+        }
+
+        @Override
+        public void requestHeartbeatNow() {
+            HumlaConnection connection = mConnection;
+            if (connection != null) {
+                connection.sendTcpPingNow();
+            }
+        }
+
+        @Override
+        public void setPingPayloadProvider(@Nullable RustpttPingPayloadProvider provider) {
+            mPayloadProvider = provider;
+            HumlaConnection connection = mConnection;
+            if (connection != null) {
+                connection.setRustpttPayloadProvider(provider);
+            }
+        }
+
+        @Override
+        public void setHeartbeatListener(@Nullable HumlaConnection.HeartbeatListener listener) {
+            mHeartbeatListener = listener;
+            HumlaConnection connection = mConnection;
+            if (connection != null) {
+                connection.setHeartbeatListener(listener);
+            }
+        }
+
+        @Override
+        public void addMessageHandler(@NotNull HumlaTCPMessageListener handler) {
+            if (mHandlers.contains(handler)) {
+                return;
+            }
+            mHandlers.add(handler);
+            HumlaConnection connection = mConnection;
+            if (connection != null) {
+                connection.addTCPMessageHandlers(handler);
+            }
+        }
+    }
+
+    private final Link mRustpttLink = new Link();
+
+    /** The RustPTT side channel of the connection, for the app. */
+    public RustpttLink getRustpttLink() {
+        return mRustpttLink;
     }
 
     public void disconnect() {
@@ -1234,7 +1302,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
      * after disconnection to provide information regarding the terminated connection.
      * @return The active {@link HumlaConnection}.
      */
-    public HumlaConnection getConnection() {
+    HumlaConnection getConnection() {
         return mConnection;
     }
 
@@ -1275,7 +1343,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     }
 
     @Override
-    public HumlaService.ConnectionState getConnectionState() {
+    public ConnectionState getConnectionState() {
         return mConnectionState;
     }
 
@@ -1879,32 +1947,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         } catch (NotSynchronizedException e) {
             throw new IllegalStateException(e);
         }
-    }
-
-    /**
-     * The current connection state of the service.
-     */
-    public enum ConnectionState {
-        /**
-         * The default state of Humla, before connection to a server and after graceful/expected
-         * disconnection from a server.
-         */
-        DISCONNECTED,
-        /**
-         * A connection to the server is currently in progress.
-         */
-        CONNECTING,
-        /**
-         * Humla has received all data necessary for normal protocol communication with the server.
-         */
-        CONNECTED,
-        /**
-         * The connection was lost due to either a kick/ban or socket I/O error.
-         * Humla may be reconnecting in this state.
-         * @see #isReconnecting()
-         * @see #cancelReconnect()
-         */
-        CONNECTION_LOST
     }
 
     public static class HumlaBinder extends Binder {

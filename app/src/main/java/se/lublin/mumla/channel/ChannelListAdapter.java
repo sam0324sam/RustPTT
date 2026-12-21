@@ -45,7 +45,6 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 
-import se.lublin.humla.HumlaService;
 import se.lublin.humla.IHumlaService;
 import se.lublin.humla.model.IChannel;
 import se.lublin.humla.model.IUser;
@@ -57,6 +56,7 @@ import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.drawable.CircleDrawable;
 import se.lublin.mumla.util.DisplayClarityHelper;
 import se.lublin.mumla.service.SessionGateway;
+import se.lublin.humla.ConnectionState;
 
 /**
  * Created by andrew on 31/07/13.
@@ -474,7 +474,7 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
 
     public void setService(IHumlaService service) {
         mService = service;
-        if (service != null && service.getConnectionState() == HumlaService.ConnectionState.CONNECTED) {
+        if (service != null && service.getConnectionState() == ConnectionState.CONNECTED) {
             updateChannels();
             notifyDataSetChanged();
         }

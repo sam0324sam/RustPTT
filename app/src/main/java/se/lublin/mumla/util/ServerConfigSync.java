@@ -18,10 +18,10 @@ import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
-import se.lublin.humla.HumlaService;
 import se.lublin.mumla.Settings;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
 import se.lublin.mumla.RuntimeState;
+import se.lublin.humla.ConnectionState;
 
 /**
  * The one way into {@link ServerConfigFileManager#syncFromConfigFile}. It holds the config-file
@@ -56,7 +56,7 @@ public final class ServerConfigSync {
      * connecting or auto-reconnecting the connection is left alone, as before.
      */
     @NonNull
-    public static Action reconnectAction(@Nullable HumlaService.ConnectionState state) {
+    public static Action reconnectAction(@Nullable ConnectionState state) {
         if (state == null) {
             return Action.NONE;
         }
