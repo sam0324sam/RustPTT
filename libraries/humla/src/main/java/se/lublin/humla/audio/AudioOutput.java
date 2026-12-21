@@ -20,6 +20,7 @@ package se.lublin.humla.audio;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTimestamp;
 import android.media.AudioTrack;
 import android.os.Build;
 import android.os.Handler;
@@ -90,6 +91,20 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
     private volatile int mNativeSpeakingCount = 0;
     private final int[] mTalkEventsScratch = new int[32];
     private final long[] mRxStatsScratch = new long[3];
+
+    /**
+     * How long a primed output (see {@link #primeForPermitTone()}) keeps its track playing
+     * while it waits for the permit tone; the mic normally starts within ~10 ms.
+     */
+    private static final long PRIME_HOLD_NANOS = 150_000_000L;
+    /** Silent frames written to a stopped track to make it re-create itself; see refreshIdleTrack. */
+    private static final int TRACK_REFRESH_FRAMES = 48;
+    private volatile long mPrimeUntilNanos = 0L;
+    private volatile boolean mTrackRefreshRequested = false;
+    /** Offset of the permit tone's end in the chunk just mixed, or -1; playback thread only. */
+    private int mPermitToneEndOffset = -1;
+    private final PermitToneEndTracker mPermitToneEnd = new PermitToneEndTracker();
+    private final AudioTimestamp mPlaybackTimestamp = new AudioTimestamp();
 
     public AudioOutput(AudioOutputListener listener) {
         mListener = listener;
@@ -435,17 +450,24 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
 
     private void runNativeRxLoop(AudioTrack track, short[] mix) {
         boolean paused = false;
+        // Frames written since the last play(); the playback head counts from the same 0.
+        long framesWritten = 0L;
         // RX diagnostics (per burst): AudioTrack underruns and worst write() block time.
         long burstUnderrunBase = mAudioTrackUnderrunCount.get();
         long burstMaxWriteUs = 0L;
         long burstMaxMixGapUs = 0L;
         long lastMixEndNs = 0L;
         int burstChunks = 0;
+        // Frames the head skipped (a re-created track drops what the old one still held).
+        long burstSkippedFrames = 0L;
+        long lastHead = 0L;
+        long lastHeadNs = 0L;
         while (mRunning) {
             long handle = mNativeRxHandle;
             if (handle == 0L) {
                 break;
             }
+            mPermitToneEndOffset = -1;
             int res = NativeAudio.rxMixerMixFrame(
                     handle, mix, mMixChunkSamples, mTalkEventsScratch, mRxStatsScratch);
             mJitterMissingFrames.lazySet(mRxStatsScratch[0]);
@@ -459,12 +481,19 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                 if (paused) {
                     track.play();
                     paused = false;
+                    framesWritten = 0L;
                     Log.v(TAG, "Resuming thread.");
                     burstUnderrunBase = mAudioTrackUnderrunCount.get();
                     burstMaxWriteUs = 0L;
                     burstMaxMixGapUs = 0L;
                     lastMixEndNs = 0L;
                     burstChunks = 0;
+                    burstSkippedFrames = 0L;
+                    lastHead = 0L;
+                    lastHeadNs = System.nanoTime();
+                }
+                if (mPermitToneEndOffset >= 0) {
+                    mPermitToneEnd.onToneEndWritten(framesWritten + mPermitToneEndOffset);
                 }
                 long writeStartNs = System.nanoTime();
                 if (lastMixEndNs != 0L) {
@@ -477,25 +506,98 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                 if (written < 0) {
                     mAudioTrackWriteErrors.incrementAndGet();
                     Log.w(TAG, "AudioTrack.write error: " + written);
+                } else {
+                    framesWritten += written;
                 }
                 pollUnderrunCount(track);
+                long head = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+                long expected = (writeEndNs - lastHeadNs) * AudioHandler.SAMPLE_RATE / 1_000_000_000L;
+                burstSkippedFrames += Math.max(0L, (head - lastHead) - expected - mMixChunkSamples);
+                lastHead = head;
+                lastHeadNs = writeEndNs;
+                resolvePermitToneEnd(track, head, false);
                 lastMixEndNs = System.nanoTime();
             } else {
                 int eventCount = (-res) - 1;
                 if (eventCount > 0) {
                     dispatchNativeTalkEvents(eventCount);
                 }
+                long primeLeftNs = mPrimeUntilNanos - System.nanoTime();
+                if (primeLeftNs > 0L) {
+                    // Primed for a permit tone: keep (or start) the track playing, empty.
+                    if (paused) {
+                        track.play();
+                        paused = false;
+                        framesWritten = 0L;
+                        Log.i("MumlaPttDiag", "output primed for the permit tone");
+                        burstUnderrunBase = mAudioTrackUnderrunCount.get();
+                        burstMaxWriteUs = 0L;
+                        burstMaxMixGapUs = 0L;
+                        lastMixEndNs = 0L;
+                        burstChunks = 0;
+                        burstSkippedFrames = 0L;
+                        lastHead = 0L;
+                        lastHeadNs = System.nanoTime();
+                    }
+                    NativeAudio.rxMixerWaitForAudio(handle, Math.max(1L, primeLeftNs / 1_000_000L));
+                    continue;
+                }
                 if (!paused) {
+                    if (mPermitToneEnd.isPending()) {
+                        resolvePermitToneEnd(track,
+                                track.getPlaybackHeadPosition() & 0xFFFFFFFFL, true);
+                    }
                     Log.i("MumlaRxDiag", "AudioTrack burst: chunks=" + burstChunks
                             + " underruns=" + (mAudioTrackUnderrunCount.get() - burstUnderrunBase)
                             + " maxWrite=" + (burstMaxWriteUs / 1000L) + "ms"
-                            + " maxMixGap=" + (burstMaxMixGapUs / 1000L) + "ms");
+                            + " maxMixGap=" + (burstMaxMixGapUs / 1000L) + "ms"
+                            + " skipped=" + (burstSkippedFrames * 1000L / AudioHandler.SAMPLE_RATE) + "ms");
                     Log.v(TAG, "Pausing thread.");
                     track.stop();
                     paused = true;
                 }
+                if (mTrackRefreshRequested) {
+                    mTrackRefreshRequested = false;
+                    refreshStoppedTrack(track);
+                }
                 NativeAudio.rxMixerWaitForAudio(handle, 0L);
             }
+        }
+    }
+
+    /**
+     * Writes a few silent frames into the stopped track without starting it. If the track was
+     * invalidated, the write re-creates it now (logged by AudioTrack as "dead IAudioTrack ...
+     * from obtainBuffer()"), so the next play() starts at once. The frames (1 ms) play ahead of
+     * the next sound.
+     */
+    private static void refreshStoppedTrack(AudioTrack track) {
+        try {
+            short[] silence = new short[TRACK_REFRESH_FRAMES];
+            int written = track.write(silence, 0, silence.length, AudioTrack.WRITE_NON_BLOCKING);
+            Log.i("MumlaPttDiag", "idle AudioTrack refreshed after a mic start/stop (wrote "
+                    + written + " frames)");
+        } catch (Exception e) {
+            Log.w(TAG, "Idle AudioTrack refresh failed", e);
+        }
+    }
+
+    private void resolvePermitToneEnd(AudioTrack track, long head, boolean mustSettle) {
+        if (!mPermitToneEnd.isPending()) {
+            return;
+        }
+        boolean valid = false;
+        try {
+            valid = track.getTimestamp(mPlaybackTimestamp);
+        } catch (Exception ignored) {
+        }
+        long now = System.nanoTime();
+        long at = mPermitToneEnd.resolve(valid, mPlaybackTimestamp.framePosition,
+                mPlaybackTimestamp.nanoTime, head, now, AudioHandler.SAMPLE_RATE, mustSettle);
+        if (at >= 0L) {
+            Log.i("MumlaPttDiag", "permit tone leaves the speaker in " + (at - now) / 1_000_000L
+                    + " ms (" + (valid ? "timestamp" : "head") + ")");
+            mListener.onPermitToneAcousticEnd(at);
         }
     }
 
@@ -503,6 +605,11 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
         for (int i = 0; i < count; i++) {
             int session = mTalkEventsScratch[i * 2];
             int st = mTalkEventsScratch[i * 2 + 1];
+            if (st == NativeAudio.TALK_EVENT_PERMIT_TONE_END) {
+                // Not a talk state: "session" is the tone end's offset in the chunk just mixed.
+                mPermitToneEndOffset = session;
+                continue;
+            }
             TalkState talkState;
             switch (st) {
                 case 0:
@@ -535,6 +642,37 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
     public boolean playNativeLocalTone(int toneType) {
         long handle = mNativeRxHandle;
         return handle != 0L && NativeAudio.rxMixerPlayLocalTone(handle, toneType);
+    }
+
+    /**
+     * Starts the idle AudioTrack (without audio) so the output HAL powers up now, ahead of the
+     * mic, and keeps it playing for {@link #PRIME_HOLD_NANOS} while the permit tone is queued.
+     * Only the native-mixer AudioTrack path supports this.
+     *
+     * @return false if there is nothing to prime (AAudio output, no native mixer)
+     */
+    public boolean primeForPermitTone() {
+        long handle = mNativeRxHandle;
+        if (handle == 0L || mNativeAaudioHandle != 0L || mAudioTrack == null || !mRunning) {
+            return false;
+        }
+        mPrimeUntilNanos = System.nanoTime() + PRIME_HOLD_NANOS;
+        NativeAudio.rxMixerNotifyAudio(handle);
+        return true;
+    }
+
+    /**
+     * Asks the playback thread to re-create its stopped AudioTrack now. Call after starting or
+     * stopping AudioRecord: on the G393 that invalidates every output stream, and the next
+     * play() would otherwise spend ~10-20 ms re-creating the track first.
+     */
+    public void refreshIdleTrack() {
+        long handle = mNativeRxHandle;
+        if (handle == 0L || mNativeAaudioHandle != 0L || mAudioTrack == null) {
+            return;
+        }
+        mTrackRefreshRequested = true;
+        NativeAudio.rxMixerNotifyAudio(handle);
     }
 
     public int playNativeMop1(byte[] packedClips, float gain) {
@@ -759,5 +897,12 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
          * @return The user for the associated session.
          */
         User getUser(int session);
+
+        /**
+         * The local PTT permit tone's last sample leaves the speaker at {@code nanoTime}
+         * ({@link System#nanoTime()}). Called on the playback thread.
+         */
+        default void onPermitToneAcousticEnd(long nanoTime) {
+        }
     }
 }

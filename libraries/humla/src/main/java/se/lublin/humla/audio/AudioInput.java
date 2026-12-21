@@ -19,6 +19,7 @@ package se.lublin.humla.audio;
 
 import android.media.AudioFormat;
 import android.media.AudioRecord;
+import android.media.AudioTimestamp;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.media.audiofx.AutomaticGainControl;
 import android.media.audiofx.NoiseSuppressor;
@@ -59,6 +60,11 @@ public class AudioInput implements Runnable {
     private final AtomicLong mReadErrorCount = new AtomicLong(0);
     // Capture diagnostics; touched only by the record thread.
     private final CaptureBurstStats mDiag = new CaptureBurstStats();
+    // Frame capture times for the PTT gate; touched only by the record thread.
+    private final CaptureClock mCaptureClock = new CaptureClock();
+    private final AudioTimestamp mCaptureTimestamp = new AudioTimestamp();
+    private long mFramesReadTotal;
+    private volatile long mLastFrameStartNanos;
 
     public AudioInput(AudioInputListener listener, int audioSource, int targetSampleRate,
                       String echoCancellationMethod)
@@ -304,7 +310,8 @@ public class AudioInput implements Runnable {
         if (record != null
                 && record.getState() == AudioRecord.STATE_INITIALIZED
                 && record.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
-            Log.i("MumlaTxDiag", "capture burst: " + mDiag.endBurst());
+            Log.i("MumlaTxDiag", "capture burst: " + mDiag.endBurst()
+                    + " " + mCaptureClock.takeSummary());
             try {
                 record.stop();
                 Log.i(TAG, "Hardware mic suspended (AudioIn WakeLock released)");
@@ -329,6 +336,35 @@ public class AudioInput implements Runnable {
                 Log.w(TAG, "Failed to resume hardware mic", e);
             }
         }
+    }
+
+    /** True while AudioRecord is capturing (not suspended). Reads state only; any thread. */
+    public boolean isCaptureLive() {
+        AudioRecord record = mAudioRecord;
+        return record != null && mRecording
+                && record.getState() == AudioRecord.STATE_INITIALIZED
+                && record.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING;
+    }
+
+    /**
+     * {@link System#nanoTime()} at which the first sample of the frame being delivered to
+     * {@link AudioInputListener#onAudioInputReceived} was captured.
+     */
+    public long getLastFrameStartNanos() {
+        return mLastFrameStartNanos;
+    }
+
+    private long estimateFrameStartNanos(AudioRecord record, int frames, long readEndNs) {
+        mFramesReadTotal += frames;
+        boolean valid = false;
+        try {
+            valid = record.getTimestamp(mCaptureTimestamp, AudioTimestamp.TIMEBASE_MONOTONIC)
+                    == AudioRecord.SUCCESS;
+        } catch (Exception ignored) {
+        }
+        return mCaptureClock.frameStartNanos(valid, mCaptureTimestamp.framePosition,
+                mCaptureTimestamp.nanoTime, mFramesReadTotal, frames, record.getSampleRate(),
+                readEndNs);
     }
 
     /**
@@ -399,6 +435,7 @@ public class AudioInput implements Runnable {
                 long readEndNs = System.nanoTime();
                 if (shortsRead > 0) {
                     mDiag.onFrameRead(readStartNs, readEndNs, shortsRead, mFrameSize);
+                    mLastFrameStartNanos = estimateFrameStartNanos(record, shortsRead, readEndNs);
                     mListener.onAudioInputReceived(mAudioBuffer, shortsRead);
                     mDiag.onFrameProcessed(readEndNs, System.nanoTime());
                 } else if (mRecording) {

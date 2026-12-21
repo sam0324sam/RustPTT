@@ -21,15 +21,19 @@ import android.content.Context;
 import android.media.AudioManager;
 import android.media.MediaRecorder;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import se.lublin.humla.R;
 import se.lublin.humla.audio.AudioInput;
 import se.lublin.humla.audio.AudioOutput;
 import se.lublin.humla.audio.NativeAudio;
+import se.lublin.humla.audio.TxFrameGate;
 import se.lublin.humla.audio.encoder.IEncoder;
 import se.lublin.humla.audio.encoder.OpusEncoder;
 import se.lublin.humla.audio.encoder.PreprocessingEncoder;
@@ -108,6 +112,29 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     // or RecordThread ring-buffer overflow) before suspending hardware mic capture.
     private static final long MIC_SUSPEND_DELAY_MS = 400L;
     private long mIdleSinceMs = 0L;
+    /** Record thread only: drops PTT frames captured before the permit tone ended. */
+    private final TxFrameGate mTxGate = new TxFrameGate();
+    /**
+     * A granted press's permit tone waits for the mic to start; see {@link #armTransmit}.
+     * Whoever clears it first (record thread, fallback timer, disarm) decides.
+     */
+    private final AtomicBoolean mPermitTonePending = new AtomicBoolean(false);
+    /**
+     * Longest the permit tone waits for the record thread to start the mic. AudioRecord start
+     * returns in about 10 ms on the G393; past this the tone plays anyway.
+     */
+    private static final long PERMIT_TONE_MAX_DEFER_MS = 60L;
+    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    /** Diagnostics: log the first captured frame of an armed press and the first packet sent. */
+    private volatile boolean mLogFirstArmedFrame;
+    private boolean mLogFirstPacket;
+    private final Runnable mPermitToneFallback = () -> {
+        if (mPermitTonePending.compareAndSet(true, false)) {
+            Log.w("MumlaPttDiag", "mic did not start within " + PERMIT_TONE_MAX_DEFER_MS
+                    + " ms; playing the permit tone anyway");
+            playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
+        }
+    };
     private volatile long mNativeAaudioInputHandle = 0L;
     private volatile boolean mAaudioTxRunning = false;
     private Thread mAaudioTxThread;
@@ -379,6 +406,75 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
 
     public boolean playNativeLocalTone(int toneType) {
         return mOutput.playNativeLocalTone(toneType);
+    }
+
+    /** {@link #armTransmit} result: the mic pre-warms and frames wait for the TX gate. */
+    public static final int ARM_GATED = 1;
+    /** {@link #armTransmit} result: the permit tone plays through the native mixer. */
+    public static final int ARM_NATIVE_TONE = 2;
+
+    /**
+     * Starts a granted PTT press: plays the native permit tone and, on the AudioRecord TX path,
+     * starts the mic at once with every frame dropped until talk-on opens the gate (see
+     * {@link ToggleInputMode#setTalkingOn(boolean, long)}).
+     *
+     * <p>On the G393 (msm8909, Android 8.1) the CAF audio policy has record/playback
+     * concurrency on ({@code vendor.audio.rec.playback.conc.disabled=true}): every AudioRecord
+     * start and stop invalidates all output streams, which kills our AudioTrack and drops
+     * whatever it had buffered. So when the mic must start, the output is started first
+     * (empty, to claim the HAL ahead of the mic) and the tone is queued only once AudioRecord
+     * has started; the tone then goes into the re-created track and plays whole.
+     *
+     * <p>Without the native mixer nothing is armed, so the caller's Java tone keeps the old
+     * fixed guard.
+     *
+     * @return {@link #ARM_GATED} and/or {@link #ARM_NATIVE_TONE}
+     */
+    public int armTransmit() {
+        if (mOutput.getNativeRxHandle() == 0L) {
+            return 0;
+        }
+        boolean gated = mInitialized
+                && mNativeAaudioInputHandle == 0L
+                && mInputMode instanceof ToggleInputMode
+                && mInput.isRecording();
+        if (!gated) {
+            playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
+            return ARM_NATIVE_TONE;
+        }
+        mMainHandler.removeCallbacks(mPermitToneFallback);
+        // A mic that is still capturing (pressed again within the idle window) causes no
+        // invalidation, so the tone can play at once.
+        if (!mInput.isCaptureLive() && mOutput.primeForPermitTone()) {
+            mPermitTonePending.set(true);
+            mMainHandler.postDelayed(mPermitToneFallback, PERMIT_TONE_MAX_DEFER_MS);
+        } else {
+            mPermitTonePending.set(false);
+            playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
+        }
+        Log.i("MumlaPttDiag", "armed: mic pre-warm, permit tone "
+                + (mPermitTonePending.get() ? "waits for the mic" : "now"));
+        mLogFirstArmedFrame = true;
+        ((ToggleInputMode) mInputMode).setArmed(true);
+        return ARM_GATED | ARM_NATIVE_TONE;
+    }
+
+    /** Ends {@link #armTransmit}: the mic may suspend again and a waiting permit tone is dropped. */
+    public void disarmTransmit() {
+        mPermitTonePending.set(false);
+        mMainHandler.removeCallbacks(mPermitToneFallback);
+        if (mInputMode instanceof ToggleInputMode) {
+            ((ToggleInputMode) mInputMode).setArmed(false);
+        }
+    }
+
+    /** Record thread: the mic is capturing, so the permit tone can no longer be cut by it. */
+    private void onCaptureLive() {
+        if (mPermitTonePending.compareAndSet(true, false)) {
+            mMainHandler.removeCallbacks(mPermitToneFallback);
+            playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
+            Log.i("MumlaPttDiag", "mic live; permit tone queued");
+        }
     }
 
     public int playNativeMop1(byte[] packedClips, float gain) {
@@ -655,8 +751,28 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
 
     @Override
     public void onAudioInputReceived(short[] frame, int frameSize) {
-        boolean talking = mInputMode.shouldTransmit(frame, frameSize);
-        talking &= !mMuted;
+        ToggleInputMode toggle = mInputMode instanceof ToggleInputMode
+                ? (ToggleInputMode) mInputMode : null;
+        boolean talkOn = mInputMode.shouldTransmit(frame, frameSize) && !mMuted;
+        boolean talking = talkOn;
+        if (toggle != null) {
+            if (mPermitTonePending.get()) {
+                onCaptureLive();
+            }
+            if (mLogFirstArmedFrame && toggle.isArmed()) {
+                mLogFirstArmedFrame = false;
+                Log.i("MumlaPttDiag", "armed mic delivers its first frame");
+            }
+            // Frames from before the gate (permit tone still sounding) are dropped unencoded.
+            int droppedBefore = mTxGate.droppedBeforeGate();
+            talking = mTxGate.admit(talkOn, toggle.getGateOpenNanos(), mInput.getLastFrameStartNanos());
+            if (talking && !mTalking) {
+                mLogFirstPacket = true;
+                Log.i("MumlaPttDiag", "TX gate open: first frame starts "
+                        + (mInput.getLastFrameStartNanos() - toggle.getGateOpenNanos()) / 1_000_000L
+                        + " ms after the gate; dropped " + droppedBefore + " pre-gate frames");
+            }
+        }
 
         if (mTalking ^ talking) {
             mEncodeListener.onTalkingStateChanged(talking);
@@ -727,10 +843,12 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
 
         mTalking = talking;
         if (!talking) {
-            if (mInputMode instanceof ToggleInputMode) {
-                ToggleInputMode toggle = (ToggleInputMode) mInputMode;
+            if (toggle != null) {
                 long now = android.os.SystemClock.elapsedRealtime();
-                if (mIdleSinceMs == 0L) {
+                if (talkOn || toggle.isArmed()) {
+                    // Armed or waiting for the gate: keep the mic warm.
+                    mIdleSinceMs = 0L;
+                } else if (mIdleSinceMs == 0L) {
                     mIdleSinceMs = now;
                 } else if (now - mIdleSinceMs >= MIC_SUSPEND_DELAY_MS) {
                     mIdleSinceMs = 0L;
@@ -738,9 +856,13 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                         // Stop AudioRecord on the record thread itself (lock-free, zero deadlock)
                         // after draining past the PTT release tone window.
                         mInput.suspendHardwareCapture();
-                        toggle.waitForInput();
-                        if (mInput.isRecording() && toggle.isTalkingOn()) {
+                        // That stop invalidated our idle AudioTrack (see armTransmit); re-create
+                        // it now so the next press does not pay for it.
+                        mOutput.refreshIdleTrack();
+                        toggle.waitForInputOrArmed();
+                        if (mInput.isRecording() && (toggle.isTalkingOn() || toggle.isArmed())) {
                             mInput.resumeHardwareCapture();
+                            onCaptureLive();
                         }
                     }
                 }
@@ -780,6 +902,10 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         int length = mSendPacket.size();
 
         mEncodeListener.onAudioEncoded(packetBuffer, length);
+        if (mLogFirstPacket) {
+            mLogFirstPacket = false;
+            Log.i("MumlaPttDiag", "first voice packet sent");
+        }
     }
 
     public interface AudioEncodeListener {

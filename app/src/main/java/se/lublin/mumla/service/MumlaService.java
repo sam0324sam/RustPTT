@@ -62,6 +62,7 @@ import se.lublin.humla.model.TalkState;
 import se.lublin.humla.net.HumlaConnection;
 import se.lublin.humla.net.HumlaTCPMessageType;
 import se.lublin.humla.protobuf.Mumble;
+import se.lublin.humla.protocol.AudioHandler;
 import se.lublin.humla.protocol.HumlaTCPMessageListener;
 import se.lublin.humla.util.HumlaException;
 import se.lublin.humla.util.HumlaObserver;
@@ -167,8 +168,22 @@ public class MumlaService extends HumlaService implements
 
     // Time-Out Timer (TOT 60s)
     private static final long TOT_TIMEOUT_MS = 60000;
-    // Guard so the transmitter's own 100ms 900->1200Hz permit tone finishes cleanly before AAudio TX starts
+    // Guard so the transmitter's own 100ms 900->1200Hz permit tone finishes cleanly before TX
+    // starts; used when the tone cannot report its end (Java fallback tone, AAudio TX path).
     private static final long PERMIT_TONE_MIC_GUARD_MS = 145L;
+    /**
+     * With a pre-warmed mic the TX gate opens when the native permit tone leaves the speaker
+     * (onPermitToneAcousticEnd); if that report never comes, it opens this long after the grant.
+     */
+    private static final long PERMIT_GATE_MAX_WAIT_MS = 250L;
+    /**
+     * Added to the tone's acoustic end before the gate opens: the speaker cone and small-room
+     * echoes ring for a few ms after the last sample, which the mic beside it would pick up.
+     */
+    private static final long PERMIT_TONE_ACOUSTIC_TAIL_MS = 10L;
+    /** {@link System#nanoTime()} at which the pending gate opens, or 0 for "when it fires". */
+    private long mPermitGateNanos = 0L;
+    private long mPermitGrantNanos = 0L;
     private static final long LED_BUSY_FLASH_MS = 500L;
     private static final long LED_KEY_RESYNC_MS = 80L;
     private boolean mPendingPermitTx = false;
@@ -201,8 +216,14 @@ public class MumlaService extends HumlaService implements
     private final Runnable mDelayedPermitTxRunnable = () -> {
         if (!mPendingPermitTx) return;
         mPendingPermitTx = false;
-        if (!isConnected()) return;
-        setTalkingState(true);
+        if (!isConnected()) {
+            disarmPttCapture();
+            return;
+        }
+        long gateNanos = mPermitGateNanos != 0L ? mPermitGateNanos : System.nanoTime();
+        Log.i("MumlaPttDiag", "TX gate opens " + (gateNanos - mPermitGrantNanos) / 1_000_000L
+                + " ms after the grant (" + (mPermitGateNanos != 0L ? "tone end" : "timer") + ")");
+        openTxGate(gateNanos);
         if (!mPttWatchdogHeld) {
             mPttWatchdogHeld = true;
             TelemetryStore.getInstance(this).startMainLooperWatchdog();
@@ -1167,8 +1188,13 @@ public class MumlaService extends HumlaService implements
         telemetry.recordLatencyMs("ptt_keydown_to_tx_ms", SystemClock.elapsedRealtime() - pttStartMs);
 
         // Walkie-talkie PTT always plays the 900->1200Hz permit tone (Rust pipeline, PttSoundManager
-        // fallback) and holds the mic for a guard so the tone is not fed back into TX.
-        boolean playedNative = playNativePttTone(se.lublin.humla.audio.NativeAudio.RX_LOCAL_TONE_START);
+        // fallback) and keeps it out of TX: the native tone reports when it leaves the speaker and
+        // the pre-warmed mic drops everything captured before that; the Java tone keeps a guard.
+        mPermitGrantNanos = System.nanoTime();
+        mPermitGateNanos = 0L;
+        int arm = armPttCapture();
+        boolean playedNative = (arm & AudioHandler.ARM_NATIVE_TONE) != 0;
+        boolean gated = (arm & AudioHandler.ARM_GATED) != 0;
         if (playedNative) {
             markLocalSoundPlaying(280L);
         } else if (mPttSoundManager != null) {
@@ -1176,10 +1202,12 @@ public class MumlaService extends HumlaService implements
         }
         if (mUiHandler != null) {
             mPendingPermitTx = true;
+            long guardMs = gated ? PERMIT_GATE_MAX_WAIT_MS : PERMIT_TONE_MIC_GUARD_MS;
             mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
-            mUiHandler.postDelayed(mDelayedPermitTxRunnable, PERMIT_TONE_MIC_GUARD_MS);
+            mUiHandler.postDelayed(mDelayedPermitTxRunnable, guardMs);
             Log.i(TAG, "PTT granted: Playing " + (playedNative ? "Rust" : "Java")
-                    + " DMR permit tone (" + PERMIT_TONE_MIC_GUARD_MS + "ms guard before TX)");
+                    + " DMR permit tone (" + (gated ? "mic pre-warmed, TX gate at the tone's end, at most "
+                    : "") + guardMs + "ms guard before TX)");
         } else {
             setTalkingState(true);
             if (!mPttWatchdogHeld) {
@@ -1190,6 +1218,21 @@ public class MumlaService extends HumlaService implements
         }
         updateHardwareLed(true);
         scheduleHardwareLedResync(LED_KEY_RESYNC_MS);
+    }
+
+    @Override
+    protected void onPermitToneAcousticEnd(long nanoTime) {
+        final long gateNanos = nanoTime + PERMIT_TONE_ACOUSTIC_TAIL_MS * 1_000_000L;
+        AppExecutors.mainHandler().post(() -> {
+            // Only the current press's tone counts.
+            if (!mPendingPermitTx || mUiHandler == null || gateNanos < mPermitGrantNanos) {
+                return;
+            }
+            mPermitGateNanos = gateNanos;
+            mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
+            // uptimeMillis and System.nanoTime() both read CLOCK_MONOTONIC.
+            mUiHandler.postAtTime(mDelayedPermitTxRunnable, gateNanos / 1_000_000L);
+        });
     }
 
     @Override
@@ -1215,6 +1258,8 @@ public class MumlaService extends HumlaService implements
      */
     private void stopTalkingAndCleanup() {
         mPendingPermitTx = false;
+        mPermitGateNanos = 0L;
+        disarmPttCapture();
         if (mUiHandler != null) {
             mUiHandler.removeCallbacks(mTotRunnable);
             mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);

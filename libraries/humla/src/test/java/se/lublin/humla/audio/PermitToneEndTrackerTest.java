@@ -1,0 +1,64 @@
+package se.lublin.humla.audio;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class PermitToneEndTrackerTest {
+    private static final long MS = 1_000_000L;
+    private static final int RATE = 48_000;
+
+    @Test
+    public void projectsTheTimestampToTheToneEnd() {
+        PermitToneEndTracker tracker = new PermitToneEndTracker();
+        tracker.onToneEndWritten(4_800L);
+        // Frame 2_400 was presented at t=1050 ms, so frame 4_800 is 50 ms later.
+        long at = tracker.resolve(true, 2_400L, 1_050 * MS, 3_000L, 1_060 * MS, RATE, false);
+        assertEquals(1_100 * MS, at);
+        assertFalse(tracker.isPending());
+    }
+
+    @Test
+    public void waitsWhileNeitherTimestampNorHeadKnowsTheEnd() {
+        PermitToneEndTracker tracker = new PermitToneEndTracker();
+        tracker.onToneEndWritten(4_800L);
+        assertEquals(-1L, tracker.resolve(false, 0L, 0L, 960L, 1_000 * MS, RATE, false));
+        assertTrue(tracker.isPending());
+    }
+
+    @Test
+    public void fallsBackToTheHeadOnceTheToneIsConsumed() {
+        PermitToneEndTracker tracker = new PermitToneEndTracker();
+        tracker.onToneEndWritten(4_800L);
+        long at = tracker.resolve(false, 0L, 0L, 4_800L, 1_000 * MS, RATE, false);
+        assertEquals(1_000 * MS + PermitToneEndTracker.FALLBACK_OUTPUT_LATENCY_NANOS, at);
+    }
+
+    @Test
+    public void settlesWithTheRemainingFramesWhenTheTrackStops() {
+        PermitToneEndTracker tracker = new PermitToneEndTracker();
+        tracker.onToneEndWritten(4_800L);
+        long at = tracker.resolve(false, 0L, 0L, 3_840L, 1_000 * MS, RATE, true);
+        assertEquals(1_020 * MS + PermitToneEndTracker.FALLBACK_OUTPUT_LATENCY_NANOS, at);
+    }
+
+    @Test
+    public void ignoresAStaleTimestamp() {
+        PermitToneEndTracker tracker = new PermitToneEndTracker();
+        tracker.onToneEndWritten(4_800L);
+        // A timestamp from long ago would put the tone end 400 ms in the past.
+        assertEquals(-1L, tracker.resolve(true, 4_800L, 600 * MS, 960L, 1_000 * MS, RATE, false));
+        assertTrue(tracker.isPending());
+    }
+
+    @Test
+    public void nothingPendingResolvesToNothing() {
+        PermitToneEndTracker tracker = new PermitToneEndTracker();
+        assertEquals(-1L, tracker.resolve(true, 1L, 1L, 1L, 1L, RATE, true));
+        tracker.onToneEndWritten(10L);
+        tracker.cancel();
+        assertEquals(-1L, tracker.resolve(true, 1L, 1L, 100L, 1L, RATE, true));
+    }
+}

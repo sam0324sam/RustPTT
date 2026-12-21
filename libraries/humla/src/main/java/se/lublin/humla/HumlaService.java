@@ -454,6 +454,11 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             }
             return null;
         }
+
+        @Override
+        public void onPermitToneAcousticEnd(long nanoTime) {
+            HumlaService.this.onPermitToneAcousticEnd(nanoTime);
+        }
     };
 
     @Override
@@ -1509,6 +1514,40 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     public boolean playNativePttTone(int toneType) {
         AudioHandler handler = mAudioHandler;
         return handler != null && handler.playNativeLocalTone(toneType);
+    }
+
+    /**
+     * Starts a granted PTT press: native permit tone plus mic pre-warm behind a closed TX gate.
+     * Open the gate with {@link #openTxGate(long)}; end with {@link #disarmPttCapture()}.
+     *
+     * @return {@link AudioHandler#ARM_GATED} and/or {@link AudioHandler#ARM_NATIVE_TONE};
+     *         0 means nothing happened and the caller plays its own tone
+     */
+    public int armPttCapture() {
+        AudioHandler handler = mAudioHandler;
+        return handler != null ? handler.armTransmit() : 0;
+    }
+
+    public void disarmPttCapture() {
+        AudioHandler handler = mAudioHandler;
+        if (handler != null) {
+            handler.disarmTransmit();
+        }
+    }
+
+    /**
+     * Talk-on with a gate: frames captured before {@code gateOpenNanos}
+     * ({@link System#nanoTime()}) are dropped.
+     */
+    public void openTxGate(long gateOpenNanos) {
+        mToggleInputMode.setTalkingOn(true, gateOpenNanos);
+    }
+
+    /**
+     * The native permit tone leaves the speaker at {@code nanoTime} ({@link System#nanoTime()}).
+     * Called on the audio playback thread.
+     */
+    protected void onPermitToneAcousticEnd(long nanoTime) {
     }
 
     public int playNativeMop1Announcement(byte[] packedClips, float gain) {

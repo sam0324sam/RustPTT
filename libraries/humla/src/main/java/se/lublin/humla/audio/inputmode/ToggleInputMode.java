@@ -31,6 +31,10 @@ public class ToggleInputMode implements IInputMode {
     private static final String TAG = ToggleInputMode.class.getName();
 
     private volatile boolean mInputOn;
+    /** Mic pre-warm for a granted PTT whose permit tone is still playing; see {@link #setArmed}. */
+    private volatile boolean mArmed;
+    /** {@link System#nanoTime()} from which captured frames may be sent; set on talk-on. */
+    private volatile long mGateOpenNanos;
     private final Lock mToggleLock;
     private final Condition mToggleCondition;
 
@@ -49,10 +53,66 @@ public class ToggleInputMode implements IInputMode {
     }
 
     public void setTalkingOn(boolean talking) {
+        setTalkingOn(talking, System.nanoTime());
+    }
+
+    /**
+     * @param gateOpenNanos on talk-on, frames captured before this {@link System#nanoTime()}
+     *                      are dropped (the end of the permit tone)
+     */
+    public void setTalkingOn(boolean talking, long gateOpenNanos) {
         mToggleLock.lock();
         try {
+            if (talking && !mInputOn) {
+                mGateOpenNanos = gateOpenNanos;
+            }
             mInputOn = talking;
             mToggleCondition.signalAll();
+        } finally {
+            mToggleLock.unlock();
+        }
+    }
+
+    /** Frames captured before this {@link System#nanoTime()} must not be sent. */
+    public long getGateOpenNanos() {
+        return mGateOpenNanos;
+    }
+
+    /**
+     * Arms the mic: the record thread starts capturing now but drops every frame until talk-on,
+     * and does not suspend the mic for idleness meanwhile.
+     */
+    public void setArmed(boolean armed) {
+        mToggleLock.lock();
+        try {
+            mArmed = armed;
+            mToggleCondition.signalAll();
+        } finally {
+            mToggleLock.unlock();
+        }
+    }
+
+    public boolean isArmed() {
+        return mArmed;
+    }
+
+    /** Like {@link #waitForInput()}, but also returns once the mic is armed. */
+    public void waitForInputOrArmed() {
+        mToggleLock.lock();
+        try {
+            if (!mInputOn && !mArmed) {
+                Log.v(TAG, "PTT: Suspending audio input.");
+                long startTime = System.currentTimeMillis();
+                try {
+                    while (!mInputOn && !mArmed) {
+                        mToggleCondition.await();
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    Log.w(TAG, "Blocking for PTT interrupted, likely due to input thread shutdown.");
+                }
+                Log.v(TAG, "PTT: Suspended audio input for " + (System.currentTimeMillis() - startTime) + "ms.");
+            }
         } finally {
             mToggleLock.unlock();
         }

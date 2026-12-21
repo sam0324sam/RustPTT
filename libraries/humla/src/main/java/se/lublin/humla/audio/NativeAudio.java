@@ -389,6 +389,12 @@ public final class NativeAudio {
     public static final int RX_LOCAL_TONE_UNLOCK_ACK = 5;
     public static final int RX_LOCAL_TONE_TOT_WARNING = 6;
     public static final int RX_LOCAL_TONE_SERVER_DOWN = 7;
+    /**
+     * Talk-event state (not a talk state) from {@link #rxMixerMixFrame}: the event's session
+     * slot holds the offset in the chunk just mixed where the local permit tone ended.
+     * Mirrors {@code rx_mixer::TALK_EVENT_PERMIT_TONE_END}.
+     */
+    public static final int TALK_EVENT_PERMIT_TONE_END = 0xFE;
 
     public static final int LED_OFF = 0;
     public static final int LED_IDLE_CONNECTED = 1;
