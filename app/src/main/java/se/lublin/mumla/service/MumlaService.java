@@ -93,6 +93,8 @@ public class MumlaService extends HumlaService implements
         MumlaReconnectNotification.OnActionListener, IMumlaService {
     private static final String TAG = MumlaService.class.getName();
 
+    /** In-app broadcast, received only while the service runs (receiver is registered in onCreate). */
+    public static final String ACTION_ANNOUNCE_TIME = "se.lublin.mumla.action.ANNOUNCE_TIME";
     public static final String ACTION_BOOT_START = "se.lublin.mumla.action.BOOT_START";
     /** Sent by MumlaActivity.onCreate: connect by ourselves if the activity cannot (screen dark). */
     public static final String ACTION_AUTO_CONNECT = "se.lublin.mumla.action.AUTO_CONNECT";
@@ -590,7 +592,7 @@ public class MumlaService extends HumlaService implements
             public void onReceive(Context context, Intent intent) {
                 if (intent == null || intent.getAction() == null) return;
                 String action = intent.getAction();
-                if ("se.lublin.mumla.action.ANNOUNCE_TIME".equals(action)) {
+                if (ACTION_ANNOUNCE_TIME.equals(action)) {
                     announceCurrentTime();
                 } else if ("se.lublin.mumla.action.POCKET_LOCK".equals(action)) {
                     triggerPocketLock();
@@ -598,7 +600,7 @@ public class MumlaService extends HumlaService implements
             }
         };
         IntentFilter auxFilter = new IntentFilter();
-        auxFilter.addAction("se.lublin.mumla.action.ANNOUNCE_TIME");
+        auxFilter.addAction(ACTION_ANNOUNCE_TIME);
         auxFilter.addAction("se.lublin.mumla.action.POCKET_LOCK");
         ContextCompat.registerReceiver(this, mAuxCommandReceiver, auxFilter, ContextCompat.RECEIVER_NOT_EXPORTED);
 

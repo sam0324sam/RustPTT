@@ -136,9 +136,10 @@ public class PocketLockActivity extends Activity {
                 if (service != null) {
                     service.announceCurrentTime();
                 } else {
-                    Intent intent = new Intent("se.lublin.mumla.action.ANNOUNCE_TIME");
-                    intent.setPackage(getPackageName());
-                    sendBroadcast(intent);
+                    // Its only receiver (MumlaService.ACTION_ANNOUNCE_TIME) lives in the service,
+                    // so there is nobody to forward to.
+                    Log.w(TAG, "Announce time ignored: service not running ("
+                            + MumlaService.ACTION_ANNOUNCE_TIME + " has no receiver)");
                 }
             }
 
