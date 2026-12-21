@@ -751,7 +751,40 @@ public class MumlaService extends HumlaService implements
         // Start Timezone Guardian (IP auto-calibration & hourly system timezone guard)
         TimezoneGuardianManager.getInstance(this).start();
         // Start Low-Power GPS Beacon Manager
-        GpsBeaconManager.getInstance(this).start(this);
+        GpsBeaconManager.getInstance(this).start(new ConnectionView() {
+            @Override
+            public boolean isConnected() {
+                return MumlaService.this.isConnected();
+            }
+
+            @Override
+            public boolean isOffline() {
+                return BeaconScheduler.wantsOfflineSampling(getConnectionState(), isReconnecting());
+            }
+
+            @Override
+            public void requestHeartbeatNow() {
+                getRustpttLink().requestHeartbeatNow();
+            }
+
+            @Override
+            public HumlaCoreMetrics coreMetrics() {
+                return getCoreMetricsSnapshot();
+            }
+        });
+        SessionIdentity.setSource(new SessionIdentity.Source() {
+            @Override
+            public String selfName() {
+                IUser self = mSessionGateway.selfUser();
+                return self != null ? self.getName() : null;
+            }
+
+            @Override
+            public String targetUsername() {
+                Server target = getTargetServer();
+                return target != null ? target.getUsername() : null;
+            }
+        });
     }
 
     @Override
@@ -768,6 +801,7 @@ public class MumlaService extends HumlaService implements
         // HumlaService detaches observers before disconnecting, so no disconnect callback reaches us.
         detachMapState();
         GpsBeaconManager.getInstance(this).stop();
+        SessionIdentity.setSource(null);
         TimezoneGuardianManager.getInstance(this).stop();
         if (mHardwareKeyBridge != null) {
             mHardwareKeyBridge.stop();

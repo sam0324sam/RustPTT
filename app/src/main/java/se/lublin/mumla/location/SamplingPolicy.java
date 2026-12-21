@@ -2,7 +2,7 @@ package se.lublin.mumla.location;
 
 /**
  * Gate for starting a GPS sample. The backoff / Wi-Fi / low-battery / stationary
- * rules live in GpsBeaconManager and arrive here as {@code nextAllowedMs}.
+ * rules live in BeaconState (service) and arrive here as {@code nextAllowedMs}.
  */
 public final class SamplingPolicy {
     public static final long MIN_INTERVAL_MS = 60_000L;

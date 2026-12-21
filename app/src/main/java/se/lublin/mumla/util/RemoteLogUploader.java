@@ -31,7 +31,7 @@ import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.Settings;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
 import se.lublin.mumla.service.BatteryMonitor;
-import se.lublin.mumla.service.GpsBeaconManager;
+import se.lublin.mumla.service.SessionIdentity;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.RuntimeState;
 
@@ -304,7 +304,7 @@ public final class RemoteLogUploader {
     @NonNull
     public static String resolveUsername(@NonNull Context context) {
         try {
-            String active = GpsBeaconManager.getInstance(context).getConnectedUserName();
+            String active = SessionIdentity.connectedUserName(context);
             if (active != null && !active.trim().isEmpty()
                     && !"WalkieTalkie".equals(active.trim())
                     && !"Mumla_User".equals(active.trim())) {
