@@ -344,11 +344,14 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
         }
 
         if(msg.hasChannelId()) {
-            final Channel channel = mChannels.get(msg.getChannelId());
-            if(channel == null) {
-                Log.e(TAG, "Invalid channel for user!");
-                return; // TODO handle better
+            Channel known = mChannels.get(msg.getChannelId());
+            if(known == null) {
+                // UserState before its ChannelState: keep the user in a stub that the
+                // ChannelState fills in later, and still apply the rest of this message.
+                Log.w(TAG, "UserState for unknown channel " + msg.getChannelId() + ", using a stub");
+                known = createStubChannel(msg.getChannelId());
             }
+            final Channel channel = known;
             final Channel old = user.getChannel();
 
             user.setChannel(channel);
