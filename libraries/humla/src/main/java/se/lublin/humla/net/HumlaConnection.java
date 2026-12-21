@@ -68,10 +68,10 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     public static final int PING_INTERVAL_CELLULAR_SECONDS = 25;
     // Cellular TCP standby: UDP is not kept alive, so only the carrier's TCP CGNAT mapping (typically
     // several minutes) has to survive. 120s is the safe starting point (~5x fewer LTE RRC wakeups than 25s,
-    // 2 missed pings = 240s < 270s minimum server timeout); KeepaliveTuner then learns a longer interval
+    // 2 missed pings = 240s; KeepaliveLearner.mainCapS (serverTimeout - 30) / 2 >= 120s needs a server
+    // timeout >= 270s); KeepaliveTuner then learns a longer interval
     // per carrier, capped at (serverTimeout - 30) / 2 = 435s on RustPTT-Server's default 900s.
     public static final int PING_INTERVAL_CELLULAR_TCP_STANDBY_SECONDS = 120;
-    public static final int PING_INTERVAL_SECONDS = PING_INTERVAL_CELLULAR_SECONDS;
     static final int MIN_PING_INTERVAL_SECONDS = 10;
     // Learned cellular standby intervals (KeepaliveLearner) are further capped by the server timeout.
     static final int MAX_PING_INTERVAL_SECONDS = 600;

@@ -102,7 +102,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     public static final String EXTRAS_INPUT_RATE = "input_frequency";
     public static final String EXTRAS_INPUT_QUALITY = "input_quality";
     public static final String EXTRAS_FORCE_TCP = "force_tcp";
-    /** Boolean: on cellular, tunnel voice over TCP and ping every 120s (server timeout must be >= 250s). */
+    /** Boolean: on cellular, tunnel voice over TCP and ping every 120s (server timeout must be >= 270s). */
     public static final String EXTRAS_CELLULAR_TCP_STANDBY = "cellular_tcp_standby";
     public static final String EXTRAS_USE_TOR = "use_tor";
     public static final String EXTRAS_CLIENT_NAME = "client_name";
@@ -800,7 +800,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
         // TODO hackish, but this seems to happen?!
         if (mModelHandler == null) {
-            Log.e(TAG, "onConnectionSynchronized: mAudioHandler is null");
+            Log.e(TAG, "onConnectionSynchronized: mModelHandler is null");
             return;
         }
 
