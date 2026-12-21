@@ -45,18 +45,17 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
 
-      - name: Install rust-anything CLI
-        run: npm install -g rust-anything@6.3.0
-
-      - name: Run Rust lint, tests, release build, and rust-anything gate
+      - name: Run Rust lint, tests, and release build
         run: |
           cargo clippy --manifest-path rust/mumla-audio/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path rust/mumla-audio/Cargo.toml
           cargo clippy --manifest-path rust/mumla-native/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path rust/mumla-native/Cargo.toml
           cargo build --release --manifest-path rust/mumla-native/Cargo.toml
+          cargo fmt --manifest-path rust/ocb-aes128-rs/Cargo.toml --check
+          cargo clippy --manifest-path rust/ocb-aes128-rs/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path rust/ocb-aes128-rs/Cargo.toml
           cargo build --release --manifest-path rust/ocb-aes128-rs/Cargo.toml
-          rust-anything gate rust/ocb-aes128-rs
 
       - name: Run offline tile tool tests
         run: python3 -m unittest discover -s tools/offline-tiles
@@ -128,8 +127,8 @@ jobs:
           mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
           cp rust/mumla-native/target/aarch64-linux-android/release/libmumla_native.so app/src/main/jniLibs/arm64-v8a/libmumla_native.so
           cp rust/mumla-native/target/armv7-linux-androideabi/release/libmumla_native.so app/src/main/jniLibs/armeabi-v7a/libmumla_native.so
-          "$NDK_BIN/llvm-nm" -D --defined-only app/src/main/jniLibs/arm64-v8a/libmumla_native.so | grep -E "OcbAes128Native|Pkcs12CertNative|NativeAudio"
-          "$NDK_BIN/llvm-nm" -D --defined-only app/src/main/jniLibs/armeabi-v7a/libmumla_native.so | grep -E "OcbAes128Native|Pkcs12CertNative|NativeAudio"
+          "$NDK_BIN/llvm-nm" -D --defined-only app/src/main/jniLibs/arm64-v8a/libmumla_native.so | grep -E "OcbAes128Native|NativeAudio"
+          "$NDK_BIN/llvm-nm" -D --defined-only app/src/main/jniLibs/armeabi-v7a/libmumla_native.so | grep -E "OcbAes128Native|NativeAudio"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
