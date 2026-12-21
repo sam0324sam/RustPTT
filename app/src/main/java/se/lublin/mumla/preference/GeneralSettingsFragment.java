@@ -22,9 +22,31 @@ import se.lublin.mumla.update.OtaClient;
 import se.lublin.mumla.util.AppExecutors;
 import se.lublin.mumla.util.AppUpdaterManager;
 import se.lublin.mumla.util.RemoteLogUploader;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.os.IBinder;
+import se.lublin.mumla.service.RemoteOps;
 
 public class GeneralSettingsFragment extends MumlaPreferenceFragment {
     private Preference mCheckUpdatePref;
+    /** The running service's remote operations; null while it is not running or not bound. */
+    private RemoteOps mRemoteOps;
+    private boolean mBound;
+    private final ServiceConnection mServiceConnection = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            if (binder instanceof MumlaService.MumlaBinder) {
+                mRemoteOps = ((MumlaService.MumlaBinder) binder).getRemoteOps();
+            }
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            mRemoteOps = null;
+        }
+    };
+
     private final AppUpdaterManager.UpdateListener mUpdateListener = new AppUpdaterManager.UpdateListener() {
         @Override
         public void onStateChanged(@NonNull AppUpdaterManager.State state, @NonNull String statusMessage) {
@@ -53,7 +75,7 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
         Preference uploadLogPref = findPreference("action_upload_debug_log");
         if (uploadLogPref != null) {
             uploadLogPref.setOnPreferenceClickListener(preference -> {
-                MumlaService service = MumlaService.getInstance();
+                RemoteOps service = mRemoteOps;
                 if (service == null || !service.isConnected()) {
                     Toast.makeText(requireContext(), "請先連線", Toast.LENGTH_SHORT).show();
                     return true;
@@ -72,7 +94,7 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
         if (mCheckUpdatePref != null) {
             mCheckUpdatePref.setSummary(getDefaultUpdateSummary());
             mCheckUpdatePref.setOnPreferenceClickListener(preference -> {
-                MumlaService service = MumlaService.getInstance();
+                RemoteOps service = mRemoteOps;
                 if (service == null || !service.isInChannel()) {
                     Toast.makeText(requireContext(), "請先進入頻道", Toast.LENGTH_SHORT).show();
                     return true;
@@ -111,11 +133,19 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
     public void onStart() {
         super.onStart();
         AppUpdaterManager.addListener(mUpdateListener);
+        // Flags 0: only attach to a running service, never start one from the settings screen.
+        mBound = requireContext().bindService(new Intent(requireContext(), MumlaService.class),
+                mServiceConnection, 0);
     }
 
     @Override
     public void onStop() {
         AppUpdaterManager.removeListener(mUpdateListener);
+        if (mBound) {
+            requireContext().unbindService(mServiceConnection);
+            mBound = false;
+        }
+        mRemoteOps = null;
         super.onStop();
     }
 

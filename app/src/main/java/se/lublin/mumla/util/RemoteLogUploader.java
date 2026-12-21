@@ -25,7 +25,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
-import se.lublin.humla.IHumlaSession;
 import se.lublin.humla.model.HumlaCoreMetrics;
 import se.lublin.humla.model.Server;
 import se.lublin.mumla.BuildConfig;
@@ -33,7 +32,6 @@ import se.lublin.mumla.Settings;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
 import se.lublin.mumla.service.BatteryMonitor;
 import se.lublin.mumla.service.GpsBeaconManager;
-import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.telemetry.TelemetryStore;
 
 /**
@@ -154,17 +152,18 @@ public final class RemoteLogUploader {
     /**
      * Builds the diagnostic log and uploads it with the given reason ("manual" or "remote") on a
      * background thread. {@code callback} gets null on success or an error text; it may run on
-     * any thread.
+     * any thread. {@code coreMetrics} is the connection's snapshot, or null when disconnected.
      */
     public static void uploadDiagnosticLogAsync(@NonNull Context context,
                                                 @NonNull LogUploadClient client,
                                                 @NonNull String reason,
                                                 @Nullable String requestId,
+                                                @Nullable HumlaCoreMetrics coreMetrics,
                                                 @Nullable LogUploadClient.Callback callback) {
         final Context appCtx = context.getApplicationContext();
         AppExecutors.io().execute(() -> {
             try {
-                String payload = buildDiagnosticLog(appCtx, resolveUsername(appCtx));
+                String payload = buildDiagnosticLog(appCtx, resolveUsername(appCtx), coreMetrics);
                 byte[] gz = LogUploadClient.gzipTail(payload, LogUploadClient.MAX_GZ);
                 if (gz == null) {
                     if (callback != null) callback.done("too large");
@@ -179,7 +178,8 @@ public final class RemoteLogUploader {
     }
 
 
-    private static String buildDiagnosticLog(@NonNull Context context, @NonNull String username) {
+    private static String buildDiagnosticLog(@NonNull Context context, @NonNull String username,
+                                             @Nullable HumlaCoreMetrics coreMetrics) {
         StringBuilder sb = new StringBuilder(32 * 1024);
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US);
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
@@ -205,7 +205,6 @@ public final class RemoteLogUploader {
         int myPid = android.os.Process.myPid();
         sb.append("User: ").append(username).append(" (pid=").append(myPid).append(")\n\n");
 
-        HumlaCoreMetrics coreMetrics = snapshotCoreMetrics();
         sb.append(TelemetryStore.getInstance(context).formatDiagnosticSummary(coreMetrics));
 
         int[] byteBudget = new int[] { MAX_LOGCAT_BYTES };
@@ -220,21 +219,6 @@ public final class RemoteLogUploader {
         appendLogcat(sb, byteBudget, "logcat", "-d", "-v", "time", "-t", "500");
 
         return sb.toString();
-    }
-
-    @Nullable
-    private static HumlaCoreMetrics snapshotCoreMetrics() {
-        try {
-            MumlaService service = MumlaService.getInstance();
-            if (service != null && service.isConnected()) {
-                IHumlaSession session = service.HumlaSession();
-                if (session != null) {
-                    return session.getCoreMetricsSnapshot();
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return null;
     }
 
     private static void appendLogcat(@NonNull StringBuilder sb,

@@ -40,10 +40,7 @@ import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
 import androidx.preference.PreferenceManager;
 
-import java.io.File;
-import java.io.FileInputStream;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -71,7 +68,6 @@ import se.lublin.humla.util.HumlaObserver;
 import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.R;
 import se.lublin.mumla.Settings;
-import se.lublin.mumla.app.PocketLockActivity;
 import se.lublin.mumla.app.ServerConnectTask;
 import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
@@ -85,6 +81,9 @@ import se.lublin.mumla.util.PttSoundManager;
 import se.lublin.mumla.util.LogUploadClient;
 import se.lublin.mumla.util.RemoteLogUploader;
 import se.lublin.mumla.util.VoiceAnnouncementPlayer;
+import se.lublin.humla.model.HumlaCoreMetrics;
+import androidx.annotation.Nullable;
+import se.lublin.humla.IHumlaSession;
 
 /**
  * An extension of the Humla service with some added Mumla-exclusive non-standard Mumble features.
@@ -93,7 +92,7 @@ import se.lublin.mumla.util.VoiceAnnouncementPlayer;
 public class MumlaService extends HumlaService implements
         SharedPreferences.OnSharedPreferenceChangeListener,
         MumlaConnectionNotification.OnActionListener,
-        MumlaReconnectNotification.OnActionListener, IMumlaService {
+        MumlaReconnectNotification.OnActionListener, IMumlaService, RemoteOps {
     private static final String TAG = MumlaService.class.getName();
 
     /** In-app broadcast, received only while the service runs (receiver is registered in onCreate). */
@@ -129,8 +128,23 @@ public class MumlaService extends HumlaService implements
     private boolean mErrorShown;
     private boolean mSuppressNotifications;
 
-    private static volatile MumlaService sInstance;
-    public static MumlaService getInstance() { return sInstance; }
+    /** What the pocket lock screen asks of this service. */
+    private final PocketLockState.Actions mPocketLockActions = new PocketLockState.Actions() {
+        @Override
+        public void announceTime() {
+            announceCurrentTime();
+        }
+
+        @Override
+        public void adjustVolume(int delta) {
+            adjustPocketLockedVolume(delta);
+        }
+
+        @Override
+        public void playUnlockAck() {
+            playPocketUnlockAckTone();
+        }
+    };
 
     private BroadcastReceiver mTalkReceiver;
     private PttSoundManager mPttSoundManager;
@@ -622,7 +636,7 @@ public class MumlaService extends HumlaService implements
         pttFilter.addAction("android.intent.action.PTT.up");
         ContextCompat.registerReceiver(this, mTalkReceiver, pttFilter, ContextCompat.RECEIVER_EXPORTED);
 
-        sInstance = this;
+        PocketLockState.setActions(mPocketLockActions);
         initBatteryMonitoring();
 
         mHardwareKeyBridge = new HardwareKeyBridge(this, mUiHandler, mPttHandler, new HardwareKeyBridge.Callback() {
@@ -648,27 +662,27 @@ public class MumlaService extends HumlaService implements
 
             @Override
             public boolean isPocketLocked() {
-                return PocketLockActivity.isLocked();
+                return PocketLockState.isLocked();
             }
 
             @Override
             public void onPocketVolDownPress() {
-                PocketLockActivity.notifyHardwareVolumeDownPress();
+                PocketLockState.notifyVolumeDownPress();
             }
 
             @Override
             public void onPocketVolUpEvent(boolean isDown) {
-                PocketLockActivity.notifyHardwareVolumeUpEvent(isDown);
+                PocketLockState.notifyVolumeUpEvent(isDown);
             }
 
             @Override
             public void onPocketDpadDownPress() {
-                PocketLockActivity.notifyHardwareDpadDownPress();
+                PocketLockState.notifyDpadDownPress();
             }
 
             @Override
             public void onPocketOtherKeyPress(int keyCode) {
-                PocketLockActivity.notifyHardwareOtherKeyPress(keyCode);
+                PocketLockState.notifyOtherKeyPress(keyCode);
             }
         });
         mHardwareKeyBridge.start();
@@ -743,8 +757,8 @@ public class MumlaService extends HumlaService implements
             mVoiceAnnouncementPlayer = null;
         }
         releaseToneWakeLock();
-        if (sInstance == this) {
-            sInstance = null;
+        if (PocketLockState.actions() == mPocketLockActions) {
+            PocketLockState.setActions(null);
         }
 
         if (mNotification != null) {
@@ -814,7 +828,8 @@ public class MumlaService extends HumlaService implements
                 case REQUEST:
                     // Building and compressing the log is slow: never on the main thread.
                     RemoteLogUploader.uploadDiagnosticLogAsync(MumlaService.this, logUploader(),
-                            RemoteLogUploader.REASON_REMOTE, msg.getRequestId(), null);
+                            RemoteLogUploader.REASON_REMOTE, msg.getRequestId(),
+                            coreMetricsSnapshot(), null);
                     break;
                 case ACK:
                     // The next queued upload is sent from the ACK, so hand off the main thread.
@@ -866,6 +881,7 @@ public class MumlaService extends HumlaService implements
         }
         MapState.get().setSender(this::sendRustpttLocation);
         MapState.get().subscription().onConnected();
+        AppUpdaterManager.setSender(this::sendRustpttOta);
     }
 
     @Override
@@ -1032,6 +1048,7 @@ public class MumlaService extends HumlaService implements
     private void detachMapState() {
         MapState.get().subscription().onDisconnected();
         MapState.get().setSender(null);
+        AppUpdaterManager.setSender(null);
     }
 
     /** Sends a location message (subscribe, locate-now) to the server; false when not synchronized. */
@@ -1046,7 +1063,13 @@ public class MumlaService extends HumlaService implements
 
     /** Uploads the diagnostic log over the connection; {@code cb} gets null or an error text. */
     public void uploadDebugLog(String reason, LogUploadClient.Callback cb) {
-        RemoteLogUploader.uploadDiagnosticLogAsync(this, logUploader(), reason, "", cb);
+        RemoteLogUploader.uploadDiagnosticLogAsync(this, logUploader(), reason, "",
+                coreMetricsSnapshot(), cb);
+    }
+
+    @Nullable
+    private HumlaCoreMetrics coreMetricsSnapshot() {
+        return mSessionGateway.query(IHumlaSession::getCoreMetricsSnapshot, null);
     }
 
     /**
@@ -1555,6 +1578,10 @@ public class MumlaService extends HumlaService implements
         public IMumlaService getService() {
             return mService;
         }
+
+        public RemoteOps getRemoteOps() {
+            return mService;
+        }
     }
 
     @Override
@@ -1604,7 +1631,7 @@ public class MumlaService extends HumlaService implements
         mIdlePocketLock = new IdlePocketLock(mUiHandler, new IdlePocketLock.Host() {
             @Override public boolean isRadio() { return DeviceRole.current(MumlaService.this) == DeviceRole.RADIO; }
             @Override public boolean isInChannel() { return MumlaService.this.isInChannel(); }
-            @Override public boolean isPocketLocked() { return PocketLockActivity.isLocked(); }
+            @Override public boolean isPocketLocked() { return PocketLockState.isLocked(); }
             @Override public int idleLockMinutes() { return IdlePocketLock.parseMinutes(mSettings.getIdlePocketLockRaw()); }
             @Override public void lock() { triggerPocketLock(); }
         });
@@ -1632,7 +1659,7 @@ public class MumlaService extends HumlaService implements
     }
 
     public synchronized void triggerPocketLock() {
-        if (PocketLockActivity.isLocked()) {
+        if (PocketLockState.isLocked()) {
             return;
         }
         Log.i(TAG, "Triggering Pocket Lock Mode");
@@ -1642,9 +1669,9 @@ public class MumlaService extends HumlaService implements
             mPttSoundManager.playLockTone();
         }
 
-        Intent lockIntent = new Intent(this, PocketLockActivity.class);
-        lockIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-        startActivity(lockIntent);
+        if (!PocketLockState.show(this)) {
+            Log.w(TAG, "Pocket lock screen not installed");
+        }
     }
 
     public void adjustPocketLockedVolume(int delta) {

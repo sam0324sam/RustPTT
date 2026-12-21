@@ -20,8 +20,8 @@ import java.util.concurrent.Executors;
 
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.mumla.BuildConfig;
-import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.update.OtaClient;
+import androidx.annotation.Nullable;
 
 /**
  * Checks for and downloads APK updates over the Mumble connection ({@link OtaClient}), then
@@ -185,9 +185,21 @@ public final class AppUpdaterManager {
         return sClient;
     }
 
+    /** How OTA messages reach the server; installed by the service while it is connected. */
+    public interface OtaSender {
+        boolean send(@NonNull Mumble.RustpttOta msg);
+    }
+
+    private static volatile OtaSender sSender;
+
+    /** The service sets this on connect and clears it (null) on disconnect, like MapState.setSender. */
+    public static void setSender(@Nullable OtaSender sender) {
+        sSender = sender;
+    }
+
     private static boolean send(@NonNull Mumble.RustpttOta msg) {
-        MumlaService service = MumlaService.getInstance();
-        return service != null && service.sendRustpttOta(msg);
+        OtaSender sender = sSender;
+        return sender != null && sender.send(msg);
     }
 
     /** Called on OTA_EXECUTOR. */

@@ -18,8 +18,8 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 
-import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.telemetry.TelemetryStore;
+import se.lublin.mumla.service.PocketLockState;
 
 /**
  * 口袋純淨防誤觸鎖定層：
@@ -55,6 +55,50 @@ public class PocketLockActivity extends Activity {
             if (sInstance == PocketLockActivity.this) {
                 sInstance = null;
             }
+            PocketLockState.detach(mScreen);
+        }
+    };
+
+    /** What the service forwards from the hardware keys while this screen is up. */
+    private final PocketLockState.Screen mScreen = new PocketLockState.Screen() {
+        private boolean accepting() {
+            return !isFinishing() && !mIsUnlocking && mKeyController != null;
+        }
+
+        @Override
+        public boolean isActive() {
+            return !isFinishing();
+        }
+
+        @Override
+        public void onVolumeUpEvent(boolean isDown) {
+            if (accepting()) {
+                mKeyController.onVolumeUpEvent(isDown, 0);
+            }
+        }
+
+        @Override
+        public void onVolumeDownPress() {
+            if (accepting()) {
+                // 短暫喚醒視窗搶回焦點，吃掉 ROM 放開時注入的合成音量下鍵 (25) 不外洩給系統 AudioService
+                acquireWakeFocus(2500L);
+                mKeyController.onVolumeDownPress(false);
+            }
+        }
+
+        @Override
+        public void onDpadDownPress() {
+            if (accepting()) {
+                acquireWakeFocus(3500L);
+                mKeyController.onDpadDownPress(0);
+            }
+        }
+
+        @Override
+        public void onOtherKeyPress(int keyCode) {
+            if (accepting()) {
+                mKeyController.onOtherKeyPress(keyCode);
+            }
         }
     };
 
@@ -80,37 +124,6 @@ public class PocketLockActivity extends Activity {
         return unlockElapsed > 0 && (SystemClock.elapsedRealtime() - unlockElapsed < UNLOCK_GRACE_WINDOW_MS);
     }
 
-    public static void notifyHardwareVolumeUpEvent(boolean isDown) {
-        PocketLockActivity instance = sInstance;
-        if (instance != null && !instance.isFinishing() && !instance.mIsUnlocking && instance.mKeyController != null) {
-            instance.mKeyController.onVolumeUpEvent(isDown, 0);
-        }
-    }
-
-    public static void notifyHardwareVolumeDownPress() {
-        PocketLockActivity instance = sInstance;
-        if (instance != null && !instance.isFinishing() && !instance.mIsUnlocking && instance.mKeyController != null) {
-            // 短暫喚醒視窗搶回焦點，吃掉 ROM 放開時注入的合成音量下鍵 (25) 不外洩給系統 AudioService
-            instance.acquireWakeFocus(2500L);
-            instance.mKeyController.onVolumeDownPress(false);
-        }
-    }
-
-    public static void notifyHardwareDpadDownPress() {
-        PocketLockActivity instance = sInstance;
-        if (instance != null && !instance.isFinishing() && !instance.mIsUnlocking && instance.mKeyController != null) {
-            instance.acquireWakeFocus(3500L);
-            instance.mKeyController.onDpadDownPress(0);
-        }
-    }
-
-    public static void notifyHardwareOtherKeyPress(int keyCode) {
-        PocketLockActivity instance = sInstance;
-        if (instance != null && !instance.isFinishing() && !instance.mIsUnlocking && instance.mKeyController != null) {
-            instance.mKeyController.onOtherKeyPress(keyCode);
-        }
-    }
-
     public static void dismiss() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             sMainHandler.post(PocketLockActivity::dismiss);
@@ -121,39 +134,47 @@ public class PocketLockActivity extends Activity {
             sUnlockFinishElapsedMs = SystemClock.elapsedRealtime();
             instance.finish();
             sInstance = null;
+            PocketLockState.detach(instance.mScreen);
         }
+    }
+
+    /** Installed by the app so the service can show the lock screen without knowing this class. */
+    public static void show(Context context) {
+        Intent lockIntent = new Intent(context, PocketLockActivity.class);
+        lockIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        context.startActivity(lockIntent);
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         sInstance = this;
+        PocketLockState.attach(mScreen);
 
         mKeyController = new PocketLockKeyController(new PocketLockKeyController.Callback() {
             @Override
             public void onAnnounceTime() {
-                MumlaService service = MumlaService.getInstance();
+                PocketLockState.Actions service = PocketLockState.actions();
                 if (service != null) {
-                    service.announceCurrentTime();
+                    service.announceTime();
                 } else {
-                    // Its only receiver (MumlaService.ACTION_ANNOUNCE_TIME) lives in the service,
-                    // so there is nobody to forward to.
-                    Log.w(TAG, "Announce time ignored: service not running ("
-                            + MumlaService.ACTION_ANNOUNCE_TIME + " has no receiver)");
+                    // Announcing lives in the service, so there is nobody to forward to.
+                    Log.w(TAG, "Announce time ignored: service not running");
                 }
             }
 
             @Override
             public void onVolumeStep(int delta) {
-                MumlaService service = MumlaService.getInstance();
+                PocketLockState.Actions service = PocketLockState.actions();
                 if (service != null) {
-                    service.adjustPocketLockedVolume(delta);
+                    service.adjustVolume(delta);
                 }
             }
 
             @Override
             public void onUnlock() {
-                unlockAndFinish(MumlaService.getInstance());
+                unlockAndFinish(PocketLockState.actions());
             }
         });
 
@@ -323,14 +344,14 @@ public class PocketLockActivity extends Activity {
         return true;
     }
 
-    private void unlockAndFinish(MumlaService service) {
+    private void unlockAndFinish(PocketLockState.Actions service) {
         if (mIsUnlocking) return;
         mIsUnlocking = true;
         sUnlockFinishElapsedMs = SystemClock.elapsedRealtime();
         Log.i(TAG, "Unlocked by 5 clean DPAD_DOWN clicks! Playing ACK and buffering release event.");
 
         if (service != null) {
-            service.playPocketUnlockAckTone();
+            service.playUnlockAck();
         }
 
         mHandler.removeCallbacks(mFinishRunnable);
@@ -354,6 +375,7 @@ public class PocketLockActivity extends Activity {
         if (sInstance == this) {
             sInstance = null;
         }
+        PocketLockState.detach(mScreen);
         super.onDestroy();
     }
 }

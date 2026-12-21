@@ -14,6 +14,7 @@ import androidx.appcompat.app.AppCompatDelegate;
 import androidx.preference.PreferenceManager;
 
 import se.lublin.mumla.util.CrashLogHandler;
+import se.lublin.mumla.service.PocketLockState;
 
 public class MumlaApplication extends Application implements SharedPreferences.OnSharedPreferenceChangeListener {
     private static volatile long sAppCreateElapsedMs = 0L;
@@ -27,6 +28,8 @@ public class MumlaApplication extends Application implements SharedPreferences.O
         sAppCreateElapsedMs = SystemClock.elapsedRealtime();
         super.onCreate();
         CrashLogHandler.install(this);
+        // The service asks for the lock screen through PocketLockState, so it never names the Activity.
+        PocketLockState.setLauncher(PocketLockActivity::show);
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(this);
         applyTheme(preferences);
         applyLanguage(preferences);
