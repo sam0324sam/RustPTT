@@ -80,7 +80,6 @@ import se.lublin.humla.util.HumlaCallbacks;
 import se.lublin.humla.util.HumlaDisconnectedException;
 import se.lublin.humla.util.HumlaException;
 import se.lublin.humla.util.HumlaLogger;
-import se.lublin.humla.util.LastChannelPolicy;
 import se.lublin.humla.util.IHumlaObserver;
 import se.lublin.humla.util.VoiceTargetMode;
 
@@ -167,10 +166,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
      */
     static final int MAX_RECONNECT_DELAY = 10000;
     private int mReconnectDelay = INITIAL_RECONNECT_DELAY;
-    /** Channel an auto-join is about to enter; other channels are not saved until it runs. */
-    private volatile int mPendingAutoJoinChannel = LastChannelPolicy.NONE;
-    /** Bumped per auto-join and on disconnect so a stale delayed join does nothing. */
-    private volatile int mAutoJoinGeneration = 0;
     private volatile boolean mReconnecting;
     /** The next scheduled reconnect runs at once (see {@link #reconnectNow()}). Main thread only. */
     private boolean mReconnectWithoutDelay;
@@ -841,15 +836,11 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         mReconnectDelay = INITIAL_RECONNECT_DELAY;
         mReconnectWithoutDelay = false;
         setReconnecting(false);
-
-        // Auto-join previously remembered channel (Anysecu Walkie-Talkie feature)
-        autoJoinLastChannel();
+        // The app's onConnected observer is the "synchronized" hook: it restores the last channel.
     }
 
     @Override
     public void onConnectionDisconnected(HumlaException e) {
-        mAutoJoinGeneration++;
-        mPendingAutoJoinChannel = LastChannelPolicy.NONE;
         KeepaliveLog.event("DISCONNECTED "
                 + (e != null ? e.getReason().name() + ": " + e.getMessage() : "by user"));
         HumlaConnection droppedConn = mConnection;
@@ -1619,61 +1610,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         usb.setSession(session);
         usb.setChannelId(channel);
         getConnection().sendTCPMessage(usb.build(), HumlaTCPMessageType.UserState);
-        // The last channel is saved only once the server confirms the move (self UserState),
+        // The app saves the last channel only once the server confirms the move (self UserState),
         // so a refused move (PermissionDenied, ChannelFull) is not remembered for reconnects.
-    }
-
-    private String getLastChannelPrefKey() {
-        if (mServer != null) {
-            return "last_chan_" + mServer.getHost() + "_" + mServer.getPort();
-        }
-        return "last_chan_default";
-    }
-
-    public void saveLastChannel(int channelId) {
-        if (LastChannelPolicy.shouldSave(channelId, mPendingAutoJoinChannel)) {
-            try {
-                SharedPreferences prefs = getSharedPreferences("humla_channels", MODE_PRIVATE);
-                prefs.edit().putInt(getLastChannelPrefKey(), channelId).apply();
-                Log.i(TAG, "Saved last active channel ID: " + channelId + " for server: " + getLastChannelPrefKey());
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to save last channel", e);
-            }
-        }
-    }
-
-    public int getLastSavedChannel() {
-        try {
-            SharedPreferences prefs = getSharedPreferences("humla_channels", MODE_PRIVATE);
-            return prefs.getInt(getLastChannelPrefKey(), -1);
-        } catch (Exception e) {
-            return -1;
-        }
-    }
-
-    private void autoJoinLastChannel() {
-        final int lastChannel = getLastSavedChannel();
-        if (lastChannel >= 0) {
-            final int generation = ++mAutoJoinGeneration;
-            mPendingAutoJoinChannel = lastChannel;
-            mHandler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    if (generation != mAutoJoinGeneration) {
-                        return; // disconnected or superseded by a newer connection
-                    }
-                    mPendingAutoJoinChannel = LastChannelPolicy.NONE;
-                    if (isSynchronized()) {
-                        Log.i(TAG, "Auto-joining remembered channel ID: " + lastChannel);
-                        try {
-                            joinChannel(lastChannel);
-                        } catch (Exception e) {
-                            Log.w(TAG, "Error auto-joining channel " + lastChannel, e);
-                        }
-                    }
-                }
-            }, 600);
-        }
     }
 
     @Override

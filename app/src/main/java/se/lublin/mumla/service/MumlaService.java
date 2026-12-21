@@ -340,10 +340,13 @@ public class MumlaService extends HumlaService implements
             mNotification.show();
             updateHardwareLed(true);
             GpsBeaconManager.getInstance(MumlaService.this).onConnectionStateChanged();
+            autoJoinLastChannel();
         }
 
         @Override
         public void onDisconnected(HumlaException e) {
+            mAutoJoinGeneration++;
+            mPendingAutoJoinChannel = LastChannelStore.NONE;
             if (mReconnectAfterConfigChange) {
                 mReconnectAfterConfigChange = false;
                 mStartupAutoConnector.connectNow("config");
@@ -419,7 +422,8 @@ public class MumlaService extends HumlaService implements
 
             if (user.getSession() == selfSession) {
                 if (user.getChannel() != null && user.getChannel().getId() >= 0) {
-                    saveLastChannel(user.getChannel().getId());
+                    mLastChannelStore.save(getTargetServer(), user.getChannel().getId(),
+                            mPendingAutoJoinChannel);
                 }
                 // A radio has no mute or deafen (removed: a stray key press silenced PTT with no sign of it).
                 // Undo one an older version or another client left on the server.
@@ -523,6 +527,33 @@ public class MumlaService extends HumlaService implements
     }
 
     private StartupAutoConnector mStartupAutoConnector;
+    private LastChannelStore mLastChannelStore;
+    /** Channel an auto-join is about to enter; other channels are not saved until it runs. */
+    private volatile int mPendingAutoJoinChannel = LastChannelStore.NONE;
+    /** Bumped per auto-join and on disconnect so a stale delayed join does nothing. Main thread. */
+    private int mAutoJoinGeneration = 0;
+
+    /** Goes back to the channel last confirmed on this server (walkie-talkie behaviour). */
+    private void autoJoinLastChannel() {
+        final int lastChannel = mLastChannelStore.get(getTargetServer());
+        if (lastChannel < 0) {
+            return;
+        }
+        final int generation = ++mAutoJoinGeneration;
+        mPendingAutoJoinChannel = lastChannel;
+        mUiHandler.postDelayed(() -> {
+            if (generation != mAutoJoinGeneration) {
+                return; // disconnected or superseded by a newer connection
+            }
+            mPendingAutoJoinChannel = LastChannelStore.NONE;
+            if (isSynchronized()) {
+                Log.i(TAG, "Auto-joining remembered channel ID: " + lastChannel);
+                if (!mSessionGateway.join(lastChannel)) {
+                    Log.w(TAG, "Could not auto-join channel " + lastChannel);
+                }
+            }
+        }, LastChannelStore.AUTO_JOIN_DELAY_MS);
+    }
     /** Set when a config change disconnected us: connect to the new default once the disconnect lands. */
     private boolean mReconnectAfterConfigChange;
 
@@ -598,6 +629,7 @@ public class MumlaService extends HumlaService implements
         mSettings = Settings.getInstance(this);
         mRuntimeState = RuntimeState.getInstance(this);
         mStartupAutoConnector = new StartupAutoConnector(this, mSettings, mStartupAutoConnectHost);
+        mLastChannelStore = new LastChannelStore(this);
         ServerConfigSync.getInstance(this).addListener(mServerConfigListener);
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(this);
         preferences.registerOnSharedPreferenceChangeListener(this);

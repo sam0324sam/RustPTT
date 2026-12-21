@@ -31,6 +31,7 @@ import se.lublin.humla.model.Server;
 import se.lublin.mumla.Settings;
 import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.RuntimeState;
+import se.lublin.mumla.service.LastChannelStore;
 
 /**
  * Manages file-based server configuration (/sdcard/mumla_config.json).
@@ -381,7 +382,7 @@ public final class ServerConfigFileManager {
                 // defaultChannelId only seeds servers that have no remembered channel yet;
                 // it must never overwrite the channel a device was last in.
                 if (defaultChannelId > 0) {
-                    SharedPreferences chanPrefs = context.getSharedPreferences("humla_channels", Context.MODE_PRIVATE);
+                    SharedPreferences chanPrefs = LastChannelStore.prefs(context);
                     Map<String, Integer> seeds = computePresetChannelSeeds(
                             database, defaultChannelId, chanPrefs.getAll().keySet());
                     if (!seeds.isEmpty()) {
@@ -419,12 +420,7 @@ public final class ServerConfigFileManager {
         Map<String, Integer> seeds = new LinkedHashMap<>();
         if (defaultChannelId <= 0 || servers == null) return seeds;
         for (Server s : servers) {
-            String[] keys = {
-                    "last_chan_" + s.getHost() + "_" + s.getPort(),
-                    "last_chan_" + s.getHost() + "_" + Constants.DEFAULT_PORT,
-                    "last_chan_" + s.getHost() + "_0"
-            };
-            for (String key : keys) {
+            for (String key : LastChannelStore.seedKeys(s)) {
                 if (!existingKeys.contains(key)) seeds.put(key, defaultChannelId);
             }
         }
