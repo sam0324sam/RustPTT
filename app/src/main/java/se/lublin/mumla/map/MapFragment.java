@@ -1,8 +1,6 @@
 package se.lublin.mumla.map;
 
-import android.Manifest;
 import android.content.Context;
-import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -23,7 +21,6 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -75,6 +72,7 @@ import java.util.concurrent.Executors;
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.R;
+import se.lublin.mumla.location.LocationPermissions;
 
 /**
  * Phone-only map: every member's last position with presence and staleness, today's tracks,
@@ -264,9 +262,12 @@ public class MapFragment extends Fragment {
         config.setOsmdroidTileCache(new File(base, "tiles"));
     }
 
+    /**
+     * osmdroid's GpsMyLocationProvider listens to both the gps and network providers and skips one it
+     * may not use, so COARSE is enough to show the own-position dot.
+     */
     private boolean hasLocationPermission() {
-        return ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.ACCESS_FINE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
+        return LocationPermissions.hasAny(requireContext());
     }
 
     // ---- Tile layers ----

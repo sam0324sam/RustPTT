@@ -107,6 +107,7 @@ import se.lublin.mumla.util.HumlaServiceFragment;
 import se.lublin.mumla.util.HumlaServiceProvider;
 import se.lublin.mumla.util.MumlaTrustStore;
 import se.lublin.mumla.util.ServerConfigFileManager;
+import se.lublin.mumla.location.LocationPermissions;
 
 public class MumlaActivity extends BaseClarityActivity implements ListView.OnItemClickListener,
         FavouriteServerListFragment.ServerConnectHandler, HumlaServiceProvider, DatabaseProvider,
@@ -980,10 +981,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         }
 
         if (!mPermLocationAsked) {
-            if (ContextCompat.checkSelfPermission(MumlaActivity.this,
-                    Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
-                    && ContextCompat.checkSelfPermission(MumlaActivity.this,
-                    Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            if (!LocationPermissions.hasAny(MumlaActivity.this)) {
                 ActivityCompat.requestPermissions(MumlaActivity.this,
                         new String[]{
                                 Manifest.permission.ACCESS_FINE_LOCATION,
@@ -997,10 +995,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         // Phones must locate from the background too ("Allow all the time"). Android 10+ only, asked once,
         // and only after foreground location is granted (Android 11+ refuses both in one request).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !mSettings.isBackgroundLocationAsked()
-                && (ContextCompat.checkSelfPermission(MumlaActivity.this,
-                Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                || ContextCompat.checkSelfPermission(MumlaActivity.this,
-                Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+                && LocationPermissions.hasAny(MumlaActivity.this)
                 && ContextCompat.checkSelfPermission(MumlaActivity.this,
                 Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             mSettings.setBackgroundLocationAsked();

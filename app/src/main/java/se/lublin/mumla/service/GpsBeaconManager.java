@@ -1,6 +1,5 @@
 package se.lublin.mumla.service;
 
-import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
@@ -8,7 +7,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.pm.PackageManager;
 import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationListener;
@@ -49,6 +47,7 @@ import se.lublin.mumla.location.LeadTimeEstimator;
 import se.lublin.mumla.location.SamplingPolicy;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppExecutors;
+import se.lublin.mumla.location.LocationPermissions;
 
 /**
  * Low-power GPS sampler for ski walkie-talkies. Fixes ride the Mumble TCP heartbeat:
@@ -690,7 +689,8 @@ public class GpsBeaconManager {
      */
     private void maybeCheckServingCell() {
         if (mConsecutiveColdFailures <= 0 || mFixInProgress || mCellQueryRunning || isWifiConnected()) return;
-        if (!hasLocationPermission()) return;
+        // TelephonyManager.getAllCellInfo() needs FINE; COARSE alone gets a SecurityException.
+        if (!LocationPermissions.hasFine(mContext)) return;
         TelephonyManager tm = (TelephonyManager) mContext.getSystemService(Context.TELEPHONY_SERVICE);
         if (tm == null) return;
         mCellQueryRunning = true;
@@ -829,9 +829,9 @@ public class GpsBeaconManager {
         return 0L;
     }
 
+    /** COARSE is enough for a network-provider fix; the GPS provider itself also needs FINE. */
     private boolean hasLocationPermission() {
-        return ContextCompat.checkSelfPermission(mContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                || ContextCompat.checkSelfPermission(mContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        return LocationPermissions.hasAny(mContext);
     }
 
     private String getCurrentWifiBssid() {
@@ -879,7 +879,11 @@ public class GpsBeaconManager {
 
         boolean gpsEnabled = false;
         boolean netEnabled = false;
-        try { gpsEnabled = lm.isProviderEnabled(LocationManager.GPS_PROVIDER); } catch (Exception ignored) {}
+        // GPS_PROVIDER needs FINE (before Android 12 requesting it with COARSE throws and would
+        // cancel the network request too); with COARSE only, fall back to the network provider.
+        try {
+            gpsEnabled = LocationPermissions.hasFine(mContext) && lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+        } catch (Exception ignored) {}
         if (!gpsOnly) {
             try { netEnabled = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER); } catch (Exception ignored) {}
         }

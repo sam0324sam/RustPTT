@@ -43,6 +43,7 @@ import se.lublin.mumla.R;
 import se.lublin.mumla.app.DrawerAdapter;
 import se.lublin.mumla.app.MumlaActivity;
 import se.lublin.mumla.telemetry.TelemetryStore;
+import se.lublin.mumla.location.LocationPermissions;
 
 /**
  * Single persistent foreground-service notification state machine for MumlaService.
@@ -263,10 +264,7 @@ public class MumlaConnectionNotification {
             boolean hasMicPermission = ContextCompat.checkSelfPermission(
                     mService, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
             // API 34+ throws SecurityException for a location FGS without a location grant at this moment.
-            boolean hasLocationPermission = ContextCompat.checkSelfPermission(
-                    mService, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                    || ContextCompat.checkSelfPermission(
-                    mService, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+            boolean hasLocationPermission = LocationPermissions.hasAny(mService);
             for (int types : foregroundServiceTypeCandidates(hasMicPermission, hasLocationPermission)) {
                 try {
                     mService.startForeground(NotificationIds.CONNECTION, notification, types);
