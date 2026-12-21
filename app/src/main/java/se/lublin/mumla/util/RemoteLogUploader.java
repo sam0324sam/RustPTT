@@ -33,6 +33,7 @@ import se.lublin.mumla.db.MumlaSQLiteDatabase;
 import se.lublin.mumla.service.BatteryMonitor;
 import se.lublin.mumla.service.GpsBeaconManager;
 import se.lublin.mumla.telemetry.TelemetryStore;
+import se.lublin.mumla.RuntimeState;
 
 /**
  * Builds device diagnostic logs and hands crash, manual and server-requested uploads to a
@@ -68,7 +69,7 @@ public final class RemoteLogUploader {
         sCachedUsername = trimmed;
         if (context != null) {
             try {
-                Settings.getInstance(context).setCachedUsername(trimmed);
+                RuntimeState.getInstance(context).setCachedUsername(trimmed);
             } catch (Exception ignored) {
             }
         }
@@ -86,7 +87,7 @@ public final class RemoteLogUploader {
         if (context != null) {
             try {
                 Settings settings = Settings.getInstance(context);
-                String prefCached = settings.getCachedUsername();
+                String prefCached = RuntimeState.getInstance(context).getCachedUsername();
                 if (!prefCached.isEmpty()) {
                     sCachedUsername = prefCached;
                     return prefCached;
@@ -321,7 +322,7 @@ public final class RemoteLogUploader {
         String defaultName = "";
         try {
             Settings settings = Settings.getInstance(context);
-            String prefCached = settings.getCachedUsername();
+            String prefCached = RuntimeState.getInstance(context).getCachedUsername();
             if (!prefCached.isEmpty()) {
                 sCachedUsername = prefCached;
                 return prefCached;

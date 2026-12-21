@@ -81,6 +81,7 @@ import se.lublin.humla.model.HumlaCoreMetrics;
 import androidx.annotation.Nullable;
 import se.lublin.humla.IHumlaSession;
 import se.lublin.mumla.util.ServerConfigSync;
+import se.lublin.mumla.RuntimeState;
 
 /**
  * An extension of the Humla service with some added Mumla-exclusive non-standard Mumble features.
@@ -114,6 +115,7 @@ public class MumlaService extends HumlaService implements
     }
 
     private Settings mSettings;
+    private RuntimeState mRuntimeState;
     private MumlaConnectionNotification mNotification;
     private MumlaMessageNotification mMessageNotification;
     private MumlaReconnectNotification mReconnectNotification;
@@ -549,7 +551,7 @@ public class MumlaService extends HumlaService implements
         @Override
         public void connect(@NonNull Server server) {
             if (server.isSaved()) {
-                mSettings.setLastServer(server.getId());
+                mRuntimeState.setLastServer(server.getId());
             }
             new ServerConnectTask(getApplicationContext(),
                     MumlaSQLiteDatabase.getInstance(getApplicationContext())).execute(server);
@@ -560,7 +562,7 @@ public class MumlaService extends HumlaService implements
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
         if (ACTION_BOOT_START.equals(action)) {
-            mSettings.setUserDisconnected(false);  // a boot or an app update starts afresh, as the screen always did
+            mRuntimeState.setUserDisconnected(false);  // a boot or an app update starts afresh, as the screen always did
         }
         if (intent == null || ACTION_BOOT_START.equals(action) || ACTION_AUTO_CONNECT.equals(action)) {
             // intent == null: the system restarted us after killing the process (START_STICKY below)
@@ -594,6 +596,7 @@ public class MumlaService extends HumlaService implements
 
         // Register for preference changes
         mSettings = Settings.getInstance(this);
+        mRuntimeState = RuntimeState.getInstance(this);
         mStartupAutoConnector = new StartupAutoConnector(this, mSettings, mStartupAutoConnectHost);
         ServerConfigSync.getInstance(this).addListener(mServerConfigListener);
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(this);

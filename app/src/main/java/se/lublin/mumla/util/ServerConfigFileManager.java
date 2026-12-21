@@ -30,6 +30,7 @@ import se.lublin.humla.Constants;
 import se.lublin.humla.model.Server;
 import se.lublin.mumla.Settings;
 import se.lublin.mumla.db.MumlaDatabase;
+import se.lublin.mumla.RuntimeState;
 
 /**
  * Manages file-based server configuration (/sdcard/mumla_config.json).
@@ -373,8 +374,8 @@ public final class ServerConfigFileManager {
                     RemoteLogUploader.cacheUsername(context, target.getUsername());
                 }
 
-                if (configChanged || settings.getLastServer() == -1) {
-                    settings.setLastServer(target.getId());
+                if (configChanged || RuntimeState.getInstance(context).getLastServer() == -1) {
+                    RuntimeState.getInstance(context).setLastServer(target.getId());
                 }
 
                 // defaultChannelId only seeds servers that have no remembered channel yet;

@@ -21,6 +21,7 @@ import java.util.function.Supplier;
 import se.lublin.humla.HumlaService;
 import se.lublin.mumla.Settings;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
+import se.lublin.mumla.RuntimeState;
 
 /**
  * The one way into {@link ServerConfigFileManager#syncFromConfigFile}. It holds the config-file
@@ -84,7 +85,7 @@ public final class ServerConfigSync {
                             () -> fingerprint(app),
                             () -> ServerConfigFileManager.syncFromConfigFile(app,
                                     MumlaSQLiteDatabase.getInstance(app), Settings.getInstance(app)),
-                            () -> Settings.getInstance(app).getLastServer(),
+                            () -> RuntimeState.getInstance(app).getLastServer(),
                             main::post);
                     sInstance = instance;
                 }

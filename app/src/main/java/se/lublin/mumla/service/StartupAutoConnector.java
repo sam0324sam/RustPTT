@@ -17,6 +17,7 @@ import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
 import se.lublin.mumla.util.AppExecutors;
 import se.lublin.mumla.util.ServerConfigSync;
+import se.lublin.mumla.RuntimeState;
 
 /**
  * The single owner of the connect a freshly started app makes by itself. {@link MumlaService} owns
@@ -28,7 +29,7 @@ import se.lublin.mumla.util.ServerConfigSync;
  *       {@link #connectNow}.</li>
  * </ul>
  * Whether to connect is decided here, from {@link Settings#isAutoConnectOnStartEnabled()},
- * {@link Settings#isUserDisconnected()}, the connection state and the microphone permission (see
+ * {@link RuntimeState#isUserDisconnected()}, the connection state and the microphone permission (see
  * {@link StartupAutoConnect#shouldConnect}).
  */
 public final class StartupAutoConnector {
@@ -45,6 +46,7 @@ public final class StartupAutoConnector {
 
     private final Context mContext;
     private final Settings mSettings;
+    private final RuntimeState mRuntimeState;
     private final Host mHost;
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private String mReason = "";
@@ -53,6 +55,7 @@ public final class StartupAutoConnector {
     public StartupAutoConnector(@NonNull Context context, @NonNull Settings settings, @NonNull Host host) {
         mContext = context.getApplicationContext();
         mSettings = settings;
+        mRuntimeState = RuntimeState.getInstance(mContext);
         mHost = host;
     }
 
@@ -106,7 +109,7 @@ public final class StartupAutoConnector {
 
     private boolean isDue(boolean micGranted) {
         return StartupAutoConnect.shouldConnect(mSettings.isAutoConnectOnStartEnabled(),
-                mSettings.isUserDisconnected(), mHost.isIdle(), micGranted);
+                mRuntimeState.isUserDisconnected(), mHost.isIdle(), micGranted);
     }
 
     /** Off the main thread. {@code syncConfig}: read the config file first (the activity may not have run). */
@@ -117,7 +120,7 @@ public final class StartupAutoConnector {
                 ServerConfigSync.getInstance(mContext).syncBlocking(false);
             }
             MumlaDatabase db = MumlaSQLiteDatabase.getInstance(mContext);
-            return StartupAutoConnect.pickTarget(db.getServers(), mSettings.getLastServer());
+            return StartupAutoConnect.pickTarget(db.getServers(), mRuntimeState.getLastServer());
         } catch (Exception e) {
             Log.w(TAG, "Could not read the servers", e);
             return null;

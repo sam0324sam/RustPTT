@@ -402,8 +402,7 @@ public class ChannelFragment extends HumlaServiceFragment implements SharedPrefe
         if (!isAdded()) {
             return;
         }
-        if (Settings.PREF_INPUT_METHOD.equals(key)
-                || Settings.PREF_PUSH_BUTTON_HIDE_KEY.equals(key)
+        if (Settings.PREF_PUSH_BUTTON_HIDE_KEY.equals(key)
                 || Settings.PREF_PTT_BUTTON_HEIGHT.equals(key)) {
             configureInput();
         }

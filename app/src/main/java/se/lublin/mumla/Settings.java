@@ -36,7 +36,6 @@ import se.lublin.humla.Constants;
 public class Settings {
     private static final String TAG = Settings.class.getName();
 
-    public static final String PREF_INPUT_METHOD = "audioInputMethod";
     public static final Set<String> ARRAY_INPUT_METHODS;
     /** Voice activity transmits depending on the amplitude of user input. */
     public static final String ARRAY_INPUT_METHOD_VOICE = "voiceActivity";
@@ -76,9 +75,6 @@ public class Settings {
 
     /** "" (unset: decided by the device model), "radio" or "phone". */
     public static final String PREF_DEVICE_ROLE = "device_role";
-    /** The one-time ACCESS_BACKGROUND_LOCATION request (Android 10+) has been shown. */
-    public static final String PREF_BACKGROUND_LOCATION_ASKED = "background_location_asked";
-    public static final String PREF_CACHED_USERNAME = "cached_log_username";
 
     public static final String PREF_PTT_BUTTON_HEIGHT = "pttButtonHeight";
     public static final int DEFAULT_PTT_BUTTON_HEIGHT = 150;
@@ -98,9 +94,7 @@ public class Settings {
     public static final String PREF_SHOW_USER_COUNT = "show_user_count";
     public static final boolean DEFAULT_SHOW_USER_COUNT = false;
 
-    public static final String PREF_LAST_SERVER = "lastServerId";
     public static final String PREF_AUTO_CONNECT_ON_START = "autoConnectOnStart";
-    public static final String PREF_USER_DISCONNECTED = "userDisconnected";
     public static final boolean DEFAULT_AUTO_CONNECT_ON_START = true;
 
     public static final String PREF_AUTO_TIMEZONE = "auto_timezone";
@@ -141,6 +135,7 @@ public class Settings {
 
     private Settings(Context ctx) {
         preferences = PreferenceManager.getDefaultSharedPreferences(ctx);
+        RuntimeState.getInstance(ctx);  // moves its keys out of these prefs before they are removed below
         removeLegacyKeys(preferences);
     }
 
@@ -155,7 +150,9 @@ public class Settings {
      * - the pinned-channels start-up mode (pinned channels were never shown);
      * - settings with no screen and no reader left (hot corner, text-to-speech, Opus opt-out,
      *   handset mode, stay awake, external images, peer Wi-Fi location, and the
-     *   upstream Mumla keys whose getters now return fixed values).
+     *   upstream Mumla keys whose getters now return fixed values);
+     * - the input method, written but never read (the client is PTT only);
+     * - runtime state moved to {@link RuntimeState} (its migration runs first).
      */
     static final String[] LEGACY_KEYS = {"hub" + "_url", "hub" + "_token",
             "ptt_sound", "ptt_sound_reset_v1",
@@ -164,7 +161,9 @@ public class Settings {
             "hotCorner", "useTts", "shortTtsMessages", "disableOpus", "handset_mode",
             "stay_awake", "load_images", "peer_wifi_location_fallback",
             "input_quality", "chatNotify", "autoReconnect", "theme", "lowResClarityMode",
-            "forceTcp", "half_duplex", "preprocessor_enabled", "echo_cancellation_method"};
+            "forceTcp", "half_duplex", "preprocessor_enabled", "echo_cancellation_method",
+            "audioInputMethod",
+            "lastServerId", "userDisconnected", "background_location_asked", "cached_log_username"};
 
     /** Idempotent removal of retired settings from upgraded installs. */
     static void removeLegacyKeys(SharedPreferences prefs) {
@@ -206,9 +205,11 @@ public class Settings {
         return Constants.TRANSMIT_PUSH_TO_TALK;
     }
 
+    /**
+     * No-op: the dedicated PoC walkie-talkie mode is PTT only, and the value used to be written to
+     * the watched prefs (on the PTT key-down path too) without anyone reading it.
+     */
     public void setInputMethod(String inputMethod) {
-        // Dedicated PoC walkie-talkie mode locks input method to PTT.
-        preferences.edit().putString(PREF_INPUT_METHOD, ARRAY_INPUT_METHOD_PTT).apply();
     }
 
     public int getInputSampleRate() {
@@ -237,21 +238,6 @@ public class Settings {
 
     public String getDefaultUsername() {
         return preferences.getString(PREF_DEFAULT_USERNAME, DEFAULT_DEFAULT_USERNAME);
-    }
-
-    public String getCachedUsername() {
-        String cached = preferences.getString(PREF_CACHED_USERNAME, "");
-        return cached != null ? cached.trim() : "";
-    }
-
-    public void setCachedUsername(String username) {
-        if (username == null || username.trim().isEmpty()) {
-            return;
-        }
-        String trimmed = username.trim();
-        if (!trimmed.equals(getCachedUsername())) {
-            preferences.edit().putString(PREF_CACHED_USERNAME, trimmed).apply();
-        }
     }
 
     public boolean isPushToTalkToggle() {
@@ -308,23 +294,6 @@ public class Settings {
         return preferences.getBoolean(PREF_SHOW_USER_COUNT, DEFAULT_SHOW_USER_COUNT);
     }
 
-    public long getLastServer() {
-        return preferences.getLong(PREF_LAST_SERVER, -1);
-    }
-
-    public void setLastServer(long serverId) {
-        preferences.edit().putLong(PREF_LAST_SERVER, serverId).apply();
-    }
-
-    /** The user disconnected by hand; a restarted app must not connect on its own until they connect again. */
-    public boolean isUserDisconnected() {
-        return preferences.getBoolean(PREF_USER_DISCONNECTED, false);
-    }
-
-    public void setUserDisconnected(boolean disconnected) {
-        preferences.edit().putBoolean(PREF_USER_DISCONNECTED, disconnected).apply();
-    }
-
     public boolean isAutoConnectOnStartEnabled() {
         return preferences.getBoolean(PREF_AUTO_CONNECT_ON_START, DEFAULT_AUTO_CONNECT_ON_START);
     }
@@ -360,13 +329,5 @@ public class Settings {
 
     public void setDeviceRole(String role) {
         preferences.edit().putString(PREF_DEVICE_ROLE, role != null ? role.trim() : "").apply();
-    }
-
-    public boolean isBackgroundLocationAsked() {
-        return preferences.getBoolean(PREF_BACKGROUND_LOCATION_ASKED, false);
-    }
-
-    public void setBackgroundLocationAsked() {
-        preferences.edit().putBoolean(PREF_BACKGROUND_LOCATION_ASKED, true).apply();
     }
 }

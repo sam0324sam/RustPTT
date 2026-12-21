@@ -94,6 +94,7 @@ import se.lublin.mumla.util.HumlaServiceProvider;
 import se.lublin.mumla.location.LocationPermissions;
 import se.lublin.mumla.service.DisconnectInfo;
 import se.lublin.mumla.util.ServerConfigSync;
+import se.lublin.mumla.RuntimeState;
 
 public class MumlaActivity extends BaseClarityActivity implements ListView.OnItemClickListener,
         ServerListFragment.ServerConnectHandler, HumlaServiceProvider, DatabaseProvider,
@@ -123,6 +124,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     private boolean mServiceBound = false;
     private MumlaDatabase mDatabase;
     private Settings mSettings;
+    private RuntimeState mRuntimeState;
 
     private ActionBarDrawerToggle mDrawerToggle;
     private DrawerLayout mDrawerLayout;
@@ -275,6 +277,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         mSettings = Settings.getInstance(this);
+        mRuntimeState = RuntimeState.getInstance(this);
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
@@ -319,7 +322,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                     mDisconnectDialog = new MaterialAlertDialogBuilder(MumlaActivity.this)
                             .setMessage(getString(R.string.disconnectSure, serverName))
                             .setPositiveButton(R.string.confirm, (dialog, which) -> {
-                                mSettings.setUserDisconnected(true);
+                                mRuntimeState.setUserDisconnected(true);
                                 if (mService != null) {
                                     mService.disconnect();
                                 }
@@ -579,7 +582,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         if (mDrawerToggle.onOptionsItemSelected(item))
             return true;
         if (item.getItemId() == R.id.action_disconnect) {
-            mSettings.setUserDisconnected(true);
+            mRuntimeState.setUserDisconnected(true);
             IMumlaService service = getService();
             if (service != null) {
                 service.disconnect();
@@ -819,11 +822,11 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
         // Phones must locate from the background too ("Allow all the time"). Android 10+ only, asked once,
         // and only after foreground location is granted (Android 11+ refuses both in one request).
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !mSettings.isBackgroundLocationAsked()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !mRuntimeState.isBackgroundLocationAsked()
                 && LocationPermissions.hasAny(MumlaActivity.this)
                 && ContextCompat.checkSelfPermission(MumlaActivity.this,
                 Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            mSettings.setBackgroundLocationAsked();
+            mRuntimeState.setBackgroundLocationAsked();
             ActivityCompat.requestPermissions(MumlaActivity.this,
                     new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION},
                     PERMISSIONS_REQUEST_BACKGROUND_LOCATION);
@@ -864,9 +867,9 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             return;
         }
 
-        mSettings.setUserDisconnected(false);
+        mRuntimeState.setUserDisconnected(false);
         if (server.isSaved()) {
-            mSettings.setLastServer(server.getId());
+            mRuntimeState.setLastServer(server.getId());
         }
 
         ServerConnectTask connectTask = new ServerConnectTask(this, mDatabase);
