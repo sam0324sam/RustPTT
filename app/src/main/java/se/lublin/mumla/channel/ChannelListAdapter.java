@@ -51,7 +51,7 @@ import se.lublin.humla.model.IUser;
 import se.lublin.humla.model.Server;
 import se.lublin.humla.model.TalkState;
 import se.lublin.mumla.R;
-import se.lublin.mumla.db.MumlaDatabase;
+import se.lublin.mumla.db.UserPrefsStore;
 import se.lublin.mumla.drawable.CircleDrawable;
 import se.lublin.mumla.util.DisplayClarityHelper;
 import se.lublin.mumla.service.SessionGateway;
@@ -72,7 +72,7 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
 
     private final Context mContext;
     private IHumlaService mService;
-    private final MumlaDatabase mDatabase;
+    private final UserPrefsStore mUserPrefs;
     private List<Integer> mRootChannels;
     private final List<Node> mNodes;
     /**
@@ -107,12 +107,12 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
         }
     }
 
-    public ChannelListAdapter(Context context, IHumlaService service, MumlaDatabase database,
+    public ChannelListAdapter(Context context, IHumlaService service, UserPrefsStore userPrefs,
                               boolean showChannelUserCount) {
         setHasStableIds(true);
         mContext = context;
         mService = service;
-        mDatabase = database;
+        mUserPrefs = userPrefs;
         mShowChannelUserCount = showChannelUserCount;
 
         mClarityModeEnabled = DisplayClarityHelper.isClarityModeEnabled(context);
@@ -496,14 +496,14 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
             AppExecutors.io().execute(() -> {
                 try {
                     if (localMuted) {
-                        mDatabase.addLocalMutedUser(serverId, userId);
+                        mUserPrefs.addLocalMutedUser(serverId, userId);
                     } else {
-                        mDatabase.removeLocalMutedUser(serverId, userId);
+                        mUserPrefs.removeLocalMutedUser(serverId, userId);
                     }
                     if (localIgnored) {
-                        mDatabase.addLocalIgnoredUser(serverId, userId);
+                        mUserPrefs.addLocalIgnoredUser(serverId, userId);
                     } else {
-                        mDatabase.removeLocalIgnoredUser(serverId, userId);
+                        mUserPrefs.removeLocalIgnoredUser(serverId, userId);
                     }
                 } catch (Exception e) {
                     Log.w(TAG, "Failed to persist local mute/ignore state", e);

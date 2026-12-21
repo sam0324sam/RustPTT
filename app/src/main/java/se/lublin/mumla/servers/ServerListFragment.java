@@ -42,8 +42,8 @@ import java.util.List;
 import se.lublin.humla.model.Server;
 import se.lublin.mumla.R;
 import se.lublin.mumla.db.DatabaseProvider;
-import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.util.AppExecutors;
+import se.lublin.mumla.db.ServerStore;
 
 /**
  * Displays a list of servers, and allows the user to connect and edit them.
@@ -56,21 +56,21 @@ public class ServerListFragment extends Fragment implements OnItemClickListener,
     private DatabaseProvider mDatabaseProvider;
     private GridView mServerGrid;
     private ServerAdapter<Server> mServerAdapter;
-    private int mSource = MumlaDatabase.SOURCE_MANUAL;
+    private int mSource = ServerStore.SOURCE_MANUAL;
 
     /** Int argument selecting which servers to list: SOURCE_MANUAL (default) or SOURCE_PRESET. */
     public static final String ARG_SOURCE = "source";
 
     private boolean isPresetMode() {
-        return mSource == MumlaDatabase.SOURCE_PRESET;
+        return mSource == ServerStore.SOURCE_PRESET;
     }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Bundle args = getArguments();
-        mSource = args != null ? args.getInt(ARG_SOURCE, MumlaDatabase.SOURCE_MANUAL)
-                : MumlaDatabase.SOURCE_MANUAL;
+        mSource = args != null ? args.getInt(ARG_SOURCE, ServerStore.SOURCE_MANUAL)
+                : ServerStore.SOURCE_MANUAL;
         // Presets are read-only: no add / quick connect toolbar items.
         setHasOptionsMenu(!isPresetMode());
     }
@@ -168,7 +168,7 @@ public class ServerListFragment extends Fragment implements OnItemClickListener,
                 .setMessage(isPresetMode() ? R.string.confirm_delete_preset_server
                         : R.string.confirm_delete_server)
                 .setPositiveButton(R.string.delete, (dialog, which) -> {
-                    final MumlaDatabase db = mDatabaseProvider != null ? mDatabaseProvider.getDatabase() : null;
+                    final ServerStore db = mDatabaseProvider != null ? mDatabaseProvider.getDatabase() : null;
                     if (mServerAdapter != null) {
                         mServerAdapter.remove(server);
                     }
@@ -187,7 +187,7 @@ public class ServerListFragment extends Fragment implements OnItemClickListener,
     }
 
     public void updateServers() {
-        final MumlaDatabase db = mDatabaseProvider != null ? mDatabaseProvider.getDatabase() : null;
+        final ServerStore db = mDatabaseProvider != null ? mDatabaseProvider.getDatabase() : null;
         if (db == null) {
             return;
         }
@@ -212,13 +212,6 @@ public class ServerListFragment extends Fragment implements OnItemClickListener,
                 }
             });
         });
-    }
-
-    public List<Server> getServers() {
-        if (mDatabaseProvider == null || mDatabaseProvider.getDatabase() == null) {
-            return new ArrayList<>();
-        }
-        return mDatabaseProvider.getDatabase().getServers(mSource);
     }
 
     @Override

@@ -33,11 +33,12 @@ import se.lublin.humla.model.Server;
 import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.R;
 import se.lublin.mumla.Settings;
-import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.service.DeviceRole;
 import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.telemetry.TelemetryCodes;
+import se.lublin.mumla.db.AccessTokenStore;
+import se.lublin.mumla.db.UserPrefsStore;
 
 /**
  * Constructs an intent for connection to a MumlaService and executes it.
@@ -47,12 +48,14 @@ public class ServerConnectTask extends AsyncTask<Server, Void, Intent> {
     private static final String TAG = ServerConnectTask.class.getName();
 
     private final Context mAppContext;
-    private final MumlaDatabase mDatabase;
+    private final AccessTokenStore mTokens;
+    private final UserPrefsStore mUserPrefs;
     private final Settings mSettings;
 
-    public ServerConnectTask(Context context, MumlaDatabase database) {
+    public ServerConnectTask(Context context, AccessTokenStore tokens, UserPrefsStore userPrefs) {
         mAppContext = context.getApplicationContext();
-        mDatabase = database;
+        mTokens = tokens;
+        mUserPrefs = userPrefs;
         mSettings = Settings.getInstance(mAppContext);
     }
 
@@ -82,7 +85,7 @@ public class ServerConnectTask extends AsyncTask<Server, Void, Intent> {
         connectIntent.putExtra(HumlaService.EXTRAS_FORCE_TCP, mSettings.isTcpForced());
         connectIntent.putExtra(HumlaService.EXTRAS_CELLULAR_TCP_STANDBY, mSettings.isCellularTcpStandbyEnabled());
         connectIntent.putExtra(HumlaService.EXTRAS_USE_TOR, mSettings.isTorEnabled());
-        connectIntent.putStringArrayListExtra(HumlaService.EXTRAS_ACCESS_TOKENS, (ArrayList<String>) mDatabase.getAccessTokens(server.getId()));
+        connectIntent.putStringArrayListExtra(HumlaService.EXTRAS_ACCESS_TOKENS, (ArrayList<String>) mTokens.getAccessTokens(server.getId()));
         connectIntent.putExtra(HumlaService.EXTRAS_AUDIO_SOURCE, audioSource);
         connectIntent.putExtra(HumlaService.EXTRAS_AUDIO_STREAM, audioStream);
         connectIntent.putExtra(HumlaService.EXTRAS_FRAMES_PER_PACKET, mSettings.getFramesPerPacket());
@@ -91,8 +94,8 @@ public class ServerConnectTask extends AsyncTask<Server, Void, Intent> {
         connectIntent.putExtra(HumlaService.EXTRAS_ENABLE_PREPROCESSOR, mSettings.isPreprocessorEnabled());
         connectIntent.putExtra(HumlaService.EXTRAS_ECHO_CANCELLATION_METHOD, mSettings.getEchoCancellationMethod());
         if (server.isSaved()) {
-            ArrayList<Integer> muteHistory = (ArrayList<Integer>) mDatabase.getLocalMutedUsers(server.getId());
-            ArrayList<Integer> ignoreHistory = (ArrayList<Integer>) mDatabase.getLocalIgnoredUsers(server.getId());
+            ArrayList<Integer> muteHistory = (ArrayList<Integer>) mUserPrefs.getLocalMutedUsers(server.getId());
+            ArrayList<Integer> ignoreHistory = (ArrayList<Integer>) mUserPrefs.getLocalIgnoredUsers(server.getId());
             connectIntent.putExtra(HumlaService.EXTRAS_LOCAL_MUTE_HISTORY, muteHistory);
             connectIntent.putExtra(HumlaService.EXTRAS_LOCAL_IGNORE_HISTORY, ignoreHistory);
         }

@@ -13,11 +13,11 @@ import androidx.core.content.ContextCompat;
 
 import se.lublin.humla.model.Server;
 import se.lublin.mumla.Settings;
-import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
 import se.lublin.mumla.util.AppExecutors;
 import se.lublin.mumla.util.ServerConfigSync;
 import se.lublin.mumla.RuntimeState;
+import se.lublin.mumla.db.ServerStore;
 
 /**
  * The single owner of the connect a freshly started app makes by itself. {@link MumlaService} owns
@@ -119,7 +119,7 @@ public final class StartupAutoConnector {
             if (syncConfig) {
                 ServerConfigSync.getInstance(mContext).syncBlocking(false);
             }
-            MumlaDatabase db = MumlaSQLiteDatabase.getInstance(mContext);
+            ServerStore db = MumlaSQLiteDatabase.getInstance(mContext);
             return StartupAutoConnect.pickTarget(db.getServers(), mRuntimeState.getLastServer());
         } catch (Exception e) {
             Log.w(TAG, "Could not read the servers", e);

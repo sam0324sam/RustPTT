@@ -5,10 +5,10 @@ import static org.junit.Assert.assertEquals;
 import org.junit.Test;
 
 import se.lublin.mumla.channel.ChannelFragment;
-import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.map.MapFragment;
 import se.lublin.mumla.channel.ServerInfoFragment;
 import se.lublin.mumla.servers.ServerListFragment;
+import se.lublin.mumla.db.ServerStore;
 
 public class DrawerNavigatorTest {
 
@@ -24,8 +24,8 @@ public class DrawerNavigatorTest {
     public void serverListsCarryTheirSource() {
         DrawerNavigator.Target presets = DrawerNavigator.resolve(DrawerAdapter.ITEM_PRESETS, false, false);
         assertEquals(ServerListFragment.class, presets.fragmentClass);
-        assertEquals(MumlaDatabase.SOURCE_PRESET, presets.serverSource);
-        assertEquals(MumlaDatabase.SOURCE_MANUAL,
+        assertEquals(ServerStore.SOURCE_PRESET, presets.serverSource);
+        assertEquals(ServerStore.SOURCE_MANUAL,
                 DrawerNavigator.resolve(DrawerAdapter.ITEM_FAVOURITES, false, false).serverSource);
     }
 

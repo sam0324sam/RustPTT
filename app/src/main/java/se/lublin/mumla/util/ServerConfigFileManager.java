@@ -29,7 +29,7 @@ import java.util.Set;
 import se.lublin.humla.Constants;
 import se.lublin.humla.model.Server;
 import se.lublin.mumla.Settings;
-import se.lublin.mumla.db.MumlaDatabase;
+import se.lublin.mumla.db.ServerStore;
 import se.lublin.mumla.RuntimeState;
 import se.lublin.mumla.service.LastChannelStore;
 
@@ -243,9 +243,9 @@ public final class ServerConfigFileManager {
      * Sync plan against preset servers only: manual servers are never matched, updated or deleted.
      */
     @NonNull
-    public static ServerSyncPlan computePresetSyncPlan(@NonNull MumlaDatabase db,
+    public static ServerSyncPlan computePresetSyncPlan(@NonNull ServerStore db,
                                                        @Nullable List<Server> desired) {
-        return computeSyncPlan(db.getServers(MumlaDatabase.SOURCE_PRESET), desired);
+        return computeSyncPlan(db.getServers(ServerStore.SOURCE_PRESET), desired);
     }
 
     /**
@@ -269,23 +269,23 @@ public final class ServerConfigFileManager {
 
     /** Default server for the config file, chosen among the database's preset servers only. */
     @Nullable
-    static Server resolveDefaultPreset(@NonNull MumlaDatabase db, @Nullable String defaultServerKey) {
-        return resolveDefaultServer(db.getServers(MumlaDatabase.SOURCE_PRESET), defaultServerKey);
+    static Server resolveDefaultPreset(@NonNull ServerStore db, @Nullable String defaultServerKey) {
+        return resolveDefaultServer(db.getServers(ServerStore.SOURCE_PRESET), defaultServerKey);
     }
 
     /** {@link #computeDefaultChannelSeeds} over the database's preset servers only. */
     @NonNull
-    static Map<String, Integer> computePresetChannelSeeds(@NonNull MumlaDatabase db,
+    static Map<String, Integer> computePresetChannelSeeds(@NonNull ServerStore db,
                                                           int defaultChannelId,
                                                           @NonNull Set<String> existingKeys) {
         return computeDefaultChannelSeeds(
-                db.getServers(MumlaDatabase.SOURCE_PRESET), defaultChannelId, existingKeys);
+                db.getServers(ServerStore.SOURCE_PRESET), defaultChannelId, existingKeys);
     }
 
     /**
      * Applies a computed {@link ServerSyncPlan} atomically inside a single database transaction.
      */
-    public static boolean applySyncPlan(@NonNull MumlaDatabase database, @NonNull ServerSyncPlan plan) {
+    public static boolean applySyncPlan(@NonNull ServerStore database, @NonNull ServerSyncPlan plan) {
         if (!plan.hasChanges()) {
             return false;
         }
@@ -294,7 +294,7 @@ public final class ServerConfigFileManager {
                 database.updateServer(s);
             }
             for (Server s : plan.toInsert) {
-                database.addServer(s, MumlaDatabase.SOURCE_PRESET);
+                database.addServer(s, ServerStore.SOURCE_PRESET);
             }
             for (Server s : plan.toDelete) {
                 database.removeServer(s);
@@ -308,7 +308,7 @@ public final class ServerConfigFileManager {
      * Manually added servers are never touched.
      */
     @NonNull
-    public static SyncReport syncFromConfigFile(Context context, MumlaDatabase database, Settings settings) {
+    public static SyncReport syncFromConfigFile(Context context, ServerStore database, Settings settings) {
         if (context == null || database == null || settings == null) {
             return SyncReport.of(SyncReport.Status.ERROR);
         }

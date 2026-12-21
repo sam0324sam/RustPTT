@@ -15,13 +15,13 @@ import androidx.fragment.app.FragmentTransaction;
 
 import se.lublin.mumla.R;
 import se.lublin.mumla.channel.ChannelFragment;
-import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.map.MapFragment;
 import se.lublin.mumla.preference.SettingsActivity;
 import se.lublin.mumla.channel.ServerInfoFragment;
 import se.lublin.mumla.servers.ServerListFragment;
 import se.lublin.mumla.telemetry.TelemetryCodes;
 import se.lublin.mumla.telemetry.TelemetryStore;
+import se.lublin.mumla.db.ServerStore;
 
 /**
  * Switches the page shown in the activity's content frame for a drawer item. A switch asked while
@@ -46,7 +46,7 @@ public final class DrawerNavigator {
     public static final class Target {
         @NonNull public final Kind kind;
         @Nullable public final Class<? extends Fragment> fragmentClass;
-        /** For a server list: {@link MumlaDatabase#SOURCE_PRESET} or SOURCE_MANUAL; else -1. */
+        /** For a server list: {@link ServerStore#SOURCE_PRESET} or SOURCE_MANUAL; else -1. */
         public final int serverSource;
 
         Target(@NonNull Kind kind, @Nullable Class<? extends Fragment> fragmentClass, int serverSource) {
@@ -70,9 +70,9 @@ public final class DrawerNavigator {
                 return connected ? new Target(Kind.FRAGMENT, ServerInfoFragment.class, -1)
                         : Target.of(Kind.NOT_CONNECTED);
             case DrawerAdapter.ITEM_PRESETS:
-                return new Target(Kind.FRAGMENT, ServerListFragment.class, MumlaDatabase.SOURCE_PRESET);
+                return new Target(Kind.FRAGMENT, ServerListFragment.class, ServerStore.SOURCE_PRESET);
             case DrawerAdapter.ITEM_FAVOURITES:
-                return new Target(Kind.FRAGMENT, ServerListFragment.class, MumlaDatabase.SOURCE_MANUAL);
+                return new Target(Kind.FRAGMENT, ServerListFragment.class, ServerStore.SOURCE_MANUAL);
             case DrawerAdapter.ITEM_SETTINGS:
                 return Target.of(Kind.SETTINGS);
             case DrawerAdapter.ITEM_MAP:

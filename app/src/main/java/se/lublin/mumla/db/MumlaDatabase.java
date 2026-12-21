@@ -17,54 +17,14 @@
 
 package se.lublin.mumla.db;
 
-import java.util.List;
-
-import se.lublin.humla.model.Server;
-
 /**
  * An interface for persistent storage services (i.e. databases, cloud) to implement.
+ * Callers should depend on the narrowest part: {@link ServerStore}, {@link UserPrefsStore} or
+ * {@link AccessTokenStore}.
  * Created by andrew on 13/08/13.
  */
-public interface MumlaDatabase {
-    public void open();
-    public void close();
+public interface MumlaDatabase extends ServerStore, UserPrefsStore, AccessTokenStore {
+    void open();
 
-    /** Server added by hand by the user. Never touched by the config file sync. */
-    int SOURCE_MANUAL = 0;
-    /** Server delivered by mumla_config.json. The only kind the config file sync may change. */
-    int SOURCE_PRESET = 1;
-
-    /** All servers, regardless of source. */
-    public List<Server> getServers();
-    /** Servers of the given source ({@link #SOURCE_MANUAL} or {@link #SOURCE_PRESET}). */
-    public List<Server> getServers(int source);
-    /** Adds a manual server; same as {@code addServer(server, SOURCE_MANUAL)}. */
-    public default void addServer(Server server) {
-        addServer(server, SOURCE_MANUAL);
-    }
-    public void addServer(Server server, int source);
-    public void updateServer(Server server);
-    public void removeServer(Server server);
-
-    public boolean isCommentSeen(String hash, byte[] commentHash);
-    public void markCommentSeen(String hash, byte[] commentHash);
-
-    public List<String> getAccessTokens(long serverId);
-    public void addAccessToken(long serverId, String token);
-    public void removeAccessToken(long serverId, String token);
-
-    public List<Integer> getLocalMutedUsers(long serverId);
-    public void addLocalMutedUser(long serverId, int userId);
-    public void removeLocalMutedUser(long serverId, int userId);
-
-    public List<Integer> getLocalIgnoredUsers(long serverId);
-    public void addLocalIgnoredUser(long serverId, int userId);
-    public void removeLocalIgnoredUser(long serverId, int userId);
-
-    /**
-     * Executes a batch of database mutations atomically when supported by the backing store.
-     */
-    default void runInTransaction(Runnable action) {
-        action.run();
-    }
+    void close();
 }

@@ -92,6 +92,7 @@ import se.lublin.mumla.util.ServerConfigSync;
 import se.lublin.mumla.RuntimeState;
 import se.lublin.mumla.util.AppExecutors;
 import se.lublin.mumla.telemetry.TelemetryCodes;
+import se.lublin.mumla.db.ServerStore;
 
 public class MumlaActivity extends BaseClarityActivity implements ListView.OnItemClickListener,
         ServerListFragment.ServerConnectHandler, HumlaServiceProvider, DatabaseProvider,
@@ -829,7 +830,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             mRuntimeState.setLastServer(server.getId());
         }
 
-        ServerConnectTask connectTask = new ServerConnectTask(this, mDatabase);
+        ServerConnectTask connectTask = new ServerConnectTask(this, mDatabase, mDatabase);
         connectTask.execute(server);
     }
 
@@ -966,7 +967,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 }
                 server.setPassword(passwordField.getText().toString());
                 if (server.isSaved() && mDatabase != null) {
-                    final MumlaDatabase db = mDatabase;
+                    final ServerStore db = mDatabase;
                     AppExecutors.io().execute(() -> db.updateServer(server));
                 }
                 connectToServer(server);

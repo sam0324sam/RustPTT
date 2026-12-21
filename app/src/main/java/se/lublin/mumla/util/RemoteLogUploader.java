@@ -34,6 +34,7 @@ import se.lublin.mumla.service.BatteryMonitor;
 import se.lublin.mumla.service.SessionIdentity;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.RuntimeState;
+import se.lublin.mumla.db.ServerStore;
 
 /**
  * Builds device diagnostic logs and hands crash, manual and server-requested uploads to a
@@ -333,7 +334,7 @@ public final class RemoteLogUploader {
         }
 
         try {
-            MumlaSQLiteDatabase db = MumlaSQLiteDatabase.getInstance(context);
+            ServerStore db = MumlaSQLiteDatabase.getInstance(context);
             List<Server> servers = db.getServers();
             String firstNonEmpty = null;
             if (servers != null) {
