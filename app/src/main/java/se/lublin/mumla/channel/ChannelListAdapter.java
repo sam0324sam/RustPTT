@@ -48,20 +48,17 @@ import java.util.List;
 import se.lublin.humla.IHumlaService;
 import se.lublin.humla.model.IChannel;
 import se.lublin.humla.model.IUser;
-import se.lublin.humla.model.Server;
 import se.lublin.humla.model.TalkState;
 import se.lublin.mumla.R;
-import se.lublin.mumla.db.UserPrefsStore;
 import se.lublin.mumla.drawable.CircleDrawable;
 import se.lublin.mumla.util.DisplayClarityHelper;
 import se.lublin.mumla.service.SessionGateway;
 import se.lublin.humla.ConnectionState;
-import se.lublin.mumla.util.AppExecutors;
 
 /**
  * Created by andrew on 31/07/13.
  */
-public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> implements UserMenu.IUserLocalStateListener {
+public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private static final String TAG = ChannelListAdapter.class.getName();
 
     // Set particular bits to make the integer-based model item ids unique.
@@ -72,7 +69,7 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
 
     private final Context mContext;
     private IHumlaService mService;
-    private final UserPrefsStore mUserPrefs;
+    private final ChannelListCallbacks mCallbacks;
     private List<Integer> mRootChannels;
     private final List<Node> mNodes;
     /**
@@ -107,12 +104,12 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
         }
     }
 
-    public ChannelListAdapter(Context context, IHumlaService service, UserPrefsStore userPrefs,
+    public ChannelListAdapter(Context context, IHumlaService service, ChannelListCallbacks callbacks,
                               boolean showChannelUserCount) {
         setHasStableIds(true);
         mContext = context;
         mService = service;
-        mUserPrefs = userPrefs;
+        mCallbacks = callbacks;
         mShowChannelUserCount = showChannelUserCount;
 
         mClarityModeEnabled = DisplayClarityHelper.isClarityModeEnabled(context);
@@ -230,13 +227,9 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
                     cvh.mChannelHolder.getPaddingRight(),
                     cvh.mChannelHolder.getPaddingBottom());
 
-            cvh.mJoinButton.setOnClickListener(v ->
-                    ChannelListFragment.requestJoin(mService, channel.getId()));
+            cvh.mJoinButton.setOnClickListener(v -> mCallbacks.onJoin(channel));
 
-            cvh.mMoreButton.setOnClickListener(v -> {
-                ChannelMenu menu = new ChannelMenu(mContext, channel, mService);
-                menu.showPopup(v);
-            });
+            cvh.mMoreButton.setOnClickListener(v -> mCallbacks.onChannelMore(v, channel));
 
             cvh.itemView.setOnLongClickListener(v -> {
                 cvh.mMoreButton.performClick();
@@ -266,12 +259,7 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
                     uvh.mUserHolder.getPaddingRight(),
                     uvh.mUserHolder.getPaddingBottom());
 
-            uvh.mMoreButton.setOnClickListener(v -> {
-                if (mService != null) {
-                    UserMenu menu = new UserMenu(mContext, user, mService, ChannelListAdapter.this);
-                    menu.showPopup(v);
-                }
-            });
+            uvh.mMoreButton.setOnClickListener(v -> mCallbacks.onUserMore(v, user));
 
             uvh.itemView.setOnLongClickListener(v -> {
                 uvh.mMoreButton.performClick();
@@ -477,38 +465,6 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
         if (service != null && service.getConnectionState() == ConnectionState.CONNECTED) {
             updateChannels();
             notifyDataSetChanged();
-        }
-    }
-
-    @Override
-    public void onLocalUserStateUpdated(final IUser user) {
-        notifyDataSetChanged();
-
-        if (mService == null || user == null) {
-            return;
-        }
-        final Server server = mService.getTargetServer();
-        if (server != null && user.getUserId() >= 0 && server.isSaved()) {
-            final long serverId = server.getId();
-            final int userId = user.getUserId();
-            final boolean localMuted = user.isLocalMuted();
-            final boolean localIgnored = user.isLocalIgnored();
-            AppExecutors.io().execute(() -> {
-                try {
-                    if (localMuted) {
-                        mUserPrefs.addLocalMutedUser(serverId, userId);
-                    } else {
-                        mUserPrefs.removeLocalMutedUser(serverId, userId);
-                    }
-                    if (localIgnored) {
-                        mUserPrefs.addLocalIgnoredUser(serverId, userId);
-                    } else {
-                        mUserPrefs.removeLocalIgnoredUser(serverId, userId);
-                    }
-                } catch (Exception e) {
-                    Log.w(TAG, "Failed to persist local mute/ignore state", e);
-                }
-            });
         }
     }
 
