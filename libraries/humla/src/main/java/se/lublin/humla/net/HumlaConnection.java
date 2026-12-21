@@ -64,7 +64,7 @@ import se.lublin.humla.util.HumlaException;
 
 public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP.UDPConnectionListener {
     private static final String TAG = HumlaConnection.class.getName();
-    // Paired with RustPTT-Server timeout=600s (stock Murmur at timeout=75s still works for the 45s/25s modes,
+    // Paired with RustPTT-Server timeout=900s (stock Murmur at timeout=75s still works for the 45s/25s modes,
     // but cellular TCP standby needs timeout >= 270s):
     // - Wi-Fi (45s): clears Qualcomm's 15s Wi-Fi active-tail timer (~66% radio sleep vs ~4% at 16s)
     // - Cellular (25s): preserves carrier 4G UDP NAT mappings (~30s) while allowing RRC_IDLE sleep
@@ -73,7 +73,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     // Cellular TCP standby: UDP is not kept alive, so only the carrier's TCP CGNAT mapping (typically
     // several minutes) has to survive. 120s is the safe starting point (~5x fewer LTE RRC wakeups than 25s,
     // 2 missed pings = 240s < 270s minimum server timeout); KeepaliveTuner then learns a longer interval
-    // per carrier, capped at (serverTimeout - 30) / 2 = 285s on RustPTT-Server's default 600s.
+    // per carrier, capped at (serverTimeout - 30) / 2 = 435s on RustPTT-Server's default 900s.
     public static final int PING_INTERVAL_CELLULAR_TCP_STANDBY_SECONDS = 120;
     public static final int PING_INTERVAL_SECONDS = PING_INTERVAL_CELLULAR_SECONDS;
     static final int MIN_PING_INTERVAL_SECONDS = 10;

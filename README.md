@@ -173,7 +173,7 @@ RustPTT 是開源 Android 語音 App [Mumla](https://gitlab.com/quite/mumla) 的
 #### 4G 省電心跳（`MumlaKeepalive`）
 * 4G 下待機改走 TCP，按下 PTT 時自動切回 UDP 傳語音；Wi-Fi 下心跳固定 45 秒。
 * **自動學習心跳**：App 另開一條不登入的探測連線，閒置 120、150、180……秒後測試是否還通（同時用主連線 Ping 當對照，排除網路本身斷線），找出該電信 NAT 能撐多久，主連線心跳再扣安全邊際、上限 (`timeout` − 30) / 2。結果依電信代碼保存（漫遊時記為 `<網路>/roam/<SIM>`），失敗值 3 天後重試，在已學到的心跳下斷線兩次就重新學習。實測中華電信網路上漫遊的 CMHK 卡約 30 分鐘學到 285 秒，心跳次數比 120 秒少約 58%。
-* 伺服器的閒置逾時要夠長（RustPTT-Server 預設 600 秒）。
+* 伺服器的閒置逾時要夠長（RustPTT-Server 預設 900 秒，心跳上限 435 秒；舊版預設 600 秒時上限 285 秒）。
 * 待機心跳與學習過程記錄在 App 私有目錄的 `files/keepalive.log`（logcat 標籤 `MumlaKeepalive`）。
 
 #### 9. 多頻道分流與手機端頻道管理（`ChannelAdmin` / `UserMenu` / `ChannelMenu`）
