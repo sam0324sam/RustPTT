@@ -103,12 +103,10 @@ public final class KeepaliveTuner {
         KeepaliveProbe probe = null;
         int openFailures = 0;
         try {
-            int knownTimeoutS = loadServerTimeoutS(serverKey);
-            if (knownTimeoutS > 0
-                    && synchronizedLoad(networkKey).nextProbeS(knownTimeoutS, System.currentTimeMillis()) == 0) {
-                KeepaliveLog.event("LEARN already learned on " + networkKey + ": " + synchronizedLoad(networkKey));
-                return;
-            }
+            // Always open the probe once, even when this network looks fully learned: its reply carries
+            // the server's current timeout, and a server that raised it (600 -> 900 s) lifts the cap.
+            // The probe opens right after the main connection, while the modem is awake anyway; if
+            // nothing is left to learn the loop below logs "LEARN done" and closes it at once.
             while (!Thread.currentThread().isInterrupted()) {
                 if (probe == null) {
                     try {
