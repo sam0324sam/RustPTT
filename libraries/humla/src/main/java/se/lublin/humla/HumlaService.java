@@ -1502,13 +1502,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         usb.setSession(session);
         usb.setChannelId(channel);
         getConnection().sendTCPMessage(usb.build(), HumlaTCPMessageType.UserState);
-
-        try {
-            if (session == getSessionId() && channel >= 0) {
-                saveLastChannel(channel);
-            }
-        } catch (Exception ignored) {
-        }
+        // The last channel is saved only once the server confirms the move (self UserState),
+        // so a refused move (PermissionDenied, ChannelFull) is not remembered for reconnects.
     }
 
     private String getLastChannelPrefKey() {
