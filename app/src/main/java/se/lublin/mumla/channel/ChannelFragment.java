@@ -50,7 +50,6 @@ import java.util.List;
 
 import se.lublin.humla.HumlaService;
 import se.lublin.humla.IHumlaService;
-import se.lublin.humla.IHumlaSession;
 import se.lublin.humla.model.IUser;
 import se.lublin.humla.model.WhisperTarget;
 import se.lublin.humla.util.HumlaDisconnectedException;
@@ -64,6 +63,7 @@ import se.lublin.mumla.service.IMumlaService;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.DisplayClarityHelper;
 import se.lublin.mumla.util.HumlaServiceFragment;
+import se.lublin.mumla.service.SessionGateway;
 
 /**
  * Class to encapsulate both a ChannelListFragment and ChannelChatFragment.
@@ -103,14 +103,11 @@ public class ChannelFragment extends HumlaServiceFragment implements SharedPrefe
     private final HumlaObserver mObserver = new HumlaObserver() {
         @Override
         public void onUserTalkStateUpdated(IUser user) {
-            if (!isAdded() || mTalkButton == null || getService() == null || !getService().isConnected()) {
+            if (!isAdded() || mTalkButton == null) {
                 return;
             }
-            int selfSession;
-            try {
-                selfSession = getService().HumlaSession().getSessionId();
-            } catch (HumlaDisconnectedException | IllegalStateException e) {
-                Log.d(TAG, "exception in onUserTalkStateUpdated: " + e);
+            int selfSession = SessionGateway.of(getService()).selfSessionId();
+            if (selfSession == -1) {
                 return;
             }
             if (user != null && user.getSession() == selfSession) {
@@ -134,17 +131,11 @@ public class ChannelFragment extends HumlaServiceFragment implements SharedPrefe
 
         @Override
         public void onUserStateUpdated(IUser user) {
-            if (!isAdded() || getService() == null || !getService().isConnected()) {
+            if (!isAdded()) {
                 return;
             }
-            int selfSession;
-            try {
-                selfSession = getService().HumlaSession().getSessionId();
-            } catch (HumlaDisconnectedException | IllegalStateException e) {
-                Log.d(TAG, "exception in onUserStateUpdated: " + e);
-                return;
-            }
-            if (user != null && user.getSession() == selfSession) {
+            int selfSession = SessionGateway.of(getService()).selfSessionId();
+            if (selfSession != -1 && user != null && user.getSession() == selfSession) {
                 configureInput();
             }
         }
@@ -242,21 +233,13 @@ public class ChannelFragment extends HumlaServiceFragment implements SharedPrefe
         });
         mTargetPanel = view.findViewById(R.id.target_panel);
         mTargetPanelCancel = view.findViewById(R.id.target_panel_cancel);
-        mTargetPanelCancel.setOnClickListener(v -> {
-            if (getService() == null || !getService().isConnected()) {
-                return;
+        mTargetPanelCancel.setOnClickListener(v -> SessionGateway.of(getService()).run(session -> {
+            if (session.getVoiceTargetMode() == VoiceTargetMode.WHISPER) {
+                byte target = session.getVoiceTargetId();
+                session.setVoiceTargetId((byte) 0);
+                session.unregisterWhisperTarget(target);
             }
-            try {
-                IHumlaSession session = getService().HumlaSession();
-                if (session.getVoiceTargetMode() == VoiceTargetMode.WHISPER) {
-                    byte target = session.getVoiceTargetId();
-                    session.setVoiceTargetId((byte) 0);
-                    session.unregisterWhisperTarget(target);
-                }
-            } catch (HumlaDisconnectedException | IllegalStateException e) {
-                Log.d(TAG, "target cancel ignored while disconnected: " + e.getMessage());
-            }
-        });
+        }));
         mTargetPanelText = view.findViewById(R.id.target_panel_warning);
         configureInput();
         return view;
@@ -347,24 +330,18 @@ public class ChannelFragment extends HumlaServiceFragment implements SharedPrefe
     }
 
     private void configureTargetPanel() {
-        if (!isAdded() || mTargetPanel == null || mTargetPanelText == null
-                || getService() == null || !getService().isConnected()) {
+        SessionGateway gateway = SessionGateway.of(getService());
+        if (!isAdded() || mTargetPanel == null || mTargetPanelText == null || !gateway.isConnected()) {
             return;
         }
-        try {
-            IHumlaSession session = getService().HumlaSession();
-            VoiceTargetMode mode = session.getVoiceTargetMode();
-            if (mode == VoiceTargetMode.WHISPER) {
-                WhisperTarget target = session.getWhisperTarget();
-                if (target != null) {
-                    mTargetPanel.setVisibility(View.VISIBLE);
-                    mTargetPanelText.setText(getString(R.string.shout_target, target.getName()));
-                    return;
-                }
-            }
+        WhisperTarget target = gateway.query(session ->
+                session.getVoiceTargetMode() == VoiceTargetMode.WHISPER ? session.getWhisperTarget() : null,
+                null);
+        if (target != null) {
+            mTargetPanel.setVisibility(View.VISIBLE);
+            mTargetPanelText.setText(getString(R.string.shout_target, target.getName()));
+        } else if (gateway.isConnected()) {
             mTargetPanel.setVisibility(View.GONE);
-        } catch (HumlaDisconnectedException | IllegalStateException e) {
-            Log.d(TAG, "exception in configureTargetPanel: " + e);
         }
     }
 
@@ -401,13 +378,9 @@ public class ChannelFragment extends HumlaServiceFragment implements SharedPrefe
         mTalkButton.setLayoutParams(params);
 
         boolean muted = false;
-        if (getService() != null && getService().isConnected()) {
-            IUser self = null;
-            try {
-                self = getService().HumlaSession().getSessionUser();
-            } catch (HumlaDisconnectedException | IllegalStateException e) {
-                Log.d(TAG, "exception in configureInput: " + e);
-            }
+        SessionGateway gateway = SessionGateway.of(getService());
+        if (gateway.isConnected()) {
+            IUser self = gateway.selfUser();
             muted = self == null || self.isMuted() || self.isSuppressed() || self.isSelfMuted();
         }
         boolean showPttButton =

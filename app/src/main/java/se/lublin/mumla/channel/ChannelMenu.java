@@ -19,7 +19,6 @@ package se.lublin.mumla.channel;
 
 import android.content.Context;
 import android.text.InputType;
-import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -32,8 +31,8 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import se.lublin.humla.IHumlaService;
 import se.lublin.humla.model.IChannel;
-import se.lublin.humla.util.HumlaDisconnectedException;
 import se.lublin.mumla.R;
+import se.lublin.mumla.service.SessionGateway;
 
 /**
  * Simplified channel popup menu: join, plus add/delete channel for admins.
@@ -67,12 +66,7 @@ public class ChannelMenu implements PermissionsPopupMenu.IOnMenuPrepareListener,
         }
 
         if (item.getItemId() == R.id.context_channel_join) {
-            try {
-                ChannelListFragment.markChannelJoinRequested(mChannel.getId());
-                mService.HumlaSession().joinChannel(mChannel.getId());
-            } catch (HumlaDisconnectedException | IllegalStateException e) {
-                Log.d(TAG, "joinChannel ignored while disconnected: " + e);
-            }
+            ChannelListFragment.requestJoin(mService, mChannel.getId());
             return true;
         } else if (item.getItemId() == R.id.context_channel_add) {
             showAddDialog();
@@ -100,13 +94,7 @@ public class ChannelMenu implements PermissionsPopupMenu.IOnMenuPrepareListener,
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
                     String name = ChannelAdmin.normalizeChannelName(input.getText().toString());
                     if (name == null) return;
-                    try {
-                        if (mService.isConnected()) {
-                            mService.HumlaSession().createChannel(mChannel.getId(), name, "", 0, false);
-                        }
-                    } catch (HumlaDisconnectedException | IllegalStateException e) {
-                        Log.d(TAG, "createChannel ignored while disconnected: " + e);
-                    }
+                    SessionGateway.of(mService).createChannel(mChannel.getId(), name);
                 })
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
@@ -125,15 +113,8 @@ public class ChannelMenu implements PermissionsPopupMenu.IOnMenuPrepareListener,
         new MaterialAlertDialogBuilder(mContext)
                 .setTitle(R.string.channel_menu_delete)
                 .setMessage(message)
-                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    try {
-                        if (mService.isConnected()) {
-                            mService.HumlaSession().removeChannel(mChannel.getId());
-                        }
-                    } catch (HumlaDisconnectedException | IllegalStateException e) {
-                        Log.d(TAG, "removeChannel ignored while disconnected: " + e);
-                    }
-                })
+                .setPositiveButton(android.R.string.ok, (dialog, which) ->
+                        SessionGateway.of(mService).removeChannel(mChannel.getId()))
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
     }

@@ -18,7 +18,6 @@
 package se.lublin.mumla.channel;
 
 import android.content.Context;
-import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -32,8 +31,8 @@ import java.util.List;
 import se.lublin.humla.IHumlaService;
 import se.lublin.humla.model.IChannel;
 import se.lublin.humla.model.IUser;
-import se.lublin.humla.util.HumlaDisconnectedException;
 import se.lublin.mumla.R;
+import se.lublin.mumla.service.SessionGateway;
 
 /**
  * Simplified user popup menu: local mute, ignore messages, and (admins only) move to channel.
@@ -56,13 +55,11 @@ public class UserMenu implements PermissionsPopupMenu.IOnMenuPrepareListener, Po
 
     @Override
     public void onMenuPrepare(Menu menu, int permissions) {
-        boolean self;
-        try {
-            self = mUser.getSession() == mService.HumlaSession().getSessionId();
-        } catch (IllegalStateException e) {
-            Log.d(TAG, "exception in onMenuPrepare: " + e);
+        int selfSession = SessionGateway.of(mService).selfSessionId();
+        if (selfSession == -1) {
             return;
         }
+        boolean self = mUser.getSession() == selfSession;
         menu.findItem(R.id.context_local_mute).setVisible(!self);
         menu.findItem(R.id.context_ignore_messages).setVisible(!self);
         menu.findItem(R.id.context_local_mute).setChecked(mUser.isLocalMuted());
@@ -89,18 +86,11 @@ public class UserMenu implements PermissionsPopupMenu.IOnMenuPrepareListener, Po
     }
 
     private void showMoveDialog() {
-        final List<ChannelAdmin.Entry> entries;
-        try {
-            if (!mService.isConnected()) return;
-            IChannel root = mService.HumlaSession().getRootChannel();
-            IChannel current = mUser.getChannel();
-            if (root == null) return;
-            entries = ChannelAdmin.flatten(ChannelAdmin.fromChannel(root),
-                    current != null ? current.getId() : -1);
-        } catch (HumlaDisconnectedException | IllegalStateException e) {
-            Log.d(TAG, "move dialog ignored while disconnected: " + e);
-            return;
-        }
+        IChannel root = SessionGateway.of(mService).rootChannel();
+        if (root == null) return;
+        IChannel current = mUser.getChannel();
+        final List<ChannelAdmin.Entry> entries = ChannelAdmin.flatten(ChannelAdmin.fromChannel(root),
+                current != null ? current.getId() : -1);
         if (entries.isEmpty()) return;
 
         CharSequence[] labels = new CharSequence[entries.size()];
@@ -110,13 +100,7 @@ public class UserMenu implements PermissionsPopupMenu.IOnMenuPrepareListener, Po
                 .setTitle(mContext.getString(R.string.move_user_title, mUser.getName()))
                 .setItems(labels, (dialog, which) -> {
                     int targetId = entries.get(which).id;
-                    try {
-                        if (mService.isConnected()) {
-                            mService.HumlaSession().moveUserToChannel(mUser.getSession(), targetId);
-                        }
-                    } catch (HumlaDisconnectedException | IllegalStateException e) {
-                        Log.d(TAG, "moveUserToChannel ignored while disconnected: " + e);
-                    }
+                    SessionGateway.of(mService).moveUser(mUser.getSession(), targetId);
                 })
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();

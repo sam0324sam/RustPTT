@@ -20,7 +20,6 @@ package se.lublin.mumla.channel;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -30,9 +29,9 @@ import se.lublin.humla.IHumlaService;
 import se.lublin.humla.IHumlaSession;
 import se.lublin.humla.model.Server;
 import se.lublin.humla.net.HumlaUDPMessageType;
-import se.lublin.humla.util.HumlaDisconnectedException;
 import se.lublin.mumla.R;
 import se.lublin.mumla.util.HumlaServiceFragment;
+import se.lublin.mumla.service.SessionGateway;
 
 /**
  * A fragment that displays known information from the remote server.
@@ -51,12 +50,8 @@ public class ServerInfoFragment extends HumlaServiceFragment {
             if (!mPolling) {
                 return;
             }
-            try {
-                if (isAdded() && isVisible()) {
-                    updateData();
-                }
-            } catch (HumlaDisconnectedException | IllegalStateException e) {
-                Log.d(TAG, "ServerInfo poll skipped: " + e.getMessage());
+            if (isAdded() && isVisible()) {
+                updateData();
             }
             if (mPolling) {
                 mHandler.postDelayed(this, POLL_RATE_MS);
@@ -91,11 +86,13 @@ public class ServerInfoFragment extends HumlaServiceFragment {
      * Updates the info from the service.
      */
     public void updateData() {
-        if (!isAdded() || getService() == null || !getService().isConnected()) {
+        if (!isAdded()) {
             return;
         }
+        SessionGateway.of(getService()).run(this::showSessionInfo);
+    }
 
-        IHumlaSession session = getService().HumlaSession();
+    private void showSessionInfo(IHumlaSession session) {
         Server target = getService().getTargetServer();
 
         mProtocolView.setText(getString(R.string.server_info_protocol, session.getServerRelease()));

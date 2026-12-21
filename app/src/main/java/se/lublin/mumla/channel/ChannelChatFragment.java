@@ -57,12 +57,12 @@ import se.lublin.humla.model.IChannel;
 import se.lublin.humla.model.IMessage;
 import se.lublin.humla.model.IUser;
 import se.lublin.humla.model.User;
-import se.lublin.humla.util.HumlaDisconnectedException;
 import se.lublin.humla.util.HumlaObserver;
 import se.lublin.humla.util.IHumlaObserver;
 import se.lublin.mumla.R;
 import se.lublin.mumla.service.IChatMessage;
 import se.lublin.mumla.util.HumlaServiceFragment;
+import se.lublin.mumla.service.SessionGateway;
 
 public class ChannelChatFragment extends HumlaServiceFragment implements ChatTargetProvider.OnChatTargetSelectedListener {
     private static final String TAG = ChannelChatFragment.class.getName();
@@ -108,19 +108,11 @@ public class ChannelChatFragment extends HumlaServiceFragment implements ChatTar
             if (!isAdded() || mTargetProvider == null) {
                 return;
             }
-            IHumlaService service = getService();
-            if (service != null && service.isConnected()) {
-                try {
-                    IHumlaSession session = service.HumlaSession();
-                    if (user != null && session.getSessionUser() != null &&
-                            user.equals(session.getSessionUser()) &&
-                            mTargetProvider.getChatTarget() == null) {
-                        // Update chat target when user changes channels without a target.
-                        updateChatTargetText(null);
-                    }
-                } catch (HumlaDisconnectedException | IllegalStateException e) {
-                    Log.d(TAG, "exception in onUserJoinedChannel: " + e);
-                }
+            IUser self = SessionGateway.of(getService()).selfUser();
+            if (user != null && self != null && user.equals(self)
+                    && mTargetProvider.getChatTarget() == null) {
+                // Update chat target when user changes channels without a target.
+                updateChatTargetText(null);
             }
         }
     };
@@ -255,21 +247,22 @@ public class ChannelChatFragment extends HumlaServiceFragment implements ChatTar
             return;
         }
         String message = mChatTextEdit.getText().toString();
-        try {
-            sendMessage(message);
+        if (sendMessage(message)) {
             mChatTextEdit.setText("");
-        } catch (HumlaDisconnectedException | IllegalStateException e) {
-            Log.d(TAG, "exception from sendMessage: " + e);
         }
     }
 
-    private void sendMessage(String message) throws HumlaDisconnectedException {
-        if (getService() == null || !getService().isConnected()) {
+    /** False only when the connection dropped while sending (the text is kept). */
+    private boolean sendMessage(String message) {
+        SessionGateway gateway = SessionGateway.of(getService());
+        if (!gateway.isConnected()) {
             Log.d(TAG, "service not connected in sendMessage");
-            return;
+            return true;
         }
-        IHumlaSession session = getService().HumlaSession();
+        return gateway.run(session -> sendMessage(session, message));
+    }
 
+    private void sendMessage(IHumlaSession session, String message) {
         String formattedMessage = markupOutgoingMessage(message);
         ChatTargetProvider.ChatTarget target = mTargetProvider != null ? mTargetProvider.getChatTarget() : null;
         IMessage responseMessage = null;
@@ -309,12 +302,11 @@ public class ChannelChatFragment extends HumlaServiceFragment implements ChatTar
      * Updates hint displaying chat target.
      */
     public void updateChatTargetText(final ChatTargetProvider.ChatTarget target) {
-        if (!isAdded() || mChatTextEdit == null || getService() == null || !getService().isConnected()) {
+        if (!isAdded() || mChatTextEdit == null) {
             return;
         }
 
-        try {
-            IHumlaSession session = getService().HumlaSession();
+        SessionGateway.of(getService()).run(session -> {
             String hint = null;
             if (target == null && session.getSessionChannel() != null) {
                 hint = getString(R.string.messageToChannel, session.getSessionChannel().getName());
@@ -325,9 +317,7 @@ public class ChannelChatFragment extends HumlaServiceFragment implements ChatTar
             }
             mChatTextEdit.setHint(hint);
             mChatTextEdit.requestLayout();
-        } catch (HumlaDisconnectedException | IllegalStateException e) {
-            Log.d(TAG, "exception in updateChatTargetText: " + e);
-        }
+        });
     }
 
     @Override
@@ -388,14 +378,8 @@ public class ChannelChatFragment extends HumlaServiceFragment implements ChatTar
                 public void visit(IChatMessage.TextMessage message) {
                     IMessage textMessage = message.getMessage();
                     String targetMessage = getContext().getString(R.string.unknown);
-                    boolean selfAuthored = false;
-                    if (mService != null && mService.isConnected()) {
-                        try {
-                            selfAuthored = textMessage.getActor() == mService.HumlaSession().getSessionId();
-                        } catch (HumlaDisconnectedException | IllegalStateException ignored) {
-                            selfAuthored = false;
-                        }
-                    }
+                    int selfSession = SessionGateway.of(mService).selfSessionId();
+                    boolean selfAuthored = selfSession != -1 && textMessage.getActor() == selfSession;
 
                     if (textMessage.getTargetChannels() != null && !textMessage.getTargetChannels().isEmpty()) {
                         IChannel currentChannel = (IChannel) textMessage.getTargetChannels().get(0);

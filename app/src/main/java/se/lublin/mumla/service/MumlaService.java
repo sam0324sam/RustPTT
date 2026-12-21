@@ -159,6 +159,7 @@ public class MumlaService extends HumlaService implements
 
     // Cached ALSA playback status probe (zero-allocation scan + Move-to-Front)
     private final AlsaPlaybackProbe mAlsaProbe = new AlsaPlaybackProbe();
+    private final SessionGateway mSessionGateway = new SessionGateway(this);
 
     // Dedicated in-memory WAV player for time & battery voice announcements
     private VoiceAnnouncementPlayer mVoiceAnnouncementPlayer;
@@ -1592,6 +1593,11 @@ public class MumlaService extends HumlaService implements
         if (mIdlePocketLock != null) {
             mIdlePocketLock.onUserActivity();
         }
+    }
+
+    @Override
+    public SessionGateway getSessionGateway() {
+        return mSessionGateway;
     }
 
     private void startIdlePocketLock() {

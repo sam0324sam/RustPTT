@@ -47,17 +47,16 @@ import java.util.List;
 
 import se.lublin.humla.HumlaService;
 import se.lublin.humla.IHumlaService;
-import se.lublin.humla.IHumlaSession;
 import se.lublin.humla.model.IChannel;
 import se.lublin.humla.model.IUser;
 import se.lublin.humla.model.Server;
 import se.lublin.humla.model.TalkState;
-import se.lublin.humla.util.HumlaDisconnectedException;
 import se.lublin.mumla.R;
 import se.lublin.mumla.app.UiBackgroundExecutor;
 import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.drawable.CircleDrawable;
 import se.lublin.mumla.util.DisplayClarityHelper;
+import se.lublin.mumla.service.SessionGateway;
 
 /**
  * Created by andrew on 31/07/13.
@@ -203,23 +202,16 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
             cvh.mChannelName.setText(channel.getName());
 
             int nameTypeface = Typeface.NORMAL;
-            if (mService != null && mService.isConnected()) {
-                IChannel ourChan = null;
-                try {
-                    ourChan = mService.HumlaSession().getSessionChannel();
-                } catch (HumlaDisconnectedException | IllegalStateException e) {
-                    Log.d(TAG, "exception in onBindViewHolder: " + e);
-                }
-                if (ourChan != null) {
-                    if (channel.equals(ourChan)) {
-                        nameTypeface |= Typeface.BOLD;
-                        if (!channel.getLinks().isEmpty()) {
-                            nameTypeface |= Typeface.ITALIC;
-                        }
-                    }
-                    if (channel.getLinks().contains(ourChan)) {
+            IChannel ourChan = SessionGateway.of(mService).selfChannel();
+            if (ourChan != null) {
+                if (channel.equals(ourChan)) {
+                    nameTypeface |= Typeface.BOLD;
+                    if (!channel.getLinks().isEmpty()) {
                         nameTypeface |= Typeface.ITALIC;
                     }
+                }
+                if (channel.getLinks().contains(ourChan)) {
+                    nameTypeface |= Typeface.ITALIC;
                 }
             }
             applyCachedTypefaceStyle(cvh.mChannelName, nameTypeface);
@@ -238,16 +230,8 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
                     cvh.mChannelHolder.getPaddingRight(),
                     cvh.mChannelHolder.getPaddingBottom());
 
-            cvh.mJoinButton.setOnClickListener(v -> {
-                if (mService != null && mService.isConnected()) {
-                    try {
-                        ChannelListFragment.markChannelJoinRequested(channel.getId());
-                        mService.HumlaSession().joinChannel(channel.getId());
-                    } catch (HumlaDisconnectedException | IllegalStateException e) {
-                        Log.d(TAG, "joinChannel ignored while disconnected: " + e);
-                    }
-                }
-            });
+            cvh.mJoinButton.setOnClickListener(v ->
+                    ChannelListFragment.requestJoin(mService, channel.getId()));
 
             cvh.mMoreButton.setOnClickListener(v -> {
                 ChannelMenu menu = new ChannelMenu(mContext, channel, mService);
@@ -269,16 +253,8 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
 
             uvh.mUserName.setText(user.getName());
 
-            int selfSession = -1;
-            try {
-                if (mService != null && mService.isConnected()) {
-                    selfSession = mService.HumlaSession().getSessionId();
-                }
-            } catch (HumlaDisconnectedException | IllegalStateException e) {
-                Log.d(TAG, "exception in onBindViewHolder: " + e);
-            }
-
-            int typefaceStyle = (mService != null && mService.isConnected() && user.getSession() == selfSession)
+            int selfSession = SessionGateway.of(mService).selfSessionId();
+            int typefaceStyle = (selfSession != -1 && user.getSession() == selfSession)
                     ? Typeface.BOLD : Typeface.NORMAL;
             applyCachedTypefaceStyle(uvh.mUserName, typefaceStyle);
 
@@ -332,22 +308,20 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
      * To be used after any channel tree modifications.
      */
     public void updateChannels() {
-        if (mService == null || !mService.isConnected()) {
+        SessionGateway gateway = SessionGateway.of(mService);
+        if (!gateway.isConnected()) {
             return;
         }
 
         mNodes.clear();
-        try {
-            IHumlaSession session = mService.HumlaSession();
+        gateway.run(session -> {
             for (int cid : mRootChannels) {
                 IChannel channel = session.getChannel(cid);
                 if (channel != null) {
                     constructNodes(null, channel, 0, mNodes);
                 }
             }
-        } catch (HumlaDisconnectedException | IllegalStateException e) {
-            Log.d(TAG, "exception in updateChannels: " + e);
-        }
+        });
     }
 
     /**

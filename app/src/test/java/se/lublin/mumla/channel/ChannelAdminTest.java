@@ -33,6 +33,21 @@ public class ChannelAdminTest {
     }
 
     @Test
+    public void rootChannelUsesSessionPermissionsOthersTheChannels() {
+        assertEquals(Permissions.MakeChannel,
+                ChannelAdmin.resolvePermissions(0, Permissions.MakeChannel, Permissions.Write, 7));
+        assertEquals(Permissions.Write,
+                ChannelAdmin.resolvePermissions(3, Permissions.MakeChannel, Permissions.Write, 7));
+    }
+
+    @Test
+    public void resolvedPermissionsAreAllForSuperUserAndZeroWhenUnknown() {
+        assertEquals(Permissions.All, ChannelAdmin.resolvePermissions(3, 0, 0, ChannelAdmin.SUPERUSER_ID));
+        assertEquals(Permissions.All, ChannelAdmin.resolvePermissions(0, 0, 0, ChannelAdmin.SUPERUSER_ID));
+        assertEquals(0, ChannelAdmin.resolvePermissions(3, Permissions.Write, 0, -1));
+    }
+
+    @Test
     public void moveRequiresMoveBitAndNotSelf() {
         assertTrue(ChannelAdmin.canMoveUser(Permissions.Move | Permissions.Cached, false));
         assertFalse(ChannelAdmin.canMoveUser(Permissions.Move, true));

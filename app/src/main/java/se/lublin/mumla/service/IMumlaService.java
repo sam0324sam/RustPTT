@@ -26,4 +26,7 @@ public interface IMumlaService extends IHumlaService {
 
     /** A key press or touch in the app: restarts the idle pocket-lock count (radio only). */
     void notifyUserActivity();
+
+    /** Session calls for the UI that are safe while disconnected. */
+    SessionGateway getSessionGateway();
 }

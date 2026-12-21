@@ -71,7 +71,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import se.lublin.humla.HumlaService;
 import se.lublin.humla.IHumlaService;
 import se.lublin.humla.model.Server;
-import se.lublin.humla.protobuf.Mumble;
 import se.lublin.humla.util.HumlaDisconnectedException;
 import se.lublin.humla.util.HumlaException;
 import se.lublin.humla.util.HumlaObserver;
@@ -98,6 +97,7 @@ import se.lublin.mumla.util.HumlaServiceFragment;
 import se.lublin.mumla.util.HumlaServiceProvider;
 import se.lublin.mumla.util.ServerConfigFileManager;
 import se.lublin.mumla.location.LocationPermissions;
+import se.lublin.mumla.service.DisconnectInfo;
 
 public class MumlaActivity extends BaseClarityActivity implements ListView.OnItemClickListener,
         ServerListFragment.ServerConnectHandler, HumlaServiceProvider, DatabaseProvider,
@@ -997,10 +997,11 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                     MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(MumlaActivity.this);
                     builder.setTitle(getString(R.string.connectionRefused));
                     HumlaException error = current.getConnectionError();
-                    if (error != null && current.isReconnecting()) {
-                        builder.setMessage(error.getMessage() + "\n\n"
+                    DisconnectInfo info = DisconnectInfo.from(error, current.isReconnecting());
+                    if (info.kind == DisconnectInfo.Kind.RECONNECTING) {
+                        builder.setMessage(info.message + "\n\n"
                                 + getString(R.string.attempting_reconnect,
-                                error.getCause() != null ? error.getCause().getMessage() : "unknown"));
+                                info.detail != null ? info.detail : "unknown"));
                         builder.setPositiveButton(R.string.cancel_reconnect, (dialog, which) -> {
                             IMumlaService s = getService();
                             if (s != null) {
@@ -1008,16 +1009,12 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                                 s.markErrorShown();
                             }
                         });
-                    } else if (error != null &&
-                            error.getReason() == HumlaException.HumlaDisconnectReason.REJECT &&
-                            error.getReject() != null &&
-                            (error.getReject().getType() == Mumble.Reject.RejectType.WrongUserPW ||
-                                    error.getReject().getType() == Mumble.Reject.RejectType.WrongServerPW)) {
+                    } else if (info.kind == DisconnectInfo.Kind.WRONG_PASSWORD) {
                         final EditText passwordField = new EditText(this);
                         passwordField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
                         passwordField.setHint(R.string.password);
                         builder.setTitle(R.string.invalid_password);
-                        builder.setMessage(error.getMessage());
+                        builder.setMessage(info.message);
                         builder.setView(passwordField);
                         builder.setPositiveButton(R.string.reconnect, (dialog, which) -> {
                             IMumlaService s = getService();
@@ -1039,14 +1036,12 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                                 s.markErrorShown();
                             }
                         });
-                    } else if (error != null &&
-                            error.getReason() == HumlaException.HumlaDisconnectReason.USER_REMOVE) {
+                    } else if (info.kind == DisconnectInfo.Kind.KICKED) {
                         // Kicked, e.g. the same name logged in on another device. Auto-reconnect is
                         // off; reconnecting here is the user's choice (it takes the name back).
-                        Mumble.UserRemove removal = error.getUserRemove();
                         builder.setTitle(R.string.kicked_title);
-                        builder.setMessage(removal != null && !removal.getReason().isEmpty()
-                                ? removal.getReason() : error.getMessage());
+                        builder.setMessage(info.detail != null && !info.detail.isEmpty()
+                                ? info.detail : info.message);
                         builder.setPositiveButton(R.string.reconnect, (dialog, which) -> {
                             IMumlaService s = getService();
                             Server target = s != null ? s.getTargetServer() : null;
@@ -1064,7 +1059,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                             }
                         });
                     } else {
-                        String msg = error != null ? error.getMessage() : getString(R.string.unknown);
+                        String msg = error != null ? info.message : getString(R.string.unknown);
                         builder.setMessage(msg);
                         builder.setPositiveButton(android.R.string.ok, (dialog, which) -> {
                             IMumlaService s = getService();

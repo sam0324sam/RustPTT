@@ -24,12 +24,10 @@ import android.view.View;
 import androidx.appcompat.widget.PopupMenu;
 
 import se.lublin.humla.IHumlaService;
-import se.lublin.humla.IHumlaSession;
 import se.lublin.humla.model.IChannel;
-import se.lublin.humla.model.IUser;
-import se.lublin.humla.util.HumlaDisconnectedException;
 import se.lublin.humla.util.HumlaObserver;
 import se.lublin.humla.util.IHumlaObserver;
+import se.lublin.mumla.service.SessionGateway;
 
 /**
  * Encapsulates a menu requiring permissions.
@@ -78,33 +76,15 @@ public class PermissionsPopupMenu implements PopupMenu.OnDismissListener {
     }
 
     private int getPermissions() {
-        if (!mService.isConnected()) {
-            return 0;
-        }
-        try {
-            IHumlaSession session = mService.HumlaSession();
-            int serverPerms = mChannel.getId() == 0 ? session.getPermissions()
-                                                    : mChannel.getPermissions();
-            IUser self = session.getSessionUser();
-            int selfUserId = self != null ? self.getUserId() : -1;
-            return ChannelAdmin.effectivePermissions(serverPerms, selfUserId);
-        } catch (HumlaDisconnectedException | IllegalStateException e) {
-            return 0;
-        }
+        return SessionGateway.of(mService).effectivePermissions(mChannel);
     }
 
     public void show() {
         mService.registerObserver(mPermissionsObserver);
         if (getPermissions() == 0) {
-            // onMenuPrepare will be called once more once permissions have loaded.
-            if (mService.isConnected()) {
-                try {
-                    mService.HumlaSession().requestPermissions(mChannel.getId());
-                } catch (HumlaDisconnectedException | IllegalStateException e) {
-                    // Disconnected between the check and the call; the menu shows without
-                    // admin items, same as getPermissions() returning 0.
-                }
-            }
+            // onMenuPrepare will be called once more once permissions have loaded. When
+            // disconnected the menu shows without admin items.
+            SessionGateway.of(mService).requestPermissions(mChannel.getId());
         } else {
             mPrepareListener.onMenuPrepare(mMenu.getMenu(), getPermissions());
         }

@@ -45,10 +45,8 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import se.lublin.humla.IHumlaService;
-import se.lublin.humla.IHumlaSession;
 import se.lublin.humla.model.IChannel;
 import se.lublin.humla.model.IUser;
-import se.lublin.humla.util.HumlaDisconnectedException;
 import se.lublin.humla.util.HumlaException;
 import se.lublin.humla.util.HumlaObserver;
 import se.lublin.humla.util.IHumlaObserver;
@@ -57,6 +55,7 @@ import se.lublin.mumla.Settings;
 import se.lublin.mumla.db.DatabaseProvider;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.HumlaServiceFragment;
+import se.lublin.mumla.service.SessionGateway;
 
 public class ChannelListFragment extends HumlaServiceFragment implements OnChannelClickListener, OnUserClickListener, SharedPreferences.OnSharedPreferenceChangeListener {
     private static final String TAG = ChannelListFragment.class.getName();
@@ -67,6 +66,15 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
     public static void markChannelJoinRequested(int channelId) {
         sPendingChannelJoinId = channelId;
         sPendingChannelJoinElapsedMs = SystemClock.elapsedRealtime();
+    }
+
+    /** Join button and channel menu: remember the request, then ask the server. */
+    static boolean requestJoin(IHumlaService service, int channelId) {
+        if (!SessionGateway.of(service).isConnected()) {
+            return false;
+        }
+        markChannelJoinRequested(channelId);
+        return SessionGateway.of(service).join(channelId);
     }
 
     private final IHumlaObserver mServiceObserver = new HumlaObserver() {
@@ -85,15 +93,12 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
             mChannelListAdapter.updateChannels();
             mChannelListAdapter.notifyDataSetChanged();
 
-            if (getService() == null || !getService().isConnected() || user == null || newChannel == null) {
+            if (user == null || newChannel == null) {
                 return;
             }
 
-            int selfSession;
-            try {
-                selfSession = getService().HumlaSession().getSessionId();
-            } catch (HumlaDisconnectedException | IllegalStateException e) {
-                Log.d(TAG, "exception in onUserJoinedChannel: " + e);
+            int selfSession = SessionGateway.of(getService()).selfSessionId();
+            if (selfSession == -1) {
                 return;
             }
 
@@ -302,16 +307,10 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
         }
 
         // No mute or deafen buttons: a radio never needs them, and a stray key press silenced PTT.
-        if (getService() != null && getService().isConnected()) {
-            try {
-                IHumlaSession session = getService().HumlaSession();
-                MenuItem bluetoothItem = menu.findItem(R.id.menu_bluetooth);
-                if (bluetoothItem != null) {
-                    bluetoothItem.setChecked(session.usingBluetoothSco());
-                }
-            } catch (HumlaDisconnectedException | IllegalStateException e) {
-                Log.d(TAG, "exception in onPrepareOptionsMenu: " + e);
-            }
+        MenuItem bluetoothItem = menu.findItem(R.id.menu_bluetooth);
+        if (bluetoothItem != null) {
+            SessionGateway.of(getService()).run(
+                    session -> bluetoothItem.setChecked(session.usingBluetoothSco()));
         }
     }
 
@@ -322,26 +321,22 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
 
     @Override
     public boolean onOptionsItemSelected(@NonNull MenuItem item) {
-        if (getService() == null || !getService().isConnected()) {
-            return super.onOptionsItemSelected(item);
-        }
-
-        try {
-            IHumlaSession session = getService().HumlaSession();
-            int itemId = item.getItemId();
-            if (itemId == R.id.menu_bluetooth) {
+        if (item.getItemId() == R.id.menu_bluetooth) {
+            SessionGateway gateway = SessionGateway.of(getService());
+            if (gateway.isConnected()) {
                 item.setChecked(!item.isChecked());
-                if (item.isChecked()) {
-                    session.enableBluetoothSco();
-                } else {
-                    session.disableBluetoothSco();
+                boolean on = item.isChecked();
+                if (gateway.run(session -> {
+                    if (on) {
+                        session.enableBluetoothSco();
+                    } else {
+                        session.disableBluetoothSco();
+                    }
+                })) {
+                    return true;
                 }
-                return true;
             }
-        } catch (HumlaDisconnectedException | IllegalStateException e) {
-            Log.d(TAG, "exception in onOptionsItemSelected: " + e);
         }
-
         return super.onOptionsItemSelected(item);
     }
 

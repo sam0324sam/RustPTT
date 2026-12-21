@@ -29,6 +29,16 @@ public final class ChannelAdmin {
         return selfUserId == SUPERUSER_ID ? Permissions.All : serverPerms;
     }
 
+    /**
+     * Our permissions in a channel: the root channel's come from the session (PermissionQuery
+     * on channel 0), others from the channel; SuperUser always has all of them.
+     */
+    public static int resolvePermissions(int channelId, int sessionPerms, int channelPerms,
+                                         int selfUserId) {
+        int serverPerms = channelId == 0 ? sessionPerms : channelPerms;
+        return effectivePermissions(serverPerms, selfUserId);
+    }
+
     public static boolean canMoveUser(int perms, boolean isSelf) {
         return !isSelf && (perms & Permissions.Move) != 0;
     }
