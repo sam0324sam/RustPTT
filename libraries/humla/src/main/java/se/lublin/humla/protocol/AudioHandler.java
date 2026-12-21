@@ -799,9 +799,13 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         releaseDeferredTone(false);
     }
 
-    /** Sends what waits in the voice send queue, if the transport can take it now. */
+    /**
+     * Sends what waits in the voice send queue, if the transport can take it now. Any thread:
+     * the flush itself runs on the TX thread, never on the caller's (a system callback thread
+     * must not do a possibly blocking TCP tunnel write).
+     */
     public void flushQueuedVoice() {
-        mSendQueue.flush();
+        txHandler().post(mSendQueue::flush);
     }
 
     /**
@@ -973,6 +977,18 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
      */
     public synchronized void shutdown() {
         mSendQueue.dropAll(); // ends its retries too
+        if (mInputMode instanceof ToggleInputMode) {
+            // The input mode outlives this handler: do not leave the next one armed or warm.
+            ToggleInputMode toggle = (ToggleInputMode) mInputMode;
+            synchronized (mToneDeferLock) {
+                mArmSeq.incrementAndGet();
+                toggle.setArmed(false);
+            }
+            toggle.setWarm(false);
+        }
+        mPress = null;
+        mMainHandler.removeCallbacks(mStartWarmMic);
+        mOutput.setRxActivityListener(null);
         mAaudioTxRunning = false;
         if (mAaudioTxThread != null) {
             mAaudioTxThread.interrupt();

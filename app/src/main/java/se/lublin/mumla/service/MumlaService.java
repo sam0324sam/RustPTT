@@ -204,6 +204,8 @@ public class MumlaService extends HumlaService implements
      * Output latency assumed by that estimate. Deliberately short: a gate that opens a few ms
      * early lets at most the tail of the beep into TX, while one that opens late would cut the
      * first word. Encoding starts at the gate's capture time whenever the decision arrives.
+     * This early bias is a deliberate trade-off that applies only without output timestamps;
+     * see PermitToneEndTracker.DEFAULT_OUTPUT_LATENCY_NANOS.
      */
     private static final long PERMIT_TONE_FALLBACK_LATENCY_MS = 10L;
     /**
@@ -236,6 +238,11 @@ public class MumlaService extends HumlaService implements
     private volatile boolean mLowBatteryLedActive = false;
     private volatile long mLedBusyUntilMs = 0L;
     private final Runnable mLedResyncRunnable = () -> updateHardwareLed(true);
+    /** Set once by onDestroy after its last LED write; no LED write or resync may follow. */
+    private volatile boolean mLedShutdown = false;
+    private final Object mLedLock = new Object();
+    /** Longest onDestroy waits for the PTT thread's final cleanup. */
+    private static final long PTT_CLEANUP_WAIT_MS = 1_000L;
     private final Runnable mTotRunnable = new Runnable() {
         @Override
         public void run() {
@@ -707,13 +714,20 @@ public class MumlaService extends HumlaService implements
             mHardwareKeyBridge.stop();
             mHardwareKeyBridge = null;
         }
-        runOnPtt(this::stopTalkingAndCleanup);
+        // The cleanup finishes (its LED writes included) before the final LED_OFF; if the PTT
+        // thread is stuck, mLedShutdown still keeps any later write off the LED.
+        runOnPttAndWait(this::stopTalkingAndCleanup, PTT_CLEANUP_WAIT_MS);
         if (mPttThread != null) {
-            // Runs the cleanup above first, then ends the thread (pending timers are dropped).
-            mPttThread.quitSafely();
+            mPttThread.quitSafely(); // pending PTT timers are dropped
         }
-        se.lublin.humla.audio.NativeAudio.setHardwareLedState(
-                se.lublin.humla.audio.NativeAudio.LED_OFF, true);
+        synchronized (mLedLock) {
+            mLedShutdown = true;
+            se.lublin.humla.audio.NativeAudio.setHardwareLedState(
+                    se.lublin.humla.audio.NativeAudio.LED_OFF, true);
+        }
+        if (mUiHandler != null) {
+            mUiHandler.removeCallbacks(mLedResyncRunnable);
+        }
         setProximitySensorOn(false);
 
         if (mBatteryMonitor != null) {
@@ -1189,6 +1203,33 @@ public class MumlaService extends HumlaService implements
         mPttHandler.postDelayed(mPttKeyPrewarmTimeout, PttKeyPrewarm.PREWARM_TIMEOUT_MS);
     }
 
+    /** Runs {@code r} on the PTT thread and waits for it, at most {@code timeoutMs}. */
+    private void runOnPttAndWait(Runnable r, long timeoutMs) {
+        Handler h = mPttHandler;
+        if (h == null || Looper.myLooper() == h.getLooper()) {
+            r.run();
+            return;
+        }
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        if (!h.post(() -> {
+            try {
+                r.run();
+            } finally {
+                done.countDown();
+            }
+        })) {
+            r.run(); // the thread has quit
+            return;
+        }
+        try {
+            if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                Log.w(TAG, "PTT cleanup did not finish within " + timeoutMs + " ms");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     /** Runs {@code r} on the PTT thread (inline if already there). */
     private void runOnPtt(Runnable r) {
         Handler h = mPttHandler;
@@ -1370,6 +1411,19 @@ public class MumlaService extends HumlaService implements
     }
 
     @Override
+    protected void onAudioHandlerRebuilt() {
+        runOnPtt(() -> {
+            if (!mPendingPermitTx && !isTalking()) {
+                return;
+            }
+            // The press's arm, tone and gate went with the old handler: end it cleanly
+            // instead of leaving it pending (no TX, LED on TX) until the key is released.
+            Log.w(TAG, "PTT cancelled: the audio handler was rebuilt during the press");
+            stopTalkingAndCleanup();
+        });
+    }
+
+    @Override
     protected void onPttMicFailed() {
         runOnPtt(() -> {
             if (!mPendingPermitTx) {
@@ -1495,7 +1549,12 @@ public class MumlaService extends HumlaService implements
         } else {
             state = se.lublin.humla.audio.NativeAudio.LED_IDLE_CONNECTED;
         }
-        se.lublin.humla.audio.NativeAudio.setHardwareLedState(state, force);
+        synchronized (mLedLock) {
+            if (mLedShutdown) {
+                return; // the service is gone: LED_OFF must stay
+            }
+            se.lublin.humla.audio.NativeAudio.setHardwareLedState(state, force);
+        }
     }
 
     private void triggerBusyLed() {
@@ -1505,7 +1564,7 @@ public class MumlaService extends HumlaService implements
     }
 
     private void scheduleHardwareLedResync(long delayMs) {
-        if (mUiHandler != null) {
+        if (mUiHandler != null && !mLedShutdown) {
             mUiHandler.removeCallbacks(mLedResyncRunnable);
             mUiHandler.postDelayed(mLedResyncRunnable, delayMs);
         }

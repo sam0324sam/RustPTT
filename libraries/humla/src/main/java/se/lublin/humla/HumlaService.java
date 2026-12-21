@@ -1055,7 +1055,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             throw new AssertionError("Attempted to instantiate audio handler when not connected!");
         }
 
-        if (mAudioHandler != null) {
+        boolean rebuilt = mAudioHandler != null;
+        if (rebuilt) {
             mConnection.removeTCPMessageHandler(mAudioHandler);
             mConnection.removeUDPMessageHandler(mAudioHandler);
             mAudioHandler.shutdown();
@@ -1072,6 +1073,16 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         } catch (NotSynchronizedException e) {
             throw new RuntimeException("Attempted to create audio handler when not synchronized!");
         }
+        if (rebuilt) {
+            onAudioHandlerRebuilt();
+        }
+    }
+
+    /**
+     * The audio handler was replaced (audio settings changed) while connected. A press in
+     * progress belonged to the old one (its arm, tone and gate are gone) and must be ended.
+     */
+    protected void onAudioHandlerRebuilt() {
     }
 
     /**
@@ -1577,6 +1588,10 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         AudioHandler handler = mAudioHandler;
         if (handler != null) {
             handler.disarmTransmit();
+        } else {
+            // The handler is gone (disconnect, rebuild) but the input mode is shared with the
+            // next one: an arm left set would keep its mic, and the AudioIn wakelock, on.
+            mToggleInputMode.setArmed(false);
         }
     }
 
