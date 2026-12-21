@@ -39,6 +39,10 @@ const TONE_START_LOW_MS: usize = 50;
 const TONE_START_HIGH_HZ: f32 = 1200.0;
 const TONE_START_HIGH_MS: usize = 50;
 const TONE_START_AMP: f32 = 0.11;
+// Local PTT permit tone: same rising 900 -> 1200 Hz pair as the RX start tone, but short, because
+// TX opens only once it has left the speaker and people start talking as the beep starts.
+const TONE_PERMIT_LOW_MS: usize = 25;
+const TONE_PERMIT_HIGH_MS: usize = 25;
 const TONE_END_HZ: f32 = 650.0;
 const TONE_END_MS: usize = 45;
 const TONE_END_AMP: f32 = 0.12;
@@ -195,11 +199,11 @@ impl RxToneGenerator {
         self.queue.clear();
         self.queue.push_back(ToneSegment::new(
             TONE_START_LOW_HZ,
-            TONE_START_LOW_MS,
+            TONE_PERMIT_LOW_MS,
             TONE_START_AMP,
         ));
         self.queue.push_back(
-            ToneSegment::new(TONE_START_HIGH_HZ, TONE_START_HIGH_MS, TONE_START_AMP)
+            ToneSegment::new(TONE_START_HIGH_HZ, TONE_PERMIT_HIGH_MS, TONE_START_AMP)
                 .ending_permit_tone(),
         );
         self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
@@ -1344,9 +1348,9 @@ mod tests {
             start_chunks += 1;
             assert!(start_chunks < 20);
         }
-        // 100ms dual tone (5 chunks) + 100ms drain tail (5 chunks) = 10 chunks
-        assert_eq!(start_chunks, 10);
-        assert_eq!(nonzero_chunks, 5);
+        // 50 ms permit tone + 100 ms drain tail = 150 ms -> 8 chunks of 20 ms, 3 of them audible
+        assert_eq!(start_chunks, 8);
+        assert_eq!(nonzero_chunks, 3);
 
         mixer.play_local_end_tone();
         let mut end_chunks = 0;
@@ -1381,13 +1385,38 @@ mod tests {
             chunk += 1;
             assert!(chunk < 20);
         }
-        // 50 ms + 50 ms = 4800 samples: the last tone sample is the last sample of chunk 4.
-        assert_eq!(found, vec![(4, 960)]);
+        // 25 ms + 25 ms = 2400 samples: the last tone sample is sample 480 of chunk 2.
+        assert_eq!(found, vec![(2, 480)]);
+    }
+
+    #[test]
+    fn permit_tone_is_short_rising_and_click_free() {
+        let mut mixer = RxMixerEngine::new(960);
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        mixer.play_local_start_tone();
+        let mut pcm = Vec::new();
+        while mixer.mix_next_frame(&mut out, &mut events) {
+            pcm.extend_from_slice(&out);
+        }
+        let last_audible = pcm.iter().rposition(|&s| s != 0).unwrap();
+        assert!(last_audible < 2400, "tone must end within 50 ms, ended at {last_audible}");
+        assert!(last_audible > 2300);
+        // 5 ms raised-cosine ramps: the first and last samples of each half start near zero.
+        let peak = f32::from(i16::MAX) * TONE_START_AMP;
+        for &edge in &[0usize, 1199, 1200, 2399] {
+            assert!(f32::from(pcm[edge].unsigned_abs()) < peak * 0.05, "click at {edge}");
+        }
+        // Rising: count zero crossings in each 25 ms half (900 Hz ~ 45, 1200 Hz ~ 60).
+        let crossings = |s: &[i16]| s.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
+        let low = crossings(&pcm[240..960]);
+        let high = crossings(&pcm[1440..2160]);
+        assert!(high > low, "expected a rising pair, got {low} then {high} crossings");
     }
 
     #[test]
     fn permit_tone_end_offset_points_inside_a_chunk() {
-        // 441-sample chunks put the 4800th sample at offset 4800 - 10 * 441 = 390 of chunk 10.
+        // 441-sample chunks put the 2400th sample at offset 2400 - 5 * 441 = 195 of chunk 5.
         let mut mixer = RxMixerEngine::new(441);
         mixer.requested_samples = 441;
         let mut out = [0i16; 441];
@@ -1402,7 +1431,7 @@ mod tests {
             chunk += 1;
             assert!(chunk < 40);
         }
-        assert_eq!(found, vec![(10, 390)]);
+        assert_eq!(found, vec![(5, 195)]);
     }
 
     #[test]

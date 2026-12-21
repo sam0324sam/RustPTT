@@ -58,8 +58,9 @@ public class PttSoundManager {
 
     public synchronized void playPermitTone() {
         if (mReleased) return;
-        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_START, 280L)) return;
-        playAuxSamples(generateDualTone(900, 50, 1200, 50, FALLBACK_AMPLITUDE));
+        // Same short 25 + 25 ms rising pair as the native permit tone (rx_mixer.rs).
+        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_START, 230L)) return;
+        playAuxSamples(generateDualTone(900, 25, 1200, 25, FALLBACK_AMPLITUDE));
     }
 
     public synchronized void playBusyTone() {

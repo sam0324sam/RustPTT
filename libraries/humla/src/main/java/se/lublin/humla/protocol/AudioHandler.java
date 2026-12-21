@@ -26,7 +26,6 @@ import android.os.Looper;
 import android.util.Log;
 
 import java.util.Arrays;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import se.lublin.humla.R;
@@ -115,24 +114,38 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     /** Record thread only: drops PTT frames captured before the permit tone ended. */
     private final TxFrameGate mTxGate = new TxFrameGate();
     /**
-     * A granted press's permit tone waits for the mic to start; see {@link #armTransmit}.
-     * Whoever clears it first (record thread, fallback timer, disarm) decides.
+     * While an armed press's mic start is in flight, local tones wait for it (see
+     * {@link #armTransmit}): {@link #TONE_DEFER_OFF} when tones play at once,
+     * {@link #TONE_DEFER_NOTHING} while waiting with nothing to play, else the tone to play
+     * once the mic has started. Guarded by {@link #mToneDeferLock}.
      */
-    private final AtomicBoolean mPermitTonePending = new AtomicBoolean(false);
+    private int mDeferredTone = TONE_DEFER_OFF;
+    private static final int TONE_DEFER_OFF = -1;
+    private static final int TONE_DEFER_NOTHING = 0;
+    private final Object mToneDeferLock = new Object();
     /**
-     * Longest the permit tone waits for the record thread to start the mic. AudioRecord start
-     * returns in about 10 ms on the G393; past this the tone plays anyway.
+     * The mic is armed only once the primed output is playing, so the speaker path takes the
+     * HAL lock first: when the mic won that race the beep came 60-80 ms later. Past this, the
+     * mic is armed anyway.
      */
-    private static final long PERMIT_TONE_MAX_DEFER_MS = 60L;
+    private static final long ARM_AFTER_PRIME_MAX_MS = 30L;
+    /** Bumped by every arm and disarm, so a late arm callback cannot re-arm a released press. */
+    private final AtomicLong mArmSeq = new AtomicLong();
+    /**
+     * Safety net only: longest the permit tone waits for the record thread to start the mic.
+     * On the G393 the policy's output invalidation waits for the HAL lock, which the speaker
+     * path holds while it powers up (~55-75 ms), and AudioRecord.startRecording() returns 3-5 ms
+     * after it. A 60 ms timer raced that and lost the tone's first 20-45 ms on 3 of 5 presses.
+     */
+    private static final long PERMIT_TONE_MAX_DEFER_MS = 150L;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     /** Diagnostics: log the first captured frame of an armed press and the first packet sent. */
     private volatile boolean mLogFirstArmedFrame;
     private boolean mLogFirstPacket;
     private final Runnable mPermitToneFallback = () -> {
-        if (mPermitTonePending.compareAndSet(true, false)) {
+        if (releaseDeferredTone()) {
             Log.w("MumlaPttDiag", "mic did not start within " + PERMIT_TONE_MAX_DEFER_MS
-                    + " ms; playing the permit tone anyway");
-            playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
+                    + " ms; playing the waiting tone anyway");
         }
     };
     private volatile long mNativeAaudioInputHandle = 0L;
@@ -404,8 +417,41 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         return mOutput.getNativeRxHandle();
     }
 
+    /**
+     * Plays a native local tone, or, while an armed press's mic start is in flight, keeps it
+     * until the mic has started (a newer tone replaces a waiting one; STOP drops it).
+     */
     public boolean playNativeLocalTone(int toneType) {
+        synchronized (mToneDeferLock) {
+            if (mDeferredTone != TONE_DEFER_OFF && mOutput.getNativeRxHandle() != 0L) {
+                mDeferredTone = toneType == NativeAudio.RX_LOCAL_TONE_STOP
+                        ? TONE_DEFER_NOTHING : toneType;
+                if (toneType != NativeAudio.RX_LOCAL_TONE_STOP) {
+                    return true;
+                }
+            }
+        }
         return mOutput.playNativeLocalTone(toneType);
+    }
+
+    /** Ends the tone deferral and plays the waiting tone, if any. @return true if one was waiting */
+    private boolean releaseDeferredTone() {
+        int tone;
+        synchronized (mToneDeferLock) {
+            tone = mDeferredTone;
+            mDeferredTone = TONE_DEFER_OFF;
+        }
+        mMainHandler.removeCallbacks(mPermitToneFallback);
+        if (tone > TONE_DEFER_NOTHING) {
+            mOutput.playNativeLocalTone(tone);
+        }
+        return tone != TONE_DEFER_OFF;
+    }
+
+    private boolean isToneDeferred() {
+        synchronized (mToneDeferLock) {
+            return mDeferredTone != TONE_DEFER_OFF;
+        }
     }
 
     /** {@link #armTransmit} result: the mic pre-warms and frames wait for the TX gate. */
@@ -423,7 +469,10 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
      * start and stop invalidates all output streams, which kills our AudioTrack and drops
      * whatever it had buffered. So when the mic must start, the output is started first
      * (empty, to claim the HAL ahead of the mic) and the tone is queued only once AudioRecord
-     * has started; the tone then goes into the re-created track and plays whole.
+     * has started. The invalidation itself happens only once the speaker path has powered up
+     * (it waits for the HAL lock), so startRecording() returning is the earliest safe moment and
+     * costs the beep nothing: the speaker could not play it any sooner. The tone then goes into
+     * the re-created track and plays whole.
      *
      * <p>Without the native mixer nothing is armed, so the caller's Java tone keeps the old
      * fixed guard.
@@ -442,38 +491,64 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
             return ARM_NATIVE_TONE;
         }
-        mMainHandler.removeCallbacks(mPermitToneFallback);
+        releaseDeferredTone();
         // A mic that is still capturing (pressed again within the idle window) causes no
         // invalidation, so the tone can play at once.
-        if (!mInput.isCaptureLive() && mOutput.primeForPermitTone()) {
-            mPermitTonePending.set(true);
+        final ToggleInputMode toggle = (ToggleInputMode) mInputMode;
+        final long seq = mArmSeq.incrementAndGet();
+        final Runnable armMic = () -> {
+            // Under the lock disarmTransmit() takes, so a late callback can never leave the mic
+            // armed (that would keep it on) after the press was released.
+            synchronized (mToneDeferLock) {
+                if (mArmSeq.get() == seq && !toggle.isArmed()) {
+                    toggle.setArmed(true);
+                }
+            }
+        };
+        boolean defer = !mInput.isCaptureLive() && mOutput.primeForPermitTone(armMic);
+        if (defer) {
+            synchronized (mToneDeferLock) {
+                mDeferredTone = NativeAudio.RX_LOCAL_TONE_START;
+            }
             mMainHandler.postDelayed(mPermitToneFallback, PERMIT_TONE_MAX_DEFER_MS);
         } else {
-            mPermitTonePending.set(false);
             playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
         }
         Log.i("MumlaPttDiag", "armed: mic pre-warm, permit tone "
-                + (mPermitTonePending.get() ? "waits for the mic" : "now"));
+                + (defer ? "waits for the mic" : "now"));
         mLogFirstArmedFrame = true;
-        ((ToggleInputMode) mInputMode).setArmed(true);
+        if (defer) {
+            mMainHandler.postDelayed(armMic, ARM_AFTER_PRIME_MAX_MS);
+        } else {
+            armMic.run();
+        }
         return ARM_GATED | ARM_NATIVE_TONE;
     }
 
-    /** Ends {@link #armTransmit}: the mic may suspend again and a waiting permit tone is dropped. */
+    /**
+     * Ends {@link #armTransmit}: the mic may suspend again and a permit tone still waiting for
+     * the mic is dropped. A mic start already in flight still invalidates the output, so tones
+     * played from now on (the release tone of a quick tap) keep waiting for it.
+     */
     public void disarmTransmit() {
-        mPermitTonePending.set(false);
-        mMainHandler.removeCallbacks(mPermitToneFallback);
-        if (mInputMode instanceof ToggleInputMode) {
-            ((ToggleInputMode) mInputMode).setArmed(false);
+        synchronized (mToneDeferLock) {
+            mArmSeq.incrementAndGet();
+            if (mDeferredTone == NativeAudio.RX_LOCAL_TONE_START) {
+                mDeferredTone = TONE_DEFER_NOTHING;
+            }
+            if (mInputMode instanceof ToggleInputMode) {
+                ((ToggleInputMode) mInputMode).setArmed(false);
+            }
         }
     }
 
-    /** Record thread: the mic is capturing, so the permit tone can no longer be cut by it. */
+    /**
+     * Record thread: the mic is capturing (or will not start after all), so a waiting tone can
+     * no longer be cut by its invalidation.
+     */
     private void onCaptureLive() {
-        if (mPermitTonePending.compareAndSet(true, false)) {
-            mMainHandler.removeCallbacks(mPermitToneFallback);
-            playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
-            Log.i("MumlaPttDiag", "mic live; permit tone queued");
+        if (releaseDeferredTone()) {
+            Log.i("MumlaPttDiag", "mic live; waiting tone queued");
         }
     }
 
@@ -756,7 +831,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         boolean talkOn = mInputMode.shouldTransmit(frame, frameSize) && !mMuted;
         boolean talking = talkOn;
         if (toggle != null) {
-            if (mPermitTonePending.get()) {
+            if (isToneDeferred()) {
                 onCaptureLive();
             }
             if (mLogFirstArmedFrame && toggle.isArmed()) {
@@ -862,8 +937,10 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                         toggle.waitForInputOrArmed();
                         if (mInput.isRecording() && (toggle.isTalkingOn() || toggle.isArmed())) {
                             mInput.resumeHardwareCapture();
-                            onCaptureLive();
                         }
+                        // Mic started, or disarmed before it could start: either way no
+                        // invalidation is coming, so a waiting tone can play.
+                        onCaptureLive();
                     }
                 }
             } else {

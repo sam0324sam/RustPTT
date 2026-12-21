@@ -21,6 +21,16 @@ public class PermitToneEndTrackerTest {
     }
 
     @Test
+    public void shortPermitToneEndingInsideAChunkIsTimedToTheSample() {
+        PermitToneEndTracker tracker = new PermitToneEndTracker();
+        // 50 ms tone, written right after play(): ends 480 frames into the third 960-frame chunk.
+        tracker.onToneEndWritten(2 * 960L + 480L);
+        // Frame 0 was presented at t=2000 ms.
+        long at = tracker.resolve(true, 1L, 2_000 * MS, 0L, 1_990 * MS, RATE, false);
+        assertEquals(2_050 * MS, at, MS / 10);
+    }
+
+    @Test
     public void waitsWhileNeitherTimestampNorHeadKnowsTheEnd() {
         PermitToneEndTracker tracker = new PermitToneEndTracker();
         tracker.onToneEndWritten(4_800L);

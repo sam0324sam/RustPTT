@@ -100,6 +100,8 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
     /** Silent frames written to a stopped track to make it re-create itself; see refreshIdleTrack. */
     private static final int TRACK_REFRESH_FRAMES = 48;
     private volatile long mPrimeUntilNanos = 0L;
+    /** Run once on the playback thread when the primed track is playing; see primeForPermitTone. */
+    private volatile Runnable mOnPrimed;
     private volatile boolean mTrackRefreshRequested = false;
     /** Offset of the permit tone's end in the chunk just mixed, or -1; playback thread only. */
     private int mPermitToneEndOffset = -1;
@@ -492,6 +494,7 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                     lastHead = 0L;
                     lastHeadNs = System.nanoTime();
                 }
+                runOnPrimed();
                 if (mPermitToneEndOffset >= 0) {
                     mPermitToneEnd.onToneEndWritten(framesWritten + mPermitToneEndOffset);
                 }
@@ -539,6 +542,7 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                         lastHead = 0L;
                         lastHeadNs = System.nanoTime();
                     }
+                    runOnPrimed();
                     NativeAudio.rxMixerWaitForAudio(handle, Math.max(1L, primeLeftNs / 1_000_000L));
                     continue;
                 }
@@ -579,6 +583,14 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                     + written + " frames)");
         } catch (Exception e) {
             Log.w(TAG, "Idle AudioTrack refresh failed", e);
+        }
+    }
+
+    private void runOnPrimed() {
+        Runnable onPrimed = mOnPrimed;
+        if (onPrimed != null) {
+            mOnPrimed = null;
+            onPrimed.run();
         }
     }
 
@@ -649,13 +661,16 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
      * mic, and keeps it playing for {@link #PRIME_HOLD_NANOS} while the permit tone is queued.
      * Only the native-mixer AudioTrack path supports this.
      *
+     * @param onPrimed runs on the playback thread once the track is playing (not if this
+     *                 returns false)
      * @return false if there is nothing to prime (AAudio output, no native mixer)
      */
-    public boolean primeForPermitTone() {
+    public boolean primeForPermitTone(Runnable onPrimed) {
         long handle = mNativeRxHandle;
         if (handle == 0L || mNativeAaudioHandle != 0L || mAudioTrack == null || !mRunning) {
             return false;
         }
+        mOnPrimed = onPrimed;
         mPrimeUntilNanos = System.nanoTime() + PRIME_HOLD_NANOS;
         NativeAudio.rxMixerNotifyAudio(handle);
         return true;

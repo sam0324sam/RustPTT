@@ -168,9 +168,12 @@ public class MumlaService extends HumlaService implements
 
     // Time-Out Timer (TOT 60s)
     private static final long TOT_TIMEOUT_MS = 60000;
-    // Guard so the transmitter's own 100ms 900->1200Hz permit tone finishes cleanly before TX
-    // starts; used when the tone cannot report its end (Java fallback tone, AAudio TX path).
-    private static final long PERMIT_TONE_MIC_GUARD_MS = 145L;
+    // Guard so the transmitter's own 50 ms 900->1200 Hz permit tone finishes cleanly before TX
+    // starts (tone + the same 45 ms margin the old 100 ms tone had); used when the tone cannot
+    // report its end (Java fallback tone, AAudio TX path).
+    private static final long PERMIT_TONE_MIC_GUARD_MS = 95L;
+    /** Local-sound guard for the native permit tone: 50 ms tone + 100 ms drain tail + margin. */
+    private static final long PERMIT_TONE_LOCAL_SOUND_MS = 230L;
     /**
      * With a pre-warmed mic the TX gate opens when the native permit tone leaves the speaker
      * (onPermitToneAcousticEnd); if that report never comes, it opens this long after the grant.
@@ -221,8 +224,10 @@ public class MumlaService extends HumlaService implements
             return;
         }
         long gateNanos = mPermitGateNanos != 0L ? mPermitGateNanos : System.nanoTime();
+        long nowNanos = System.nanoTime();
         Log.i("MumlaPttDiag", "TX gate opens " + (gateNanos - mPermitGrantNanos) / 1_000_000L
-                + " ms after the grant (" + (mPermitGateNanos != 0L ? "tone end" : "timer") + ")");
+                + " ms after the grant (" + (mPermitGateNanos != 0L ? "tone end" : "timer")
+                + ", talk-on " + (nowNanos - mPermitGrantNanos) / 1_000_000L + " ms after the grant)");
         openTxGate(gateNanos);
         if (!mPttWatchdogHeld) {
             mPttWatchdogHeld = true;
@@ -1196,7 +1201,7 @@ public class MumlaService extends HumlaService implements
         boolean playedNative = (arm & AudioHandler.ARM_NATIVE_TONE) != 0;
         boolean gated = (arm & AudioHandler.ARM_GATED) != 0;
         if (playedNative) {
-            markLocalSoundPlaying(280L);
+            markLocalSoundPlaying(PERMIT_TONE_LOCAL_SOUND_MS);
         } else if (mPttSoundManager != null) {
             mPttSoundManager.playPermitTone();
         }
@@ -1230,8 +1235,10 @@ public class MumlaService extends HumlaService implements
             }
             mPermitGateNanos = gateNanos;
             mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
-            // uptimeMillis and System.nanoTime() both read CLOCK_MONOTONIC.
-            mUiHandler.postAtTime(mDelayedPermitTxRunnable, gateNanos / 1_000_000L);
+            // Talk-on now with the gate time in the future: the record thread drops frames captured
+            // before the gate by their capture time, so a busy main thread can never eat speech
+            // captured just after it (as waiting here until the gate time could).
+            mDelayedPermitTxRunnable.run();
         });
     }
 

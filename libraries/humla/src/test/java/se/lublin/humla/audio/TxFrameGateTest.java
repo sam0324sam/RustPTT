@@ -28,6 +28,24 @@ public class TxFrameGateTest {
     }
 
     @Test
+    public void talkOnAheadOfTheToneEndDropsExactlyThePreGateFrames() {
+        // The service turns talk on as soon as the tone's end is known, up to ~130 ms before
+        // the gate (80 ms track buffer + output latency + tail); the safety net must not open
+        // the gate early in that window.
+        TxFrameGate gate = new TxFrameGate();
+        long gateAt = 1_130 * MS;
+        long t = 1_000 * MS;
+        int dropped = 0;
+        while (t < gateAt) {
+            assertFalse(gate.admit(true, gateAt, t));
+            dropped++;
+            t += 10 * MS;
+        }
+        assertTrue(dropped < TxFrameGate.MAX_PRE_GATE_DROPS);
+        assertTrue(gate.admit(true, gateAt, t));
+    }
+
+    @Test
     public void onceOpenAnOlderLookingFrameDoesNotCutSpeech() {
         TxFrameGate gate = new TxFrameGate();
         long gateAt = 120 * MS;
