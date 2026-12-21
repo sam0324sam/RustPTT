@@ -85,7 +85,7 @@ import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
 import se.lublin.mumla.map.MapFragment;
 import se.lublin.mumla.preference.SettingsActivity;
-import se.lublin.mumla.servers.FavouriteServerListFragment;
+import se.lublin.mumla.servers.ServerListFragment;
 import se.lublin.mumla.servers.ServerEditFragment;
 import se.lublin.mumla.service.DeviceRole;
 import se.lublin.mumla.service.IMumlaService;
@@ -100,7 +100,7 @@ import se.lublin.mumla.util.ServerConfigFileManager;
 import se.lublin.mumla.location.LocationPermissions;
 
 public class MumlaActivity extends BaseClarityActivity implements ListView.OnItemClickListener,
-        FavouriteServerListFragment.ServerConnectHandler, HumlaServiceProvider, DatabaseProvider,
+        ServerListFragment.ServerConnectHandler, HumlaServiceProvider, DatabaseProvider,
         DrawerAdapter.DrawerDataProvider, ServerEditFragment.ServerEditListener {
     private static final String TAG = MumlaActivity.class.getName();
 
@@ -501,8 +501,8 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                             mService.disconnect();
                         }
                         Fragment current = getSupportFragmentManager().findFragmentById(R.id.content_frame);
-                        if (current instanceof FavouriteServerListFragment) {
-                            ((FavouriteServerListFragment) current).updateServers();
+                        if (current instanceof ServerListFragment) {
+                            ((ServerListFragment) current).updateServers();
                         }
                         checkAndAttemptAutoConnect();
                     });
@@ -784,12 +784,12 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 fragmentClass = ServerInfoFragment.class;
                 break;
             case DrawerAdapter.ITEM_PRESETS:
-                fragmentClass = FavouriteServerListFragment.class;
-                args.putInt(FavouriteServerListFragment.ARG_SOURCE, MumlaDatabase.SOURCE_PRESET);
+                fragmentClass = ServerListFragment.class;
+                args.putInt(ServerListFragment.ARG_SOURCE, MumlaDatabase.SOURCE_PRESET);
                 break;
             case DrawerAdapter.ITEM_FAVOURITES:
-                fragmentClass = FavouriteServerListFragment.class;
-                args.putInt(FavouriteServerListFragment.ARG_SOURCE, MumlaDatabase.SOURCE_MANUAL);
+                fragmentClass = ServerListFragment.class;
+                args.putInt(ServerListFragment.ARG_SOURCE, MumlaDatabase.SOURCE_MANUAL);
                 break;
             case DrawerAdapter.ITEM_SETTINGS:
                 Intent prefIntent = new Intent(this, SettingsActivity.class);

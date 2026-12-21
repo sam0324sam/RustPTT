@@ -356,7 +356,7 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
         }
         mChannelListAdapter = new ChannelListAdapter(getActivity(), getService(),
                 mDatabaseProvider.getDatabase(), getChildFragmentManager(),
-                isShowingPinnedChannels(), mSettings.shouldShowUserCount());
+                mSettings.shouldShowUserCount());
         mChannelListAdapter.setOnChannelClickListener(this);
         mChannelListAdapter.setOnUserClickListener(this);
         mChannelView.setAdapter(mChannelListAdapter);
@@ -387,10 +387,6 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
         if (userPosition >= 0) {
             mChannelView.scrollToPosition(userPosition);
         }
-    }
-
-    private boolean isShowingPinnedChannels() {
-        return getArguments() != null && getArguments().getBoolean("pinned");
     }
 
     @Override

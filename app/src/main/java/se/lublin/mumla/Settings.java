@@ -145,9 +145,6 @@ public class Settings {
     public static final String PREF_SHOW_USER_COUNT = "show_user_count";
     public static final boolean DEFAULT_SHOW_USER_COUNT = false;
 
-    public static final String PREF_START_UP_IN_PINNED_MODE = "startUpInPinnedMode";
-    public static final boolean DEFAULT_START_UP_IN_PINNED_MODE = false;
-
     public static final String PREF_LAST_SERVER = "lastServerId";
     public static final String PREF_AUTO_CONNECT_ON_START = "autoConnectOnStart";
     public static final String PREF_USER_DISCONNECTED = "userDisconnected";
@@ -204,11 +201,13 @@ public class Settings {
      * - the PTT sound switch (the permit and release tones are always on now) and the marker of
      *   its short-lived one-time reset;
      * - the client certificate choice and the first-run flag that only drove the certificate
-     *   prompt (identity is the server password and name now).
+     *   prompt (identity is the server password and name now);
+     * - the pinned-channels start-up mode (pinned channels were never shown).
      */
     static final String[] LEGACY_KEYS = {"hub" + "_url", "hub" + "_token",
             "ptt_sound", "ptt_sound_reset_v1",
-            "certificateId", "firstRun"};
+            "certificateId", "firstRun",
+            "startUpInPinnedMode"};
 
     /** Idempotent removal of retired settings from upgraded installs. */
     static void removeLegacyKeys(SharedPreferences prefs) {
@@ -400,10 +399,6 @@ public class Settings {
 
     public boolean shouldShowUserCount() {
         return preferences.getBoolean(PREF_SHOW_USER_COUNT, DEFAULT_SHOW_USER_COUNT);
-    }
-
-    public boolean shouldStartUpInPinnedMode() {
-        return preferences.getBoolean(PREF_START_UP_IN_PINNED_MODE, DEFAULT_START_UP_IN_PINNED_MODE);
     }
 
     public long getLastServer() {

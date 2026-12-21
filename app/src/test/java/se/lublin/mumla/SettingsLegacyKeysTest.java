@@ -100,6 +100,18 @@ public class SettingsLegacyKeysTest {
     }
 
     @Test
+    public void removesRetiredPinnedChannelsMode() {
+        Map<String, Object> data = new HashMap<>();
+        data.put("startUpInPinnedMode", true);
+        data.put("other", "keep");
+        int[] applies = {0};
+        Settings.removeLegacyKeys(fake(data, applies));
+        assertFalse(data.containsKey("startUpInPinnedMode"));
+        assertTrue(data.containsKey("other"));
+        assertEquals(1, applies[0]);
+    }
+
+    @Test
     public void idempotentAndNoWriteWhenAbsent() {
         Map<String, Object> data = new HashMap<>();
         data.put("other", "keep");

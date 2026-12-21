@@ -369,14 +369,6 @@ public class ChannelFragment extends HumlaServiceFragment implements SharedPrefe
     }
 
     /**
-     * @return true if the channel fragment is set to display only the user's pinned channels.
-     */
-    private boolean isShowingPinnedChannels() {
-        return getArguments() != null &&
-                getArguments().getBoolean("pinned");
-    }
-
-    /**
      * Configures the fragment in accordance with the user's interface preferences.
      */
     private void configureInput() {
@@ -480,7 +472,6 @@ public class ChannelFragment extends HumlaServiceFragment implements SharedPrefe
             switch (i) {
                 case 0:
                     fragment = new ChannelListFragment();
-                    args.putBoolean("pinned", isShowingPinnedChannels());
                     break;
                 case 1:
                     fragment = new ChannelChatFragment();

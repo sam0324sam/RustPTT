@@ -53,6 +53,8 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
             + "`" + SERVER_SOURCE + "` INTEGER NOT NULL DEFAULT 1"
             + ");";
 
+    // Pinned channels (never shown in this app). The table stays for OTA rollback; only the
+    // per-server cleanup in removeServer still touches it.
     public static final String TABLE_FAVOURITES = "favourites";
     public static final String FAVOURITES_ID = "_id";
     public static final String FAVOURITES_CHANNEL = "channel";
@@ -354,52 +356,6 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
             db.delete(TABLE_LOCAL_MUTE, LOCAL_MUTE_SERVER + "=?", idArg);
             db.delete(TABLE_LOCAL_IGNORE, LOCAL_IGNORE_SERVER + "=?", idArg);
         });
-    }
-
-    @Override
-    public List<Integer> getPinnedChannels(long serverId) {
-        List<Integer> favourites = new ArrayList<>();
-        try (Cursor c = getReadableDatabase().query(
-                TABLE_FAVOURITES,
-                new String[]{FAVOURITES_CHANNEL},
-                FAVOURITES_SERVER + "=?",
-                new String[]{String.valueOf(serverId)},
-                null,
-                null,
-                null)) {
-            while (c.moveToNext()) {
-                favourites.add(c.getInt(0));
-            }
-        }
-        return favourites;
-    }
-
-    @Override
-    public void addPinnedChannel(long serverId, int channelId) {
-        ContentValues contentValues = new ContentValues();
-        contentValues.put(FAVOURITES_CHANNEL, channelId);
-        contentValues.put(FAVOURITES_SERVER, serverId);
-        getWritableDatabase().insert(TABLE_FAVOURITES, null, contentValues);
-    }
-
-    @Override
-    public boolean isChannelPinned(long serverId, int channelId) {
-        try (Cursor c = getReadableDatabase().query(
-                TABLE_FAVOURITES,
-                new String[]{FAVOURITES_CHANNEL},
-                FAVOURITES_SERVER + "=? AND " + FAVOURITES_CHANNEL + "=?",
-                new String[]{String.valueOf(serverId), String.valueOf(channelId)},
-                null,
-                null,
-                null)) {
-            return c.moveToFirst();
-        }
-    }
-
-    @Override
-    public void removePinnedChannel(long serverId, int channelId) {
-        getWritableDatabase().delete(TABLE_FAVOURITES, "server = ? AND channel = ?",
-                new String[]{Long.toString(serverId), Integer.toString(channelId)});
     }
 
     @Override

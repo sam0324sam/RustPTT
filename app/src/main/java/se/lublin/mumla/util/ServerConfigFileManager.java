@@ -34,7 +34,7 @@ import se.lublin.mumla.db.MumlaDatabase;
 /**
  * Manages file-based server configuration (/sdcard/mumla_config.json).
  * Uses transactional Upsert/Diff synchronization so existing Server IDs (and therefore
- * pinned channels, access tokens, local mutes, and local ignores) are preserved across
+ * access tokens, local mutes, and local ignores) are preserved across
  * configuration updates.
  */
 public final class ServerConfigFileManager {
@@ -146,7 +146,7 @@ public final class ServerConfigFileManager {
     /**
      * Computes an Upsert/Diff sync plan that preserves existing {@link Server#getId()} values
      * wherever possible (matching first by host+port+username, then fallback by host+port)
-     * so pinned channels, tokens, local mutes, and ignores are never wiped on config edits.
+     * so tokens, local mutes, and ignores are never wiped on config edits.
      */
     @NonNull
     public static ServerSyncPlan computeSyncPlan(@Nullable List<Server> existing,

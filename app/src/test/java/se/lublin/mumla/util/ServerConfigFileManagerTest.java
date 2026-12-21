@@ -86,10 +86,6 @@ public class ServerConfigFileManagerTest {
 
         @Override public boolean isCommentSeen(String hash, byte[] commentHash) { return false; }
         @Override public void markCommentSeen(String hash, byte[] commentHash) {}
-        @Override public List<Integer> getPinnedChannels(long serverId) { return Collections.emptyList(); }
-        @Override public void addPinnedChannel(long serverId, int channelId) {}
-        @Override public void removePinnedChannel(long serverId, int channelId) {}
-        @Override public boolean isChannelPinned(long serverId, int channelId) { return false; }
         @Override public List<String> getAccessTokens(long serverId) { return Collections.emptyList(); }
         @Override public void addAccessToken(long serverId, String token) {}
         @Override public void removeAccessToken(long serverId, String token) {}

@@ -49,11 +49,6 @@ public interface MumlaDatabase {
     public boolean isCommentSeen(String hash, byte[] commentHash);
     public void markCommentSeen(String hash, byte[] commentHash);
 
-    public List<Integer> getPinnedChannels(long serverId);
-    public void addPinnedChannel(long serverId, int channelId);
-    public void removePinnedChannel(long serverId, int channelId);
-    public boolean isChannelPinned(long serverId, int channelId);
-
     public List<String> getAccessTokens(long serverId);
     public void addAccessToken(long serverId, String token);
     public void removeAccessToken(long serverId, String token);

@@ -49,8 +49,8 @@ import se.lublin.mumla.db.MumlaDatabase;
  * Displays a list of servers, and allows the user to connect and edit them.
  * @author morlunk
  */
-public class FavouriteServerListFragment extends Fragment implements OnItemClickListener, FavouriteServerAdapter.FavouriteServerAdapterMenuListener {
-    private static final String TAG = FavouriteServerListFragment.class.getName();
+public class ServerListFragment extends Fragment implements OnItemClickListener, FavouriteServerAdapter.FavouriteServerAdapterMenuListener {
+    private static final String TAG = ServerListFragment.class.getName();
 
     private ServerConnectHandler mConnectHandler;
     private DatabaseProvider mDatabaseProvider;

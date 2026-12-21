@@ -113,7 +113,7 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
     }
 
     public ChannelListAdapter(Context context, IHumlaService service, MumlaDatabase database,
-                              FragmentManager fragmentManager, boolean showPinnedOnly,
+                              FragmentManager fragmentManager,
                               boolean showChannelUserCount) throws RemoteException {
         setHasStableIds(true);
         mContext = context;
@@ -145,11 +145,7 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
         mDrawableTalkingOff = ContextCompat.getDrawable(context, R.drawable.outline_circle_talking_off);
 
         mRootChannels = new ArrayList<>();
-        if (showPinnedOnly && mService != null && mService.getTargetServer() != null) {
-            mRootChannels = mDatabase.getPinnedChannels(mService.getTargetServer().getId());
-        } else {
-            mRootChannels.add(0);
-        }
+        mRootChannels.add(0);
 
         // Use ArrayList for O(1) random access in onBindViewHolder / getItemId / getItemViewType
         mNodes = new ArrayList<>();
