@@ -207,6 +207,27 @@ public class Settings {
     private Settings(Context ctx) {
         preferences = PreferenceManager.getDefaultSharedPreferences(ctx);
         removeLegacyKeys(preferences);
+        resetPttSoundOnce(preferences);
+    }
+
+    /** Marks that {@link #resetPttSoundOnce} has run on this install. */
+    static final String PREF_PTT_SOUND_RESET_DONE = "ptt_sound_reset_v1";
+
+    /**
+     * One-time reset of the PTT sound setting to its default (on). The settings screen used to
+     * declare a default of false, so opening it stored ptt_sound=false on many devices; the switch
+     * had no effect then, so those devices still heard the permit tone. Now that the switch really
+     * gates the tones, clear that stored value once so they keep the tone. A later choice by the
+     * user is kept, because the marker stops this from running again.
+     */
+    static void resetPttSoundOnce(SharedPreferences prefs) {
+        if (prefs.contains(PREF_PTT_SOUND_RESET_DONE)) {
+            return;
+        }
+        prefs.edit()
+                .remove(PREF_PTT_SOUND)
+                .putBoolean(PREF_PTT_SOUND_RESET_DONE, true)
+                .apply();
     }
 
     /**
