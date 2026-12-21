@@ -98,7 +98,12 @@ public class PermissionsPopupMenu implements PopupMenu.OnDismissListener {
         if (getPermissions() == 0) {
             // onMenuPrepare will be called once more once permissions have loaded.
             if (mService.isConnected()) {
-                mService.HumlaSession().requestPermissions(mChannel.getId());
+                try {
+                    mService.HumlaSession().requestPermissions(mChannel.getId());
+                } catch (HumlaDisconnectedException | IllegalStateException e) {
+                    // Disconnected between the check and the call; the menu shows without
+                    // admin items, same as getPermissions() returning 0.
+                }
             }
         } else {
             mPrepareListener.onMenuPrepare(mMenu.getMenu(), getPermissions());
