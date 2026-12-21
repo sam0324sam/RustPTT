@@ -4,7 +4,6 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 
-import se.lublin.humla.protobuf.Mumble;
 
 /** Decides whether a member is online and whether a position is stale. */
 public final class PresenceRules {
@@ -22,15 +21,15 @@ public final class PresenceRules {
     public static boolean isOnline(LocationBook.Person p, long nowMs) {
         if (p.session() == 0) return false;
         long windowMs = DEFAULT_PRESENCE_MS;
-        if (p.health() != null && p.health().getHeartbeatS() > 0) {
-            windowMs = 2 * 1000L * p.health().getHeartbeatS();
+        if (p.health() != null && p.health().heartbeatS() > 0) {
+            windowMs = 2 * 1000L * p.health().heartbeatS();
         }
         return nowMs - p.lastSeenMs() <= windowMs;
     }
 
-    public static boolean isPositionStale(Mumble.RustpttFix f, long nowMs) {
+    public static boolean isPositionStale(LocationBook.Fix f, long nowMs) {
         if (f == null) return true;
-        return f.getSource() == SOURCE_LAST_KNOWN || nowMs - f.getTimeMs() > STALE_MS;
+        return f.source() == SOURCE_LAST_KNOWN || nowMs - f.timeMs() > STALE_MS;
     }
 
     public static Age age(long fixTimeMs, long nowMs, ZoneId zone) {

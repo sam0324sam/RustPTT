@@ -11,21 +11,19 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Collections;
 
-import se.lublin.humla.protobuf.Mumble;
-
 public class PresenceRulesTest {
     private static final long NOW = 1_800_000_000_000L;
 
     private static LocationBook.Person person(int session, long lastSeen, Integer heartbeat) {
-        Mumble.RustpttHealth health = null;
+        LocationBook.Health health = null;
         if (heartbeat != null) {
-            health = Mumble.RustpttHealth.newBuilder().setHeartbeatS(heartbeat).build();
+            health = new LocationBook.Health(null, null, null, 0, 0, 0, 0, 0, heartbeat);
         }
         return new LocationBook.Person("A", session, lastSeen, health, Collections.emptyList(), null);
     }
 
-    private static Mumble.RustpttFix fix(long timeMs, int source) {
-        return Mumble.RustpttFix.newBuilder().setTimeMs(timeMs).setSource(source).build();
+    private static LocationBook.Fix fix(long timeMs, int source) {
+        return new LocationBook.Fix(0L, timeMs, 0, 0, 0, source);
     }
 
     @Test

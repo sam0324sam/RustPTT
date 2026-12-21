@@ -12,8 +12,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
-import se.lublin.humla.protobuf.Mumble;
-
 public class MapDisplayTest {
     private static final ZoneId TAIPEI = ZoneId.of("Asia/Taipei");
 
@@ -21,8 +19,8 @@ public class MapDisplayTest {
         return ZonedDateTime.of(2026, 12, day, hour, minute, 0, 0, TAIPEI).toInstant().toEpochMilli();
     }
 
-    private static Mumble.RustpttFix fix(long timeMs) {
-        return Mumble.RustpttFix.newBuilder().setTimeMs(timeMs).build();
+    private static LocationBook.Fix fix(long timeMs) {
+        return new LocationBook.Fix(0L, timeMs, 0, 0, 0, 0);
     }
 
     @Test
@@ -50,12 +48,12 @@ public class MapDisplayTest {
     @Test
     public void todaysTrackKeepsOnlyLocalToday() {
         long now = at(19, 10, 0);
-        List<Mumble.RustpttFix> track = Arrays.asList(
+        List<LocationBook.Fix> track = Arrays.asList(
                 fix(at(18, 23, 59)), fix(at(19, 0, 0)), fix(at(19, 9, 30)));
-        List<Mumble.RustpttFix> today = MapDisplay.todaysTrack(track, now, TAIPEI);
+        List<LocationBook.Fix> today = MapDisplay.todaysTrack(track, now, TAIPEI);
         assertEquals(2, today.size());
-        assertEquals(at(19, 0, 0), today.get(0).getTimeMs());
-        assertEquals(at(19, 9, 30), today.get(1).getTimeMs());
+        assertEquals(at(19, 0, 0), today.get(0).timeMs());
+        assertEquals(at(19, 9, 30), today.get(1).timeMs());
     }
 
     @Test
@@ -73,7 +71,7 @@ public class MapDisplayTest {
 
     @Test
     public void accuracyIsDecimetresToMetres() {
-        assertEquals(12.5, MapDisplay.accuracyMeters(Mumble.RustpttFix.newBuilder().setAccDm(125).build()), 1e-9);
+        assertEquals(12.5, MapDisplay.accuracyMeters(new LocationBook.Fix(0L, 0L, 0, 0, 125, 0)), 1e-9);
     }
 
     @Test

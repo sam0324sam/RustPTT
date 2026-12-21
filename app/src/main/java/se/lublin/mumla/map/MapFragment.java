@@ -11,7 +11,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.DisplayMetrics;
-import android.util.Log;
 import android.util.TypedValue;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -29,18 +28,6 @@ import org.osmdroid.config.Configuration;
 import org.osmdroid.config.IConfigurationProvider;
 import org.osmdroid.tileprovider.MapTileProviderBase;
 import org.osmdroid.tileprovider.modules.IArchiveFile;
-import org.osmdroid.tileprovider.modules.MBTilesFileArchive;
-import org.osmdroid.tileprovider.modules.MapTileApproximater;
-import org.osmdroid.tileprovider.modules.MapTileDownloader;
-import org.osmdroid.tileprovider.modules.MapTileFileArchiveProvider;
-import org.osmdroid.tileprovider.modules.MapTileModuleProviderBase;
-import org.osmdroid.tileprovider.modules.MapTileSqlCacheProvider;
-import org.osmdroid.tileprovider.modules.NetworkAvailabliltyCheck;
-import org.osmdroid.tileprovider.modules.SqlTileWriter;
-import org.osmdroid.tileprovider.tilesource.ITileSource;
-import org.osmdroid.tileprovider.tilesource.TileSourcePolicy;
-import org.osmdroid.tileprovider.tilesource.XYTileSource;
-import org.osmdroid.tileprovider.util.SimpleRegisterReceiver;
 import org.osmdroid.util.BoundingBox;
 import org.osmdroid.util.GeoPoint;
 import org.osmdroid.views.CustomZoomButtonsController;
@@ -69,7 +56,6 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-import se.lublin.humla.protobuf.Mumble;
 import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.R;
 import se.lublin.mumla.location.LocationPermissions;
@@ -90,26 +76,6 @@ public class MapFragment extends Fragment {
     /** Zoom used when everyone is at (nearly) one spot; also the cap when fitting several people. */
     private static final double FIT_MAX_ZOOM = 15.0;
     private static final double SAME_SPOT_DEGREES = 0.001;
-
-    private static final int TILE_POLICY = TileSourcePolicy.FLAG_NO_BULK
-            | TileSourcePolicy.FLAG_NO_PREVENTIVE
-            | TileSourcePolicy.FLAG_USER_AGENT_MEANINGFUL;
-
-    /**
-     * MBTilesFileArchive ignores the tile source name, so these names only key the online cache.
-     * Rows in the archive are TMS order; MBTilesFileArchive flips them (2^z - 1 - y).
-     */
-    static final ITileSource TOPO_SOURCE = new XYTileSource("OpenTopoMap", 0, 17, 256, ".png",
-            new String[]{
-                    "https://a.tile.opentopomap.org/",
-                    "https://b.tile.opentopomap.org/",
-                    "https://c.tile.opentopomap.org/"},
-            "© OpenStreetMap contributors · OpenTopoMap (CC-BY-SA)",
-            new TileSourcePolicy(2, TILE_POLICY));
-    static final ITileSource SNOW_SOURCE = new XYTileSource("OpenSnowMapPistes", 0, 18, 256, ".png",
-            new String[]{"https://tiles.opensnowmap.org/pistes/"},
-            "© OpenStreetMap contributors · OpenSnowMap (CC-BY-SA)",
-            new TileSourcePolicy(2, TILE_POLICY));
 
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("M/d HH:mm", Locale.ROOT);
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
@@ -178,7 +144,7 @@ public class MapFragment extends Fragment {
         super.onViewCreated(view, savedInstanceState);
         mapView = view.findViewById(R.id.map_view);
         // Until the offline-aware providers are ready, the default provider fetches the right tiles.
-        mapView.setTileSource(TOPO_SOURCE);
+        mapView.setTileSource(TileProviderFactory.TOPO_SOURCE);
         mapView.setTilesScaledToDpi(true);
         mapView.setMultiTouchControls(true);
         mapView.getZoomController().setVisibility(CustomZoomButtonsController.Visibility.NEVER);
@@ -278,16 +244,17 @@ public class MapFragment extends Fragment {
         IO.execute(() -> {
             File external = app.getExternalFilesDir(null);
             File tilesDir = external != null ? new File(external, "tiles") : null;
-            IArchiveFile topo = openArchive(TileArchives.topo(tilesDir));
-            IArchiveFile snow = openArchive(TileArchives.snow(tilesDir));
+            IArchiveFile topo = TileProviderFactory.openArchive(TileArchives.topo(tilesDir));
+            IArchiveFile snow = TileProviderFactory.openArchive(TileArchives.snow(tilesDir));
             handler.post(() -> {
                 if (generation != viewGeneration || mapView == null) {
-                    closeArchive(topo);
-                    closeArchive(snow);
+                    TileProviderFactory.closeArchive(topo);
+                    TileProviderFactory.closeArchive(snow);
                     return;
                 }
-                mapView.setTileProvider(tileProvider(app, TOPO_SOURCE, topo));
-                MapTileProviderBase pistesProvider = tileProvider(app, SNOW_SOURCE, snow);
+                mapView.setTileProvider(TileProviderFactory.create(app, TileProviderFactory.TOPO_SOURCE, topo));
+                MapTileProviderBase pistesProvider =
+                        TileProviderFactory.create(app, TileProviderFactory.SNOW_SOURCE, snow);
                 // setTileProvider wires this only for the base layer; without it a piste tile
                 // that finishes loading would not show until something else redraws the map.
                 pistesProvider.getTileRequestCompleteHandlers().add(mapView.getTileRequestCompleteHandler());
@@ -298,46 +265,6 @@ public class MapFragment extends Fragment {
                 mapView.invalidate();
             });
         });
-    }
-
-    /** Offline archive first, then the online cache, then lower-zoom approximation, then download. */
-    private static MapTileProviderBase tileProvider(Context app, ITileSource source, @Nullable IArchiveFile archive) {
-        SimpleRegisterReceiver receiver = new SimpleRegisterReceiver(app);
-        List<MapTileModuleProviderBase> modules = new ArrayList<>();
-        MapTileApproximater approximater = new MapTileApproximater();
-        if (archive != null) {
-            MapTileFileArchiveProvider offline =
-                    new MapTileFileArchiveProvider(receiver, source, new IArchiveFile[]{archive});
-            modules.add(offline);
-            approximater.addProvider(offline);
-        }
-        MapTileSqlCacheProvider cache = new MapTileSqlCacheProvider(receiver, source);
-        modules.add(cache);
-        approximater.addProvider(cache);
-        modules.add(approximater);
-        NetworkAvailabliltyCheck network = new NetworkAvailabliltyCheck(app);
-        modules.add(new MapTileDownloader(source, new SqlTileWriter(), network));
-        return new DowngradeAwareTileProvider(source, receiver,
-                modules.toArray(new MapTileModuleProviderBase[0]), network);
-    }
-
-    /**
-     * Opened directly rather than through ArchiveFileFactory, which instantiates by reflection
-     * (a constructor R8 could strip).
-     */
-    @Nullable
-    private static IArchiveFile openArchive(@Nullable File file) {
-        if (file == null) return null;
-        try {
-            return MBTilesFileArchive.getDatabaseFileArchive(file);
-        } catch (Exception e) {
-            Log.w(TAG, "cannot open offline tiles " + file, e);
-            return null;
-        }
-    }
-
-    private static void closeArchive(@Nullable IArchiveFile archive) {
-        if (archive != null) archive.close();
     }
 
     // ---- Members ----
@@ -359,7 +286,7 @@ public class MapFragment extends Fragment {
         Set<String> present = new HashSet<>();
         List<GeoPoint> positions = new ArrayList<>();
         for (LocationBook.Person p : people) {
-            Mumble.RustpttFix fix = p.lastFix();
+            LocationBook.Fix fix = p.lastFix();
             if (fix == null) continue;
             present.add(p.name());
             PersonView pv = views.get(p.name());
@@ -395,7 +322,7 @@ public class MapFragment extends Fragment {
                     pv.accuracy.setPoints(Polygon.pointsAsCircle(at, radius));
                 }
                 List<GeoPoint> trackPoints = new ArrayList<>();
-                for (Mumble.RustpttFix f : MapDisplay.todaysTrack(p.track(), now, zone)) {
+                for (LocationBook.Fix f : MapDisplay.todaysTrack(p.track(), now, zone)) {
                     trackPoints.add(geoPoint(f));
                 }
                 pv.track.setPoints(trackPoints);
@@ -477,19 +404,19 @@ public class MapFragment extends Fragment {
         }
     }
 
-    private static GeoPoint geoPoint(Mumble.RustpttFix f) {
-        return new GeoPoint(MapDisplay.degrees(f.getLatE7()), MapDisplay.degrees(f.getLonE7()));
+    private static GeoPoint geoPoint(LocationBook.Fix f) {
+        return new GeoPoint(MapDisplay.degrees(f.latE7()), MapDisplay.degrees(f.lonE7()));
     }
 
     // ---- Text ----
 
     /** "Battery 80% · 3 minutes ago"; stale adds the clock time, offline adds "Offline". */
     private String snippet(LocationBook.Person p, boolean online, boolean stale, long now, ZoneId zone) {
-        Mumble.RustpttHealth h = p.health();
-        String battery = h != null && h.hasBatteryPct()
-                ? getString(R.string.map_battery_pct, h.getBatteryPct())
+        LocationBook.Health h = p.health();
+        String battery = h != null && h.batteryPct() != null
+                ? getString(R.string.map_battery_pct, h.batteryPct())
                 : getString(R.string.map_unknown);
-        String age = ageText(p.lastFix().getTimeMs(), now, zone, stale);
+        String age = ageText(p.lastFix().timeMs(), now, zone, stale);
         return getString(online ? R.string.map_snippet : R.string.map_snippet_offline, battery, age);
     }
 
@@ -541,27 +468,27 @@ public class MapFragment extends Fragment {
         StringBuilder sb = new StringBuilder();
         line(sb, R.string.map_detail_status,
                 getString(PresenceRules.isOnline(p, now) ? R.string.map_online : R.string.map_offline));
-        Mumble.RustpttHealth h = p.health();
+        LocationBook.Health h = p.health();
         if (h == null) {
             sb.append(getString(R.string.map_detail_no_health)).append('\n');
         } else {
-            line(sb, R.string.map_detail_battery, h.hasBatteryPct()
-                    ? getString(R.string.map_battery_pct, h.getBatteryPct()) : getString(R.string.map_unknown));
-            line(sb, R.string.map_detail_charging, h.hasCharging()
-                    ? getString(h.getCharging() ? R.string.map_yes : R.string.map_no) : getString(R.string.map_unknown));
-            line(sb, R.string.map_detail_transport, h.hasUsingUdp()
-                    ? (h.getUsingUdp() ? "UDP" : "TCP") : getString(R.string.map_unknown));
+            line(sb, R.string.map_detail_battery, h.batteryPct() != null
+                    ? getString(R.string.map_battery_pct, h.batteryPct()) : getString(R.string.map_unknown));
+            line(sb, R.string.map_detail_charging, h.charging() != null
+                    ? getString(h.charging() ? R.string.map_yes : R.string.map_no) : getString(R.string.map_unknown));
+            line(sb, R.string.map_detail_transport, h.usingUdp() != null
+                    ? (h.usingUdp() ? "UDP" : "TCP") : getString(R.string.map_unknown));
             line(sb, R.string.map_detail_rtt,
-                    getString(R.string.map_detail_rtt_value, millis(h.getTcpRttMs()), millis(h.getUdpRttMs())));
-            line(sb, R.string.map_detail_heartbeat, h.getHeartbeatS() > 0
-                    ? getString(R.string.map_detail_seconds, h.getHeartbeatS()) : getString(R.string.map_unknown));
+                    getString(R.string.map_detail_rtt_value, millis(h.tcpRttMs()), millis(h.udpRttMs())));
+            line(sb, R.string.map_detail_heartbeat, h.heartbeatS() > 0
+                    ? getString(R.string.map_detail_seconds, h.heartbeatS()) : getString(R.string.map_unknown));
         }
         line(sb, R.string.map_detail_last_seen,
                 p.lastSeenMs() > 0 ? when(p.lastSeenMs(), now, zone) : getString(R.string.map_unknown));
-        Mumble.RustpttFix f = p.lastFix();
-        line(sb, R.string.map_detail_fix_time, when(f.getTimeMs(), now, zone));
-        line(sb, R.string.map_detail_source, sourceName(f.getSource()));
-        line(sb, R.string.map_detail_accuracy, f.getAccDm() > 0
+        LocationBook.Fix f = p.lastFix();
+        line(sb, R.string.map_detail_fix_time, when(f.timeMs(), now, zone));
+        line(sb, R.string.map_detail_source, sourceName(f.source()));
+        line(sb, R.string.map_detail_accuracy, f.accDm() > 0
                 ? getString(R.string.map_detail_meters, Math.round(MapDisplay.accuracyMeters(f)))
                 : getString(R.string.map_unknown));
         new MaterialAlertDialogBuilder(requireContext())

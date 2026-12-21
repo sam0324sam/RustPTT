@@ -89,7 +89,7 @@ public class LocationBookTest {
         LocationBook.Person a = find(book, "A");
         assertEquals(5, a.track().size());
         for (int i = 1; i < a.track().size(); i++) {
-            assertTrue(a.track().get(i - 1).getTimeMs() < a.track().get(i).getTimeMs());
+            assertTrue(a.track().get(i - 1).timeMs() < a.track().get(i).timeMs());
         }
     }
 
@@ -121,11 +121,11 @@ public class LocationBookTest {
         book.apply(update(member("A").addTrack(fix(2, 200)).build()));
 
         LocationBook.Person a = find(book, "A");
-        assertEquals(100, a.track().get(0).getTimeMs());
-        assertEquals(200, a.track().get(1).getTimeMs());
-        assertEquals(300, a.track().get(2).getTimeMs());
+        assertEquals(100, a.track().get(0).timeMs());
+        assertEquals(200, a.track().get(1).timeMs());
+        assertEquals(300, a.track().get(2).timeMs());
         assertNotNull(a.lastFix());
-        assertEquals(300, a.lastFix().getTimeMs());
+        assertEquals(300, a.lastFix().timeMs());
     }
 
     @Test
@@ -139,7 +139,7 @@ public class LocationBookTest {
         LocationBook.Person a = find(book, "A");
         assertEquals(9, a.session());
         assertEquals(1, a.track().size());
-        assertEquals(285, a.health().getHeartbeatS());
+        assertEquals(285, a.health().heartbeatS());
         assertEquals(1000, a.lastSeenMs());
 
         assertTrue(book.apply(update(member("A").setSession(0).build())));
@@ -166,8 +166,8 @@ public class LocationBookTest {
 
         LocationBook.Person a = find(book, "A");
         assertEquals(LocationBook.MAX_TRACK, a.track().size());
-        assertEquals(20, a.track().get(0).getTimeMs());
-        assertEquals((LocationBook.MAX_TRACK + 1) * 10L, a.lastFix().getTimeMs());
+        assertEquals(20, a.track().get(0).timeMs());
+        assertEquals((LocationBook.MAX_TRACK + 1) * 10L, a.lastFix().timeMs());
     }
 
     @Test
@@ -181,5 +181,25 @@ public class LocationBookTest {
         }
         assertTrue(book.people().isEmpty());
         assertFalse(book.apply(Mumble.RustpttLocation.getDefaultInstance()));
+    }
+
+    @Test
+    public void protobufIsConvertedToAppRecords() {
+        LocationBook book = new LocationBook();
+        Mumble.RustpttFix proto = Mumble.RustpttFix.newBuilder().setSeq(4).setTimeMs(100)
+                .setLatE7(251234567).setLonE7(-1215000000).setAccDm(125).setSource(3).build();
+        Mumble.RustpttHealth health = Mumble.RustpttHealth.newBuilder()
+                .setCharging(false).setTcpRttMs(80).setHeartbeatS(285).build();
+        book.apply(update(member("A").addTrack(proto).setHealth(health).build()));
+
+        LocationBook.Person a = find(book, "A");
+        assertEquals(new LocationBook.Fix(4, 100, 251234567, -1215000000, 125, 3), a.lastFix());
+        assertNull(a.health().batteryPct());
+        assertEquals(Boolean.FALSE, a.health().charging());
+        assertNull(a.health().usingUdp());
+        assertEquals(80, a.health().tcpRttMs());
+        assertEquals(285, a.health().heartbeatS());
+
+        assertFalse(book.apply(update(member("A").setHealth(health).build())));
     }
 }

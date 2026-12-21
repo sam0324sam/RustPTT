@@ -13,26 +13,49 @@ import se.lublin.humla.protobuf.Mumble;
 
 /**
  * Everyone's latest state and track, merged from server SNAPSHOT and UPDATE messages.
- * A SNAPSHOT never replaces; it merges, because an UPDATE can arrive first.
+ * A SNAPSHOT never replaces; it merges, because an UPDATE can arrive first. Protobuf messages are
+ * converted to {@link Fix} and {@link Health} here, once; the map never sees them.
  */
 public final class LocationBook {
     public static final int MAX_TRACK = 2000;
 
     public record Person(String name, int session, long lastSeenMs,
-                         Mumble.RustpttHealth health /* nullable */,
-                         List<Mumble.RustpttFix> track /* ascending time_ms */,
-                         Mumble.RustpttFix lastFix /* newest time_ms, nullable */) { }
+                         Health health /* nullable */,
+                         List<Fix> track /* ascending timeMs */,
+                         Fix lastFix /* newest timeMs, nullable */) { }
 
-    private static final Comparator<Mumble.RustpttFix> BY_TIME =
-            Comparator.comparingLong(Mumble.RustpttFix::getTimeMs)
-                    .thenComparingLong(Mumble.RustpttFix::getSeq);
+    /**
+     * One position of a member. {@code latE7}/{@code lonE7}: WGS-84 degrees x 1e7; {@code accDm}:
+     * horizontal accuracy in decimetres (0 = unknown); {@code source}: 0 GPS, 1 coarse GPS,
+     * 2 last known, 3 Wi-Fi stationary.
+     */
+    public record Fix(long seq, long timeMs, int latE7, int lonE7, int accDm, int source) {
+        static Fix of(Mumble.RustpttFix f) {
+            return new Fix(f.getSeq(), f.getTimeMs(), f.getLatE7(), f.getLonE7(), f.getAccDm(), f.getSource());
+        }
+    }
+
+    /** A member's last health report. Null components were not reported. */
+    public record Health(Integer batteryPct, Boolean charging, Boolean usingUdp, int uptimeS, int pttLatencyMs,
+                         int tcpRttMs, int udpRttMs, int reconnects, int heartbeatS /* 0 = unknown */) {
+        static Health of(Mumble.RustpttHealth h) {
+            return new Health(h.hasBatteryPct() ? h.getBatteryPct() : null,
+                    h.hasCharging() ? h.getCharging() : null,
+                    h.hasUsingUdp() ? h.getUsingUdp() : null,
+                    h.getUptimeS(), h.getPttLatencyMs(), h.getTcpRttMs(), h.getUdpRttMs(), h.getReconnects(),
+                    h.getHeartbeatS());
+        }
+    }
+
+    private static final Comparator<Fix> BY_TIME =
+            Comparator.comparingLong(Fix::timeMs).thenComparingLong(Fix::seq);
 
     private static final class Entry {
         String name;
         int session;
         long lastSeenMs;
-        Mumble.RustpttHealth health;
-        final ArrayList<Mumble.RustpttFix> track = new ArrayList<>();
+        Health health;
+        final ArrayList<Fix> track = new ArrayList<>();
     }
 
     private final Map<String, Entry> entries = new HashMap<>();
@@ -92,9 +115,12 @@ public final class LocationBook {
             e.lastSeenMs = m.getLastSeenMs();
             changed = true;
         }
-        if (m.hasHealth() && !m.getHealth().equals(e.health)) {
-            e.health = m.getHealth();
-            changed = true;
+        if (m.hasHealth()) {
+            Health health = Health.of(m.getHealth());
+            if (!health.equals(e.health)) {
+                e.health = health;
+                changed = true;
+            }
         }
         if (mergeTrack(e, m.getTrackList())) changed = true;
         return changed;
@@ -102,7 +128,8 @@ public final class LocationBook {
 
     private static boolean mergeTrack(Entry e, List<Mumble.RustpttFix> incoming) {
         boolean added = false;
-        for (Mumble.RustpttFix f : incoming) {
+        for (Mumble.RustpttFix proto : incoming) {
+            Fix f = Fix.of(proto);
             int idx = Collections.binarySearch(e.track, f, BY_TIME);
             if (idx >= 0) continue;
             // Already full and older than everything kept: it would be dropped at once.
@@ -121,8 +148,8 @@ public final class LocationBook {
     public synchronized List<Person> people() {
         List<Person> out = new ArrayList<>(entries.size());
         for (Entry e : entries.values()) {
-            List<Mumble.RustpttFix> track = List.copyOf(e.track);
-            Mumble.RustpttFix last = track.isEmpty() ? null : track.get(track.size() - 1);
+            List<Fix> track = List.copyOf(e.track);
+            Fix last = track.isEmpty() ? null : track.get(track.size() - 1);
             out.add(new Person(e.name, e.session, e.lastSeenMs, e.health, track, last));
         }
         out.sort(Comparator.comparing(p -> p.name().toLowerCase(Locale.ROOT)));

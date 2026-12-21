@@ -6,7 +6,6 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 
-import se.lublin.humla.protobuf.Mumble;
 
 /** Pure display rules for the map screen: colours, today's track, units. */
 public final class MapDisplay {
@@ -38,11 +37,11 @@ public final class MapDisplay {
     }
 
     /** The fixes taken on the local calendar day of {@code nowMs}, in the original order. */
-    public static List<Mumble.RustpttFix> todaysTrack(List<Mumble.RustpttFix> track, long nowMs, ZoneId zone) {
+    public static List<LocationBook.Fix> todaysTrack(List<LocationBook.Fix> track, long nowMs, ZoneId zone) {
         LocalDate today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate();
-        List<Mumble.RustpttFix> out = new ArrayList<>();
-        for (Mumble.RustpttFix f : track) {
-            if (Instant.ofEpochMilli(f.getTimeMs()).atZone(zone).toLocalDate().equals(today)) {
+        List<LocationBook.Fix> out = new ArrayList<>();
+        for (LocationBook.Fix f : track) {
+            if (Instant.ofEpochMilli(f.timeMs()).atZone(zone).toLocalDate().equals(today)) {
                 out.add(f);
             }
         }
@@ -54,8 +53,8 @@ public final class MapDisplay {
         return remainingMs <= 0 ? 0 : (int) ((remainingMs + 999) / 1000);
     }
 
-    public static double accuracyMeters(Mumble.RustpttFix f) {
-        return f.getAccDm() / 10.0;
+    public static double accuracyMeters(LocationBook.Fix f) {
+        return f.accDm() / 10.0;
     }
 
     public static double degrees(int e7) {
