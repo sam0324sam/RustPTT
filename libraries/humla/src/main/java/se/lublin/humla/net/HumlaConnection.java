@@ -250,13 +250,8 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
         @Override
         public void messageCodecVersion(Mumble.CodecVersion msg) {
-            if (msg.hasOpus() && msg.getOpus()) {
-                mCodec = HumlaUDPMessageType.UDPVoiceOpus;
-            } else if (msg.hasBeta() && !msg.getPreferAlpha()) {
-                mCodec = HumlaUDPMessageType.UDPVoiceCELTBeta;
-            } else {
-                mCodec = HumlaUDPMessageType.UDPVoiceCELTAlpha;
-            }
+            // Opus-only client: RustPTT servers always use Opus (no CELT negotiation).
+            mCodec = HumlaUDPMessageType.UDPVoiceOpus;
         }
 
         @Override
@@ -1140,7 +1135,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             throw new IllegalArgumentException("Requested length " + length + " is longer than " +
                     "available data length " + data.length + "!");
         }
-        if (mServerVersion == 0x10202) applyLegacyCodecWorkaround(data);
         HumlaTCP tcp = mTCP;
         HumlaUDP udp = mUDP;
         if (!force && (shouldForceTCP() || !mTransport.isUsingUdp() || udp == null) && tcp != null) {
@@ -1179,12 +1173,12 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         }
 
         if (type == HumlaTCPMessageType.UDPTunnel) {
-            if (length >= 3 && ((data[0] >> 5) & 0x7) == 4) {
+            boolean opusVoice = isOpusVoicePacket(data, length);
+            if (opusVoice) {
                 onVoiceActivity(false);
             }
             long rxHandle = mPendingRxMixerHandle;
-            if (rxHandle != 0L && length >= 3 && ((data[0] >> 5) & 0x7) == 4
-                    && mServerVersion != 0x10202
+            if (rxHandle != 0L && opusVoice
                     && se.lublin.humla.audio.NativeAudio.rxMixerPushRawVoicePacket(rxHandle, data, length)) {
                 return;
             }
@@ -1254,8 +1248,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             return;
         }
         noteServerDataReceived();
-        if (mServerVersion == 0x10202) applyLegacyCodecWorkaround(data);
-        int dataType = (data[0] >> 5) & 0x7;
+        int dataType = udpMessageTypeOrdinal(data[0]);
         if (dataType < 0 || dataType >= UDP_MESSAGE_TYPES.length) return; // Discard invalid data types
         HumlaUDPMessageType udpDataType = UDP_MESSAGE_TYPES[dataType];
 
@@ -1290,18 +1283,15 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         }
     }
 
-    private void applyLegacyCodecWorkaround(byte[] data) {
-        int ordinal = (data[0] >> 5) & 0x7;
-        if (ordinal < 0 || ordinal >= UDP_MESSAGE_TYPES.length) {
-            return;
-        }
-        HumlaUDPMessageType dataType = UDP_MESSAGE_TYPES[ordinal];
-        if (dataType == HumlaUDPMessageType.UDPVoiceCELTBeta) {
-            dataType = HumlaUDPMessageType.UDPVoiceCELTAlpha;
-        } else if (dataType == HumlaUDPMessageType.UDPVoiceCELTAlpha) {
-            dataType = HumlaUDPMessageType.UDPVoiceCELTBeta;
-        }
-        data[0] = (byte) ((dataType.ordinal() << 5) & 0xFF);
+    /** The {@link HumlaUDPMessageType} ordinal held in the top 3 bits of a voice/ping header byte. */
+    static int udpMessageTypeOrdinal(byte header) {
+        return (header >> 5) & 0x7;
+    }
+
+    /** True for an Opus voice packet (header plus at least session and sequence bytes). */
+    static boolean isOpusVoicePacket(byte[] data, int length) {
+        return length >= 3
+                && udpMessageTypeOrdinal(data[0]) == HumlaUDPMessageType.UDPVoiceOpus.ordinal();
     }
 
     public static MessageLite getProtobufMessage(byte[] data, HumlaTCPMessageType messageType) throws InvalidProtocolBufferException {
