@@ -19,7 +19,17 @@ public final class MicWarmWindow {
     /** How long the mic stays warm after the last conversation activity. */
     public static final long WINDOW_MS = 10_000L;
 
+    /**
+     * Longest a remote spurt keeps an expired window's mic on: covers a spurt whose end event
+     * was lost (disconnect), so the mic cannot stay on for good. Above the server's 60 s TOT.
+     */
+    public static final long MAX_REMOTE_SPURT_HOLD_MS = 90_000L;
+    /** Longest an ended spurt's output may take to drain before the mic may cool anyway. */
+    public static final long MAX_DRAIN_HOLD_MS = 5_000L;
+
     private final long mWindowMs;
+    /** When the current remote spurt started, or ended while awaiting the drain. */
+    private long mRemoteSinceMs;
     /** End of the current window, or 0 when there is none. */
     private long mWarmUntilMs;
     /** A remote speaker is talking (its spurt has started and not ended). */
@@ -46,9 +56,10 @@ public final class MicWarmWindow {
         mAwaitingDrain = false;
     }
 
-    public synchronized void onRemoteSpurtStart() {
+    public synchronized void onRemoteSpurtStart(long nowMs) {
         mRemoteTalking = true;
         mAwaitingDrain = false;
+        mRemoteSinceMs = nowMs;
     }
 
     /**
@@ -59,6 +70,7 @@ public final class MicWarmWindow {
      */
     public synchronized boolean onRemoteSpurtEnd(long nowMs) {
         mRemoteTalking = false;
+        mRemoteSinceMs = nowMs;
         if (isWarmLocked(nowMs)) {
             mWarmUntilMs = nowMs + mWindowMs;
             mAwaitingDrain = false;
@@ -102,10 +114,20 @@ public final class MicWarmWindow {
 
     /**
      * Record thread, mic idle: may it suspend? True once the window has run out (the window
-     * is then cleared, so a later wake needs a new trigger).
+     * is then cleared, so a later wake needs a new trigger), but never while a remote speaker
+     * is talking or the output has not drained after one: on the G393 stopping the mic
+     * invalidates every output track, which would cut the speech being played. The cooling
+     * waits for the drain, which then restarts the window as usual (see
+     * {@link #onOutputDrained}). Uses the same clock as {@link #onRemoteSpurtStart(long)}.
      */
     public synchronized boolean mayCool(long nowMs) {
         if (isWarmLocked(nowMs)) {
+            return false;
+        }
+        if (mRemoteTalking && nowMs - mRemoteSinceMs < MAX_REMOTE_SPURT_HOLD_MS) {
+            return false;
+        }
+        if (mAwaitingDrain && nowMs - mRemoteSinceMs < MAX_DRAIN_HOLD_MS) {
             return false;
         }
         mWarmUntilMs = 0L;

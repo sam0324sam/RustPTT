@@ -146,4 +146,23 @@ public class PreGateRingTest {
         assertEquals(96, sel.silenceSamples);
         assertEquals(1_032 * MS, sel.captureNanos);
     }
+
+    @Test
+    public void afterAMuteTheOldGateStartsAtTheFirstUnmutedFrame() {
+        // Armed press: frames kept from 1000 ms, gate at 1050 ms, then a mute at 1100 ms. The
+        // record thread empties the ring while muted and keeps nothing; after the unmute at
+        // 1300 ms the old gate predates every kept frame, so only post-unmute audio is sent.
+        PreGateRing ring = ringWith(60, 10, 1_000);
+        ring.clear(); // the mute
+        short[] buf = new short[FRAME];
+        java.util.Arrays.fill(buf, (short) 77);
+        ring.push(buf, FRAME, 1_300 * MS);
+        PreGateRing.Selection sel = ring.select(1_050 * MS, RATE);
+        assertEquals(0, sel.index);
+        assertTrue(sel.gateBeforeRing);
+        assertEquals(1_300 * MS, sel.captureNanos);
+        short[] out = new short[FRAME];
+        ring.copy(sel.index, out);
+        assertEquals(77, out[0]);
+    }
 }

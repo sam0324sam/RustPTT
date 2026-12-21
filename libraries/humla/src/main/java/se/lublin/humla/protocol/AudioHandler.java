@@ -122,6 +122,10 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
      * invalidation. Lock order: this, then the ToggleInputMode lock.
      */
     private final MicWarmWindow mWarmWindow = new MicWarmWindow();
+    /** The record thread is stopping or has stopped the mic; guarded by {@link #mToneDeferLock}. */
+    private boolean mCooling;
+    /** Record thread: a held-back cooling was logged. */
+    private boolean mCoolHeldLogged;
     /** Record thread only: the last frame was captured for a press (talk-on or armed). */
     private boolean mPressActive;
     /** Main thread: starts the mic for the window once the speaker has drained. */
@@ -302,7 +306,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         }
         long now = SystemClock.uptimeMillis();
         if (speaking) {
-            mWarmWindow.onRemoteSpurtStart();
+            mWarmWindow.onRemoteSpurtStart(now);
             mMainHandler.removeCallbacks(mStartWarmMic);
         } else if (mWarmWindow.onRemoteSpurtEnd(now)) {
             Log.i("MumlaPttDiag", "warm window: remote spurt ended, mic already warm; window restarted");
@@ -685,11 +689,18 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             }
         };
         // A mic that is still delivering frames (warm window, or the drain after a release)
-        // needs no start and causes no invalidation: it is ready now.
-        boolean live = mInput.isCaptureLive()
-                && now - mInput.getLastFrameStartNanos() <= MIC_LIVE_MAX_FRAME_AGE_NANOS;
+        // needs no start and causes no invalidation: it is ready now. Decided, and armed, under
+        // the lock the record thread marks a cooling under (see beginCooling), so a mic whose
+        // stop is already under way is never taken for live.
+        boolean live;
+        synchronized (mToneDeferLock) {
+            live = !mCooling && mInput.isCaptureLive()
+                    && now - mInput.getLastFrameStartNanos() <= MIC_LIVE_MAX_FRAME_AGE_NANOS;
+            if (live) {
+                armMic.run();
+            }
+        }
         if (press.onArm(live)) {
-            armMic.run();
             Log.i("MumlaPttDiag", "armed: mic already capturing, permit tone now");
             mEncodeListener.onPttMicReady(now);
             playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
@@ -1076,7 +1087,8 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     public void onAudioInputReceived(short[] frame, int frameSize) {
         ToggleInputMode toggle = mInputMode instanceof ToggleInputMode
                 ? (ToggleInputMode) mInputMode : null;
-        boolean talkOn = mInputMode.shouldTransmit(frame, frameSize) && !mMuted;
+        boolean muted = mMuted; // read once: the mute may change mid-frame
+        boolean talkOn = mInputMode.shouldTransmit(frame, frameSize) && !muted;
         boolean talking = talkOn;
         PreGateRing.Selection fromRing = null;
         if (toggle != null) {
@@ -1087,7 +1099,15 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             } else if (isToneDeferred()) {
                 onCaptureLive();
             }
-            if (!mTalking && (armed || talkOn)) {
+            if (muted) {
+                // Muted (server mute, suppress or self mute): nothing captured now may ever be
+                // sent, so none of it is kept, and frames kept before the mute go too (the
+                // gap would break the ring's contiguous timeline). After the unmute the old
+                // gate predates everything kept, so encoding starts at the first new frame.
+                if (mPreGateRing != null && mPreGateRing.size() > 0) {
+                    mPreGateRing.clear();
+                }
+            } else if (!mTalking && (armed || talkOn)) {
                 // Before the gate: keep every frame with its capture time. Once talk-on brings
                 // the gate, encoding starts at the first sample captured at it, however late
                 // the decision reached this thread.
@@ -1165,7 +1185,8 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                     mIdleSinceMs = 0L;
                 } else if (mIdleSinceMs == 0L) {
                     mIdleSinceMs = now;
-                } else if (now - mIdleSinceMs >= MIC_SUSPEND_DELAY_MS && mayCoolMic(toggle, now)) {
+                } else if (now - mIdleSinceMs >= MIC_SUSPEND_DELAY_MS && mayCoolMic(toggle, now)
+                        && beginCooling(toggle)) {
                     // Past the release drain and the conversation warm window: frames were
                     // dropped all along; now the mic itself stops.
                     mIdleSinceMs = 0L;
@@ -1177,9 +1198,12 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                         // it now so the next press does not pay for it.
                         mOutput.refreshIdleTrack();
                         waitToResumeCapture(toggle);
+                        endCooling();
                         // Mic started, or disarmed before it could start: either way no
                         // invalidation is coming, so a waiting tone can play.
                         onCaptureLive();
+                    } else {
+                        endCooling();
                     }
                 }
             } else {
@@ -1303,10 +1327,41 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     private boolean mayCoolMic(ToggleInputMode toggle, long nowMs) {
         synchronized (mWarmWindow) {
             if (!mWarmWindow.mayCool(nowMs)) {
+                if (!mCoolHeldLogged && !mWarmWindow.isWarm(nowMs)) {
+                    mCoolHeldLogged = true;
+                    Log.i("MumlaPttDiag", "warm window over; the mic stays on until the remote"
+                            + " speech ends and the speaker drains");
+                }
                 return false;
             }
+            mCoolHeldLogged = false;
             toggle.setWarm(false);
             return true;
+        }
+    }
+
+    /**
+     * Record thread: the mic is about to stop. Marks it cooling under the lock
+     * {@link #armTransmit} decides "mic live" under, so a press either arms first (and the
+     * mic stays on) or sees the cooling and takes the cold path: its permit tone then waits
+     * for the first real frame after the restart, never for a stop already under way.
+     *
+     * @return false if a press is active and the mic must stay on
+     */
+    private boolean beginCooling(ToggleInputMode toggle) {
+        synchronized (mToneDeferLock) {
+            if (toggle.isArmed() || toggle.isTalkingOn()) {
+                return false;
+            }
+            mCooling = true;
+            return true;
+        }
+    }
+
+    /** Record thread: the mic is capturing again (or will not stop after all). */
+    private void endCooling() {
+        synchronized (mToneDeferLock) {
+            mCooling = false;
         }
     }
 

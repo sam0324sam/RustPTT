@@ -65,7 +65,7 @@ public class MicWarmWindowTest {
     public void remoteEndWithAWarmMicRestartsTheWindowAtOnce() {
         MicWarmWindow w = new MicWarmWindow();
         w.onLocalRelease(0L);
-        w.onRemoteSpurtStart();
+        w.onRemoteSpurtStart(5_000L);
         assertTrue(w.onRemoteSpurtEnd(6_000L));
         assertFalse(w.isAwaitingDrain());
         assertTrue(w.isWarm(6_000L + W - 1));
@@ -76,12 +76,13 @@ public class MicWarmWindowTest {
     @Test
     public void remoteEndWithAColdMicWaitsForTheSpeakerToDrain() {
         MicWarmWindow w = new MicWarmWindow();
-        w.onRemoteSpurtStart();
+        w.onRemoteSpurtStart(0L);
         assertFalse(w.onRemoteSpurtEnd(1_000L));
         // The roger beep and tail are still playing: the mic must not start yet.
         assertTrue(w.isAwaitingDrain());
         assertFalse(w.isWarm(1_000L));
-        assertTrue(w.mayCool(1_100L));
+        // ...and a running mic must not cool either: its stop would cut that tail.
+        assertFalse(w.mayCool(1_100L));
         // Speaker quiet: start the mic now, window from here.
         assertTrue(w.onOutputDrained(1_400L));
         assertFalse(w.isAwaitingDrain());
@@ -93,7 +94,7 @@ public class MicWarmWindowTest {
     @Test
     public void aDrainOnlyStartsTheMicOnce() {
         MicWarmWindow w = new MicWarmWindow();
-        w.onRemoteSpurtStart();
+        w.onRemoteSpurtStart(0L);
         w.onRemoteSpurtEnd(0L);
         assertTrue(w.onOutputDrained(300L));
         assertFalse(w.onOutputDrained(400L));
@@ -110,9 +111,9 @@ public class MicWarmWindowTest {
     @Test
     public void aNewRemoteSpurtBeforeTheDrainCancelsTheMicStart() {
         MicWarmWindow w = new MicWarmWindow();
-        w.onRemoteSpurtStart();
+        w.onRemoteSpurtStart(0L);
         w.onRemoteSpurtEnd(0L);
-        w.onRemoteSpurtStart();
+        w.onRemoteSpurtStart(100L);
         assertFalse(w.isAwaitingDrain());
         assertFalse(w.onOutputDrained(300L));
         // When that spurt ends the wait starts over.
@@ -123,7 +124,7 @@ public class MicWarmWindowTest {
     @Test
     public void ownPressBeforeTheDrainCancelsTheMicStart() {
         MicWarmWindow w = new MicWarmWindow();
-        w.onRemoteSpurtStart();
+        w.onRemoteSpurtStart(0L);
         w.onRemoteSpurtEnd(0L);
         w.onLocalPress();
         assertFalse(w.onOutputDrained(300L));
@@ -132,10 +133,10 @@ public class MicWarmWindowTest {
     @Test
     public void remoteSpeechBetweenTheWakeAndTheMicStartKeepsTheMicOff() {
         MicWarmWindow w = new MicWarmWindow();
-        w.onRemoteSpurtStart();
+        w.onRemoteSpurtStart(0L);
         w.onRemoteSpurtEnd(0L);
         assertTrue(w.onOutputDrained(300L));
-        w.onRemoteSpurtStart();
+        w.onRemoteSpurtStart(305L);
         assertFalse(w.mayStartForWindow(310L));
         // The refusal ended the window.
         assertFalse(w.isWarm(310L));
@@ -144,7 +145,7 @@ public class MicWarmWindowTest {
     @Test
     public void aWakeAfterTheWindowRanOutDoesNotStartTheMic() {
         MicWarmWindow w = new MicWarmWindow(1_000L);
-        w.onRemoteSpurtStart();
+        w.onRemoteSpurtStart(0L);
         w.onRemoteSpurtEnd(0L);
         assertTrue(w.onOutputDrained(100L));
         assertFalse(w.mayStartForWindow(1_100L));
@@ -153,10 +154,58 @@ public class MicWarmWindowTest {
     @Test
     public void ownReleaseReplacesAPendingRemoteDrainWait() {
         MicWarmWindow w = new MicWarmWindow();
-        w.onRemoteSpurtStart();
+        w.onRemoteSpurtStart(0L);
         w.onRemoteSpurtEnd(0L);
         w.onLocalRelease(100L);
         assertFalse(w.isAwaitingDrain());
         assertTrue(w.isWarm(100L + W - 1));
+    }
+
+    @Test
+    public void theWindowNeverCoolsTheMicDuringRemoteSpeech() {
+        // Review case: our release starts the window; the reply starts at 5 s and lasts 6 s.
+        MicWarmWindow w = new MicWarmWindow();
+        w.onLocalRelease(0L);
+        w.onRemoteSpurtStart(5_000L);
+        assertFalse(w.mayCool(W + 400L)); // expired, but the reply is still playing
+        assertFalse(w.mayCool(10_900L));
+        // The reply ends with the window already over: the mic waits for the drain...
+        assertFalse(w.onRemoteSpurtEnd(11_000L));
+        assertFalse(w.mayCool(11_100L));
+        // ...then the drain restarts the window as usual, and only its expiry cools the mic.
+        assertTrue(w.onOutputDrained(11_300L));
+        assertFalse(w.mayCool(11_300L + W - 1));
+        assertTrue(w.mayCool(11_300L + W));
+    }
+
+    @Test
+    public void aThirdSpeakerInsideAListenOnlyWindowKeepsTheMicUntilTheyAreDone() {
+        MicWarmWindow w = new MicWarmWindow();
+        w.onRemoteSpurtStart(0L);
+        w.onRemoteSpurtEnd(1_000L);
+        assertTrue(w.onOutputDrained(1_300L)); // window 1.3 s .. 11.3 s
+        w.onRemoteSpurtStart(9_000L);           // someone else talks past the window
+        assertFalse(w.mayCool(12_000L));
+        assertFalse(w.onRemoteSpurtEnd(14_000L)); // window over: wait for the drain
+        assertFalse(w.mayCool(14_100L));
+    }
+
+    @Test
+    public void aLostSpurtEndCannotKeepTheMicOnForever() {
+        MicWarmWindow w = new MicWarmWindow(1_000L);
+        w.onLocalRelease(0L);
+        w.onRemoteSpurtStart(500L);
+        assertFalse(w.mayCool(500L + MicWarmWindow.MAX_REMOTE_SPURT_HOLD_MS - 1));
+        assertTrue(w.mayCool(500L + MicWarmWindow.MAX_REMOTE_SPURT_HOLD_MS));
+    }
+
+    @Test
+    public void aLostDrainCannotKeepTheMicOnForever() {
+        MicWarmWindow w = new MicWarmWindow(1_000L);
+        w.onLocalRelease(0L);
+        w.onRemoteSpurtStart(500L);
+        assertFalse(w.onRemoteSpurtEnd(2_000L));
+        assertFalse(w.mayCool(2_000L + MicWarmWindow.MAX_DRAIN_HOLD_MS - 1));
+        assertTrue(w.mayCool(2_000L + MicWarmWindow.MAX_DRAIN_HOLD_MS));
     }
 }
