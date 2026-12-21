@@ -92,7 +92,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     /** A {@link Server} specifying the server to connect to. */
     public static final String EXTRAS_SERVER = "server";
     public static final String EXTRAS_AUTO_RECONNECT = "auto_reconnect";
-    public static final String EXTRAS_AUTO_RECONNECT_DELAY = "auto_reconnect_delay";
     public static final String EXTRAS_CERTIFICATE = "certificate";
     public static final String EXTRAS_CERTIFICATE_PASSWORD = "certificate_password";
     public static final String EXTRAS_DETECTION_THRESHOLD = "detection_threshold";
@@ -100,7 +99,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     public static final String EXTRAS_TRANSMIT_MODE = "transmit_mode";
     public static final String EXTRAS_INPUT_RATE = "input_frequency";
     public static final String EXTRAS_INPUT_QUALITY = "input_quality";
-    public static final String EXTRAS_USE_OPUS = "use_opus";
     public static final String EXTRAS_FORCE_TCP = "force_tcp";
     /** Boolean: on cellular, tunnel voice over TCP and ping every 120s (server timeout must be >= 250s). */
     public static final String EXTRAS_CELLULAR_TCP_STANDBY = "cellular_tcp_standby";
@@ -129,10 +127,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     // Service settings
     private Server mServer;
     private boolean mAutoReconnect;
-    private int mAutoReconnectDelay;
     private byte[] mCertificate;
     private String mCertificatePassword;
-    private boolean mUseOpus;
     private boolean mForceTcpPref;
     private boolean mForceTcp;
     private boolean mCellularTcpStandbyPref;
@@ -1048,9 +1044,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         if (extras.containsKey(EXTRAS_AUTO_RECONNECT)) {
             mAutoReconnect = extras.getBoolean(EXTRAS_AUTO_RECONNECT);
         }
-        if (extras.containsKey(EXTRAS_AUTO_RECONNECT_DELAY)) {
-            mAutoReconnectDelay = extras.getInt(EXTRAS_AUTO_RECONNECT_DELAY);
-        }
         if (extras.containsKey(EXTRAS_CERTIFICATE)) {
             mCertificate = extras.getByteArray(EXTRAS_CERTIFICATE);
             reconnectNeeded = true;
@@ -1090,10 +1083,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         }
         if (extras.containsKey(EXTRAS_INPUT_QUALITY)) {
             mAudioBuilder.setTargetBitrate(extras.getInt(EXTRAS_INPUT_QUALITY));
-        }
-        if (extras.containsKey(EXTRAS_USE_OPUS)) {
-            mUseOpus = extras.getBoolean(EXTRAS_USE_OPUS);
-            reconnectNeeded = true;
         }
         if (extras.containsKey(EXTRAS_USE_TOR)) {
             mUseTor = extras.getBoolean(EXTRAS_USE_TOR);
