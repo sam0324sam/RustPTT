@@ -28,6 +28,14 @@ final class PermitToneEndTracker {
     /**
      * Mixer-to-speaker delay assumed when the system reports none: deliberately below what
      * real outputs show (20-45 ms on the msm8909 low-latency path), see the class comment.
+     *
+     * <p>Deliberate trade-off, kept after review: only when no timestamp is available, this
+     * default and the capture side's read-time clock (CaptureClock without
+     * {@code AudioRecord.getTimestamp}, which dates frames up to one HAL period late) both err
+     * towards an early gate. Together they can let the last ~10-40 ms of the 50 ms beep into
+     * TX. That is accepted on purpose: a late gate would cut the first word, an early one
+     * only sends a beep tail nobody talks over. With timestamps (the G393's output) the gate
+     * is exact.
      */
     static final long DEFAULT_OUTPUT_LATENCY_NANOS = 10_000_000L;
     /** A reported HAL latency above this is not believed (it would delay the gate). */
