@@ -54,8 +54,6 @@ import androidx.core.view.GravityCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.fragment.app.DialogFragment;
 import androidx.fragment.app.Fragment;
-import androidx.fragment.app.FragmentManager;
-import androidx.fragment.app.FragmentTransaction;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -74,13 +72,10 @@ import se.lublin.humla.util.HumlaObserver;
 import se.lublin.humla.util.MumbleURLParser;
 import se.lublin.mumla.R;
 import se.lublin.mumla.Settings;
-import se.lublin.mumla.channel.ChannelFragment;
-import se.lublin.mumla.channel.ServerInfoFragment;
 import se.lublin.mumla.db.DatabaseProvider;
 import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
 import se.lublin.mumla.map.MapFragment;
-import se.lublin.mumla.preference.SettingsActivity;
 import se.lublin.mumla.servers.ServerListFragment;
 import se.lublin.mumla.servers.ServerEditFragment;
 import se.lublin.mumla.service.DeviceRole;
@@ -114,12 +109,10 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     private static final String STATE_AUTO_CONNECT_ATTEMPTED = "state_auto_connect_attempted";
 
     private static final AtomicBoolean sColdStartRecorded = new AtomicBoolean(false);
-    private static volatile long sLastPttKeyDownElapsedMs = 0L;
 
+    /** See {@link HardwareKeyRouter#consumeLastPttKeyDownElapsedMs()}. */
     public static long consumeLastPttKeyDownElapsedMs() {
-        long ts = sLastPttKeyDownElapsedMs;
-        sLastPttKeyDownElapsedMs = 0L;
-        return ts;
+        return HardwareKeyRouter.consumeLastPttKeyDownElapsedMs();
     }
 
     private IMumlaService mService;
@@ -140,7 +133,89 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     private static final int PERMISSIONS_REQUEST_BACKGROUND_LOCATION = 4;
     private Server mServerPendingPerm = null;
     private Server mPendingReconnectServer = null;
-    private int mPendingDrawerFragmentId = -1;
+    private final DrawerNavigator mDrawerNavigator = new DrawerNavigator(this, R.id.content_frame,
+            new DrawerNavigator.Host() {
+                @Override
+                public boolean isConnected() {
+                    return mService != null && mService.isConnected();
+                }
+
+                @Override
+                public boolean isPhone() {
+                    return DeviceRole.current(MumlaActivity.this) == DeviceRole.PHONE;
+                }
+
+                @Nullable
+                @Override
+                public String drawerTitle(int id) {
+                    DrawerAdapter.DrawerRow row = mDrawerAdapter != null ? mDrawerAdapter.getItemWithId(id) : null;
+                    return row != null ? row.title : null;
+                }
+            });
+    private final HardwareKeyRouter mKeyRouter = new HardwareKeyRouter(new HardwareKeyRouter.Host() {
+        @Override
+        public void notifyUserActivity() {
+            if (mService != null) {
+                mService.notifyUserActivity();
+            }
+        }
+
+        @Override
+        public boolean isPocketLockedOrRecentlyUnlocked() {
+            return PocketLockActivity.isLockedOrRecentlyUnlocked();
+        }
+
+        @Override
+        public boolean isDrawerOpen() {
+            return mDrawerLayout != null && mDrawerLayout.isDrawerOpen(GravityCompat.START);
+        }
+
+        @Override
+        public void closeDrawer() {
+            mDrawerLayout.closeDrawer(GravityCompat.START);
+        }
+
+        @Override
+        public boolean drawerListHasFocus() {
+            return mDrawerList == null || mDrawerList.hasFocus();
+        }
+
+        @Override
+        public void focusFirstDrawerItem() {
+            MumlaActivity.this.focusFirstDrawerItem();
+        }
+
+        @Override
+        public boolean isFocusStuck() {
+            View focused = getCurrentFocus();
+            return focused == null || focused == mDrawerLayout;
+        }
+
+        @Override
+        public boolean recoverPageFocus() {
+            return MumlaActivity.this.recoverPageFocus();
+        }
+
+        @Override
+        public Integer pttKeyCode() {
+            return mSettings != null ? mSettings.getPushToTalkKey() : null;
+        }
+
+        @Override
+        public boolean canTalk() {
+            return mService != null;
+        }
+
+        @Override
+        public void onTalkKeyDown() {
+            mService.onTalkKeyDown();
+        }
+
+        @Override
+        public void onTalkKeyUp() {
+            mService.onTalkKeyUp();
+        }
+    });
     private boolean mPermPostNotificationsAsked = false;
     private boolean mPermLocationAsked = false;
 
@@ -494,11 +569,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     @Override
     protected void onResumeFragments() {
         super.onResumeFragments();
-        if (mPendingDrawerFragmentId != -1) {
-            int pendingId = mPendingDrawerFragmentId;
-            mPendingDrawerFragmentId = -1;
-            loadDrawerFragment(pendingId);
-        }
+        mDrawerNavigator.runPending();
     }
 
     @Override
@@ -602,45 +673,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        // Some branches below consume the key before super (and so onUserInteraction) sees it.
-        if (event.getAction() == KeyEvent.ACTION_DOWN && mService != null) {
-            mService.notifyUserActivity();
-        }
-        if (PocketLockActivity.isLockedOrRecentlyUnlocked()) {
-            int code = event.getKeyCode();
-            if (code == KeyEvent.KEYCODE_F4 || code == 134 ||
-                code == KeyEvent.KEYCODE_VOLUME_DOWN || code == 25 ||
-                code == KeyEvent.KEYCODE_VOLUME_UP || code == 24 ||
-                code == KeyEvent.KEYCODE_DPAD_DOWN || code == 20) {
-                return true;
-            }
-        }
-        if (mDrawerLayout != null && mDrawerLayout.isDrawerOpen(GravityCompat.START)) {
-            int code = event.getKeyCode();
-            if (code == KeyEvent.KEYCODE_DPAD_LEFT && event.getAction() == KeyEvent.ACTION_DOWN) {
-                mDrawerLayout.closeDrawer(GravityCompat.START);
-                return true;
-            }
-            if ((code == KeyEvent.KEYCODE_DPAD_UP
-                    || code == KeyEvent.KEYCODE_DPAD_DOWN
-                    || code == KeyEvent.KEYCODE_DPAD_CENTER
-                    || code == KeyEvent.KEYCODE_ENTER)
-                    && mDrawerList != null
-                    && !mDrawerList.hasFocus()) {
-                focusFirstDrawerItem();
-            }
-        }
-        if (mSettings == null || event.getKeyCode() != mSettings.getPushToTalkKey()) {
-            View focused = getCurrentFocus();
-            boolean drawerOpen = mDrawerLayout != null
-                    && mDrawerLayout.isDrawerOpen(GravityCompat.START);
-            boolean focusStuck = focused == null || focused == mDrawerLayout;
-            if (KeyFocusRecovery.shouldRecover(event.getKeyCode(), event.getAction(),
-                    drawerOpen, focusStuck) && recoverPageFocus()) {
-                return true;
-            }
-        }
-        return super.dispatchKeyEvent(event);
+        return mKeyRouter.dispatch(event.getKeyCode(), event.getAction()) || super.dispatchKeyEvent(event);
     }
 
     /** Page content first; if the page has nothing focusable, the toolbar (drawer button, ＋). */
@@ -681,23 +714,12 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (mService != null && keyCode == mSettings.getPushToTalkKey()) {
-            if (event.getRepeatCount() == 0) {
-                sLastPttKeyDownElapsedMs = SystemClock.elapsedRealtime();
-            }
-            mService.onTalkKeyDown();
-            return true;
-        }
-        return super.onKeyDown(keyCode, event);
+        return mKeyRouter.onKeyDown(keyCode, event.getRepeatCount()) || super.onKeyDown(keyCode, event);
     }
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
-        if (mService != null && keyCode == mSettings.getPushToTalkKey()) {
-            mService.onTalkKeyUp();
-            return true;
-        }
-        return super.onKeyUp(keyCode, event);
+        return mKeyRouter.onKeyUp(keyCode) || super.onKeyUp(keyCode, event);
     }
 
     @Override
@@ -716,71 +738,9 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         }
     }
 
-    /**
-     * Loads a fragment from the drawer safely (defers if FragmentManager state is already saved).
-     */
+    /** Loads a fragment from the drawer safely (see {@link DrawerNavigator}). */
     private void loadDrawerFragment(int fragmentId) {
-        if (isFinishing() || isDestroyed()) {
-            return;
-        }
-        Class<? extends Fragment> fragmentClass;
-        Bundle args = new Bundle();
-        switch (fragmentId) {
-            case DrawerAdapter.ITEM_SERVER:
-                fragmentClass = ChannelFragment.class;
-                break;
-            case DrawerAdapter.ITEM_INFO:
-                if (mService == null || !mService.isConnected()) {
-                    Toast.makeText(this, R.string.drawer_not_connected, Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                fragmentClass = ServerInfoFragment.class;
-                break;
-            case DrawerAdapter.ITEM_PRESETS:
-                fragmentClass = ServerListFragment.class;
-                args.putInt(ServerListFragment.ARG_SOURCE, MumlaDatabase.SOURCE_PRESET);
-                break;
-            case DrawerAdapter.ITEM_FAVOURITES:
-                fragmentClass = ServerListFragment.class;
-                args.putInt(ServerListFragment.ARG_SOURCE, MumlaDatabase.SOURCE_MANUAL);
-                break;
-            case DrawerAdapter.ITEM_SETTINGS:
-                Intent prefIntent = new Intent(this, SettingsActivity.class);
-                startActivity(prefIntent);
-                return;
-            case DrawerAdapter.ITEM_MAP:
-                // Phone only; opens without a connection and shows what the location book holds.
-                if (DeviceRole.current(this) != DeviceRole.PHONE) {
-                    return;
-                }
-                fragmentClass = MapFragment.class;
-                break;
-            default:
-                return;
-        }
-
-        FragmentManager fm = getSupportFragmentManager();
-        if (fm.isStateSaved()) {
-            mPendingDrawerFragmentId = fragmentId;
-            TelemetryStore.getInstance(this).recordEvent(TelemetryCodes.UI_ACTION_FAILED, 1, fragmentId);
-            Log.d(TAG, "Deferring loadDrawerFragment(" + fragmentId + ") because state is saved");
-            return;
-        }
-
-        Fragment fragment = fm.getFragmentFactory().instantiate(getClassLoader(), fragmentClass.getName());
-        fragment.setArguments(args);
-        fm.beginTransaction()
-                .replace(R.id.content_frame, fragment, fragmentClass.getName())
-                .setTransition(FragmentTransaction.TRANSIT_FRAGMENT_FADE)
-                .commit();
-
-        DrawerAdapter.DrawerRow row = mDrawerAdapter != null ? mDrawerAdapter.getItemWithId(fragmentId) : null;
-        String title = (row != null) ? row.title
-                : (fragmentId == DrawerAdapter.ITEM_INFO ? getString(R.string.information) : getString(R.string.app_name));
-        ActionBar actionBar = getSupportActionBar();
-        if (actionBar != null) {
-            actionBar.setTitle(title);
-        }
+        mDrawerNavigator.show(fragmentId);
     }
 
     public void connectToServer(final Server server) {
@@ -790,28 +750,29 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     }
 
     public void connectToServerWithPerm() {
-        if (ContextCompat.checkSelfPermission(MumlaActivity.this,
-                Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(MumlaActivity.this,
-                    new String[]{Manifest.permission.RECORD_AUDIO},
-                    PERMISSIONS_REQUEST_RECORD_AUDIO);
-            return;
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !mPermPostNotificationsAsked) {
-            if (ContextCompat.checkSelfPermission(MumlaActivity.this,
-                    Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED) {
+        ConnectPermissionFlow.Step step = ConnectPermissionFlow.next(new ConnectPermissionFlow.State(
+                Build.VERSION.SDK_INT,
+                isGranted(Manifest.permission.RECORD_AUDIO),
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        && isGranted(Manifest.permission.POST_NOTIFICATIONS),
+                mPermPostNotificationsAsked,
+                LocationPermissions.hasAny(MumlaActivity.this),
+                mPermLocationAsked,
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        && isGranted(Manifest.permission.ACCESS_BACKGROUND_LOCATION),
+                mRuntimeState.isBackgroundLocationAsked()));
+        switch (step) {
+            case RECORD_AUDIO:
+                ActivityCompat.requestPermissions(MumlaActivity.this,
+                        new String[]{Manifest.permission.RECORD_AUDIO},
+                        PERMISSIONS_REQUEST_RECORD_AUDIO);
+                return;
+            case POST_NOTIFICATIONS:
                 ActivityCompat.requestPermissions(MumlaActivity.this,
                         new String[]{Manifest.permission.POST_NOTIFICATIONS},
                         PERMISSIONS_REQUEST_POST_NOTIFICATIONS);
                 return;
-            }
-        }
-
-        if (!mPermLocationAsked) {
-            if (!LocationPermissions.hasAny(MumlaActivity.this)) {
+            case LOCATION:
                 ActivityCompat.requestPermissions(MumlaActivity.this,
                         new String[]{
                                 Manifest.permission.ACCESS_FINE_LOCATION,
@@ -819,20 +780,14 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                         },
                         PERMISSIONS_REQUEST_LOCATION);
                 return;
-            }
-        }
-
-        // Phones must locate from the background too ("Allow all the time"). Android 10+ only, asked once,
-        // and only after foreground location is granted (Android 11+ refuses both in one request).
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !mRuntimeState.isBackgroundLocationAsked()
-                && LocationPermissions.hasAny(MumlaActivity.this)
-                && ContextCompat.checkSelfPermission(MumlaActivity.this,
-                Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            mRuntimeState.setBackgroundLocationAsked();
-            ActivityCompat.requestPermissions(MumlaActivity.this,
-                    new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION},
-                    PERMISSIONS_REQUEST_BACKGROUND_LOCATION);
-            return;
+            case BACKGROUND_LOCATION:
+                mRuntimeState.setBackgroundLocationAsked();
+                ActivityCompat.requestPermissions(MumlaActivity.this,
+                        new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION},
+                        PERMISSIONS_REQUEST_BACKGROUND_LOCATION);
+                return;
+            default:
+                break;
         }
 
         if (mServerPendingPerm == null && mStartupConnectPending) {
@@ -876,6 +831,10 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
         ServerConnectTask connectTask = new ServerConnectTask(this, mDatabase);
         connectTask.execute(server);
+    }
+
+    private boolean isGranted(String permission) {
+        return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED;
     }
 
     @Override
@@ -954,82 +913,78 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             case CONNECTION_LOST:
                 IMumlaService current = getService();
                 if (current != null && !current.isErrorShown()) {
-                    MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(MumlaActivity.this);
-                    builder.setTitle(getString(R.string.connectionRefused));
                     HumlaException error = current.getConnectionError();
-                    DisconnectInfo info = DisconnectInfo.from(error, current.isReconnecting());
-                    if (info.kind == DisconnectInfo.Kind.RECONNECTING) {
-                        builder.setMessage(info.message + "\n\n"
-                                + getString(R.string.attempting_reconnect,
-                                info.detail != null ? info.detail : "unknown"));
-                        builder.setPositiveButton(R.string.cancel_reconnect, (dialog, which) -> {
-                            IMumlaService s = getService();
-                            if (s != null) {
-                                s.cancelReconnect();
-                                s.markErrorShown();
-                            }
-                        });
-                    } else if (info.kind == DisconnectInfo.Kind.WRONG_PASSWORD) {
-                        final EditText passwordField = new EditText(this);
-                        passwordField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-                        passwordField.setHint(R.string.password);
-                        builder.setTitle(R.string.invalid_password);
-                        builder.setMessage(info.message);
-                        builder.setView(passwordField);
-                        builder.setPositiveButton(R.string.reconnect, (dialog, which) -> {
-                            IMumlaService s = getService();
-                            Server server1 = s != null ? s.getTargetServer() : null;
-                            if (server1 == null) {
-                                return;
-                            }
-                            String password = passwordField.getText().toString();
-                            server1.setPassword(password);
-                            if (server1.isSaved() && mDatabase != null) {
-                                final MumlaDatabase db = mDatabase;
-                                AppExecutors.io().execute(() -> db.updateServer(server1));
-                            }
-                            connectToServer(server1);
-                        });
-                        builder.setNegativeButton(android.R.string.cancel, (dialog, which) -> {
-                            IMumlaService s = getService();
-                            if (s != null) {
-                                s.markErrorShown();
-                            }
-                        });
-                    } else if (info.kind == DisconnectInfo.Kind.KICKED) {
-                        // Kicked, e.g. the same name logged in on another device. Auto-reconnect is
-                        // off; reconnecting here is the user's choice (it takes the name back).
-                        builder.setTitle(R.string.kicked_title);
-                        builder.setMessage(info.detail != null && !info.detail.isEmpty()
-                                ? info.detail : info.message);
-                        builder.setPositiveButton(R.string.reconnect, (dialog, which) -> {
-                            IMumlaService s = getService();
-                            Server target = s != null ? s.getTargetServer() : null;
-                            if (s != null) {
-                                s.markErrorShown();
-                            }
-                            if (target != null) {
-                                connectToServer(target);
-                            }
-                        });
-                        builder.setNegativeButton(android.R.string.cancel, (dialog, which) -> {
-                            IMumlaService s = getService();
-                            if (s != null) {
-                                s.markErrorShown();
-                            }
-                        });
-                    } else {
-                        String msg = error != null ? info.message : getString(R.string.unknown);
-                        builder.setMessage(msg);
-                        builder.setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                            IMumlaService s = getService();
-                            if (s != null) {
-                                s.markErrorShown();
-                            }
-                        });
-                    }
-                    builder.setCancelable(false);
-                    mErrorDialog = builder.show();
+                    showConnectionError(ConnectionErrorPresenter.present(
+                            DisconnectInfo.from(error, current.isReconnecting()), error != null));
+                }
+                break;
+        }
+    }
+
+    /** Builds and shows the "connection lost" dialog described by {@code spec}. */
+    private void showConnectionError(@NonNull ConnectionErrorPresenter.DialogSpec spec) {
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
+        builder.setTitle(spec.title);
+        String message = spec.messageUnknown ? getString(R.string.unknown) : spec.message;
+        if (spec.reconnectDetail != null) {
+            message = message + "\n\n" + getString(R.string.attempting_reconnect, spec.reconnectDetail);
+        }
+        builder.setMessage(message);
+        final EditText passwordField;
+        if (spec.passwordField) {
+            passwordField = new EditText(this);
+            passwordField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            passwordField.setHint(R.string.password);
+            builder.setView(passwordField);
+        } else {
+            passwordField = null;
+        }
+        builder.setPositiveButton(spec.positiveLabel,
+                (dialog, which) -> runErrorAction(spec.positive, passwordField));
+        if (spec.negative != null) {
+            builder.setNegativeButton(android.R.string.cancel,
+                    (dialog, which) -> runErrorAction(spec.negative, passwordField));
+        }
+        builder.setCancelable(false);
+        mErrorDialog = builder.show();
+    }
+
+    private void runErrorAction(@NonNull ConnectionErrorPresenter.Action action,
+                                @Nullable EditText passwordField) {
+        IMumlaService s = getService();
+        switch (action) {
+            case CANCEL_RECONNECT:
+                if (s != null) {
+                    s.cancelReconnect();
+                    s.markErrorShown();
+                }
+                break;
+            case RECONNECT_WITH_PASSWORD: {
+                Server server = s != null ? s.getTargetServer() : null;
+                if (server == null || passwordField == null) {
+                    return;
+                }
+                server.setPassword(passwordField.getText().toString());
+                if (server.isSaved() && mDatabase != null) {
+                    final MumlaDatabase db = mDatabase;
+                    AppExecutors.io().execute(() -> db.updateServer(server));
+                }
+                connectToServer(server);
+                break;
+            }
+            case RECONNECT: {
+                Server target = s != null ? s.getTargetServer() : null;
+                if (s != null) {
+                    s.markErrorShown();
+                }
+                if (target != null) {
+                    connectToServer(target);
+                }
+                break;
+            }
+            default:
+                if (s != null) {
+                    s.markErrorShown();
                 }
                 break;
         }
