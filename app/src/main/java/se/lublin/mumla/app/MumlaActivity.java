@@ -19,7 +19,6 @@ package se.lublin.mumla.app;
 
 import android.Manifest;
 import android.content.ComponentName;
-import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
@@ -62,7 +61,6 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import org.jetbrains.annotations.NotNull;
 
-import java.io.File;
 import java.net.MalformedURLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -93,9 +91,9 @@ import se.lublin.mumla.util.AppUpdaterManager;
 import se.lublin.mumla.util.DisplayClarityHelper;
 import se.lublin.mumla.util.HumlaServiceFragment;
 import se.lublin.mumla.util.HumlaServiceProvider;
-import se.lublin.mumla.util.ServerConfigFileManager;
 import se.lublin.mumla.location.LocationPermissions;
 import se.lublin.mumla.service.DisconnectInfo;
+import se.lublin.mumla.util.ServerConfigSync;
 
 public class MumlaActivity extends BaseClarityActivity implements ListView.OnItemClickListener,
         ServerListFragment.ServerConnectHandler, HumlaServiceProvider, DatabaseProvider,
@@ -113,7 +111,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     private static final String STATE_AUTO_CONNECT_ATTEMPTED = "state_auto_connect_attempted";
 
     private static final AtomicBoolean sColdStartRecorded = new AtomicBoolean(false);
-    private static volatile String sLastConfigFingerprint = null;
     private static volatile long sLastPttKeyDownElapsedMs = 0L;
 
     public static long consumeLastPttKeyDownElapsedMs() {
@@ -339,6 +336,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         });
 
         mDatabase = MumlaSQLiteDatabase.getInstance(this);
+        ServerConfigSync.getInstance(this).addListener(mServerConfigListener);
         scheduleBackgroundStartupSync(true);
         // With the screen dark this activity is never resumed, so it never binds or connects: the service does.
         MumlaService.requestAutoConnect(this);
@@ -440,58 +438,38 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     }
 
     /**
-     * Offloads DB open + mumla_config.json sync off the main thread with a lastModified/length
-     * fingerprint cache so repeated onResume() transitions do not re-parse unchanged files.
+     * Opens the DB (first time) and syncs mumla_config.json off the main thread. ServerConfigSync
+     * skips an unchanged file; a change comes back through {@link #mServerConfigListener}, and the
+     * service decides what it does to the connection.
      */
     private void scheduleBackgroundStartupSync(final boolean initialOpen) {
-        final Context appContext = getApplicationContext();
         final MumlaDatabase db = mDatabase;
-        final Settings settings = mSettings;
-        if (db == null || settings == null) {
+        if (db == null) {
             return;
         }
+        final ServerConfigSync sync = ServerConfigSync.getInstance(this);
         UiBackgroundExecutor.execute(() -> {
             try {
                 if (initialOpen) {
                     db.open();
                 }
-                String fingerprint = computeConfigFileFingerprint(appContext);
-                if (fingerprint != null && fingerprint.equals(sLastConfigFingerprint)) {
-                    return;
-                }
-                boolean changed = ServerConfigFileManager.syncFromConfigFile(appContext, db, settings).configChanged();
-                sLastConfigFingerprint = fingerprint != null ? fingerprint : computeConfigFileFingerprint(appContext);
-                if (changed) {
-                    UiBackgroundExecutor.postMain(() -> {
-                        if (isFinishing() || isDestroyed()) {
-                            return;
-                        }
-                        mAutoConnectAttempted = false;
-                        if (mService != null && mService.isConnected()) {
-                            mService.disconnect();
-                        }
-                        Fragment current = getSupportFragmentManager().findFragmentById(R.id.content_frame);
-                        if (current instanceof ServerListFragment) {
-                            ((ServerListFragment) current).updateServers();
-                        }
-                        checkAndAttemptAutoConnect();
-                    });
-                }
+                sync.syncBlocking(false);
             } catch (Exception e) {
                 Log.w(TAG, "Background DB/Config sync failed", e);
             }
         });
     }
 
-    @Nullable
-    private static String computeConfigFileFingerprint(Context context) {
-        for (File candidate : ServerConfigFileManager.getCandidateConfigFiles(context)) {
-            if (candidate != null && candidate.exists() && candidate.isFile() && candidate.canRead()) {
-                return candidate.getAbsolutePath() + "|" + candidate.lastModified() + "|" + candidate.length();
-            }
+    /** The presets changed: refresh the list on screen. */
+    private final ServerConfigSync.Listener mServerConfigListener = change -> {
+        if (isFinishing() || isDestroyed()) {
+            return;
         }
-        return null;
-    }
+        Fragment current = getSupportFragmentManager().findFragmentById(R.id.content_frame);
+        if (current instanceof ServerListFragment) {
+            ((ServerListFragment) current).updateServers();
+        }
+    };
 
     @Override
     protected void onPostCreate(Bundle savedInstanceState) {
@@ -565,6 +543,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
     @Override
     protected void onDestroy() {
+        ServerConfigSync.getInstance(this).removeListener(mServerConfigListener);
         super.onDestroy();
     }
 

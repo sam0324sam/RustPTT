@@ -80,6 +80,7 @@ import se.lublin.mumla.util.VoiceAnnouncementPlayer;
 import se.lublin.humla.model.HumlaCoreMetrics;
 import androidx.annotation.Nullable;
 import se.lublin.humla.IHumlaSession;
+import se.lublin.mumla.util.ServerConfigSync;
 
 /**
  * An extension of the Humla service with some added Mumla-exclusive non-standard Mumble features.
@@ -341,6 +342,10 @@ public class MumlaService extends HumlaService implements
 
         @Override
         public void onDisconnected(HumlaException e) {
+            if (mReconnectAfterConfigChange) {
+                mReconnectAfterConfigChange = false;
+                mStartupAutoConnector.connectNow("config");
+            }
             mActiveRemoteSpeakers.clear();
             if (mIdlePocketLock != null) {
                 mIdlePocketLock.reschedule(); // not in a channel any more: disarms
@@ -516,6 +521,24 @@ public class MumlaService extends HumlaService implements
     }
 
     private StartupAutoConnector mStartupAutoConnector;
+    /** Set when a config change disconnected us: connect to the new default once the disconnect lands. */
+    private boolean mReconnectAfterConfigChange;
+
+    /** The one place that decides what a changed server config file does to the connection. */
+    private final ServerConfigSync.Listener mServerConfigListener = change -> {
+        switch (ServerConfigSync.reconnectAction(getConnectionState())) {
+            case CONNECT:
+                mStartupAutoConnector.schedule("config");
+                break;
+            case RECONNECT:
+                Log.i(TAG, "Server config changed while connected: reconnecting (" + change + ")");
+                mReconnectAfterConfigChange = true;
+                disconnect();
+                break;
+            default:
+                break;
+        }
+    };
 
     private final StartupAutoConnector.Host mStartupAutoConnectHost = new StartupAutoConnector.Host() {
         @Override
@@ -572,6 +595,7 @@ public class MumlaService extends HumlaService implements
         // Register for preference changes
         mSettings = Settings.getInstance(this);
         mStartupAutoConnector = new StartupAutoConnector(this, mSettings, mStartupAutoConnectHost);
+        ServerConfigSync.getInstance(this).addListener(mServerConfigListener);
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(this);
         preferences.registerOnSharedPreferenceChangeListener(this);
         startIdlePocketLock();
@@ -699,6 +723,7 @@ public class MumlaService extends HumlaService implements
         if (mStartupAutoConnector != null) {
             mStartupAutoConnector.cancel();
         }
+        ServerConfigSync.getInstance(this).removeListener(mServerConfigListener);
         // HumlaService detaches observers before disconnecting, so no disconnect callback reaches us.
         detachMapState();
         GpsBeaconManager.getInstance(this).stop();

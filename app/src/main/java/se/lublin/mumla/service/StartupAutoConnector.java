@@ -16,7 +16,7 @@ import se.lublin.mumla.Settings;
 import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
 import se.lublin.mumla.util.AppExecutors;
-import se.lublin.mumla.util.ServerConfigFileManager;
+import se.lublin.mumla.util.ServerConfigSync;
 
 /**
  * The single owner of the connect a freshly started app makes by itself. {@link MumlaService} owns
@@ -113,10 +113,10 @@ public final class StartupAutoConnector {
     @Nullable
     private Server pickTarget(boolean syncConfig) {
         try {
-            MumlaDatabase db = MumlaSQLiteDatabase.getInstance(mContext);
             if (syncConfig) {
-                ServerConfigFileManager.syncFromConfigFile(mContext, db, mSettings);
+                ServerConfigSync.getInstance(mContext).syncBlocking(false);
             }
+            MumlaDatabase db = MumlaSQLiteDatabase.getInstance(mContext);
             return StartupAutoConnect.pickTarget(db.getServers(), mSettings.getLastServer());
         } catch (Exception e) {
             Log.w(TAG, "Could not read the servers", e);

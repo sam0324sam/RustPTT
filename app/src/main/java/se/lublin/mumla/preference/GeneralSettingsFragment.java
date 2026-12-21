@@ -13,8 +13,6 @@ import java.util.Locale;
 
 import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.R;
-import se.lublin.mumla.app.UiBackgroundExecutor;
-import se.lublin.mumla.db.MumlaSQLiteDatabase;
 import se.lublin.mumla.util.ServerConfigFileManager;
 import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.service.TimezoneGuardianManager;
@@ -27,6 +25,7 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.IBinder;
 import se.lublin.mumla.service.RemoteOps;
+import se.lublin.mumla.util.ServerConfigSync;
 
 public class GeneralSettingsFragment extends MumlaPreferenceFragment {
     private Preference mCheckUpdatePref;
@@ -156,18 +155,8 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
     }
 
     private void reloadServerConfig() {
-        final Context appContext = requireContext().getApplicationContext();
-        UiBackgroundExecutor.execute(() -> {
-            ServerConfigFileManager.SyncReport report;
-            try {
-                report = ServerConfigFileManager.syncFromConfigFile(appContext,
-                        MumlaSQLiteDatabase.getInstance(appContext),
-                        se.lublin.mumla.Settings.getInstance(appContext));
-            } catch (Exception e) {
-                report = null;
-            }
-            final ServerConfigFileManager.SyncReport result = report;
-            UiBackgroundExecutor.postMain(() -> {
+        // A change reaches the service through ServerConfigSync's event; it switches to the new default.
+        ServerConfigSync.getInstance(requireContext()).syncAsync(true, result -> {
                 if (!isAdded()) {
                     return;
                 }
@@ -183,7 +172,6 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
                             result.inserted(), result.updated(), result.deleted());
                 }
                 Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
-            });
         });
     }
 
