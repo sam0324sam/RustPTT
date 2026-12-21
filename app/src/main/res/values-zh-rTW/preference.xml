@@ -80,8 +80,6 @@
     <string name="halfDuplexSum">於按鈕發話時靜音其他播放中的聲音以避免音訊回授。</string>
     <string name="handsetMode">耳麥</string>
     <string name="handsetModeSum">使用前聽筒和近接感測器來模擬傳統通話方式。</string>
-    <string name="pttSound">發話按鍵音效</string>
-    <string name="pttSoundSum">當按下發話按鍵時播放音效。</string>
     <string name="preprocessor_enabled">輸入預處理</string>
     <string name="preprocessor_enabled_sum">降低環境噪音並調整語音音量。</string>
     <string name="audio_per_packet">封包音訊長度</string>

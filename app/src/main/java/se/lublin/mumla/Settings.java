@@ -142,9 +142,6 @@ public class Settings {
     public static final String PREF_HANDSET_MODE = "handset_mode";
     public static final boolean DEFAULT_HANDSET_MODE = false;
 
-    public static final String PREF_PTT_SOUND = "ptt_sound";
-    public static final boolean DEFAULT_PTT_SOUND = true;
-
     public static final String PREF_PREPROCESSOR_ENABLED = "preprocessor_enabled";
     public static final boolean DEFAULT_PREPROCESSOR_ENABLED = true;
 
@@ -207,36 +204,19 @@ public class Settings {
     private Settings(Context ctx) {
         preferences = PreferenceManager.getDefaultSharedPreferences(ctx);
         removeLegacyKeys(preferences);
-        resetPttSoundOnce(preferences);
-    }
-
-    /** Marks that {@link #resetPttSoundOnce} has run on this install. */
-    static final String PREF_PTT_SOUND_RESET_DONE = "ptt_sound_reset_v1";
-
-    /**
-     * One-time reset of the PTT sound setting to its default (on). The settings screen used to
-     * declare a default of false, so opening it stored ptt_sound=false on many devices; the switch
-     * had no effect then, so those devices still heard the permit tone. Now that the switch really
-     * gates the tones, clear that stored value once so they keep the tone. A later choice by the
-     * user is kept, because the marker stops this from running again.
-     */
-    static void resetPttSoundOnce(SharedPreferences prefs) {
-        if (prefs.contains(PREF_PTT_SOUND_RESET_DONE)) {
-            return;
-        }
-        prefs.edit()
-                .remove(PREF_PTT_SOUND)
-                .putBoolean(PREF_PTT_SOUND_RESET_DONE, true)
-                .apply();
     }
 
     /**
-     * Keys written by the retired hub integration. Built by concatenation so the source keeps
-     * zero literal hub references (the release grep check) while still cleaning upgraded devices.
+     * Keys of retired settings, removed from upgraded installs:
+     * - the hub URL/token of the retired hub integration, built by concatenation so the source
+     *   keeps zero literal hub references (the release grep check);
+     * - the PTT sound switch (the permit and release tones are always on now) and the marker of
+     *   its short-lived one-time reset.
      */
-    static final String[] LEGACY_KEYS = {"hub" + "_url", "hub" + "_token"};
+    static final String[] LEGACY_KEYS = {"hub" + "_url", "hub" + "_token",
+            "ptt_sound", "ptt_sound_reset_v1"};
 
-    /** One-time, idempotent removal of the stale hub URL/token from upgraded installs. */
+    /** Idempotent removal of retired settings from upgraded installs. */
     static void removeLegacyKeys(SharedPreferences prefs) {
         SharedPreferences.Editor editor = null;
         for (String key : LEGACY_KEYS) {
@@ -422,10 +402,6 @@ public class Settings {
 
     public boolean isHandsetMode() {
         return false;
-    }
-
-    public boolean isPttSoundEnabled() {
-        return preferences.getBoolean(PREF_PTT_SOUND, DEFAULT_PTT_SOUND);
     }
 
     public boolean isPreprocessorEnabled() {

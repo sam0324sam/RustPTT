@@ -107,8 +107,6 @@
     <string name="halfDuplexSum">Mutes other playback during push-to-talk to avoid audio loops/feedback.</string>
     <string name="handsetMode">Handset</string>
     <string name="handsetModeSum">Uses the front speaker and proximity sensor to simulate a traditional phone call.</string>
-    <string name="pttSound">Push-to-talk sound</string>
-    <string name="pttSoundSum">Play sound effect when pressing the push-to-talk button.</string>
     <string name="preprocessor_enabled">Input pre-processing</string>
     <string name="preprocessor_enabled_sum">Suppresses ambient noise and normalizes audio volume.</string>
     <string name="audio_per_packet">Audio per packet</string>

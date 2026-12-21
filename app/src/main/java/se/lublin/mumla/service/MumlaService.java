@@ -122,8 +122,6 @@ public class MumlaService extends HumlaService implements
     private MumlaReconnectNotification mReconnectNotification;
     /** Proximity lock for handset mode. */
     private PowerManager.WakeLock mProximityLock;
-    /** Play sound when push to talk key is pressed */
-    private boolean mPTTSoundEnabled;
     /**
      * True if an error causing disconnection has been dismissed by the user.
      * This should serve as a hint not to bother the user.
@@ -497,7 +495,6 @@ public class MumlaService extends HumlaService implements
 
         // Register for preference changes
         mSettings = Settings.getInstance(this);
-        mPTTSoundEnabled = mSettings.isPttSoundEnabled();
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(this);
         preferences.registerOnSharedPreferenceChangeListener(this);
         startIdlePocketLock();
@@ -808,9 +805,6 @@ public class MumlaService extends HumlaService implements
             case Settings.PREF_AMPLITUDE_BOOST:
                 changedExtras.putFloat(EXTRAS_AMPLITUDE_BOOST,
                         mSettings.getAmplitudeBoostMultiplier());
-                break;
-            case Settings.PREF_PTT_SOUND:
-                mPTTSoundEnabled = mSettings.isPttSoundEnabled();
                 break;
             case Settings.PREF_INPUT_QUALITY:
                 changedExtras.putInt(EXTRAS_INPUT_QUALITY, mSettings.getInputQuality());
@@ -1172,30 +1166,20 @@ public class MumlaService extends HumlaService implements
         telemetry.incrementCounter("ptt_granted_total");
         telemetry.recordLatencyMs("ptt_keydown_to_tx_ms", SystemClock.elapsedRealtime() - pttStartMs);
 
-        // The permit tone (900->1200Hz, Rust pipeline with a PttSoundManager fallback) follows the
-        // "PTT sound" setting. When it plays, the mic waits out a guard so the tone is not fed back;
-        // with the tone off there is nothing to guard against and TX opens at once.
-        boolean playTone = mPTTSoundEnabled;
-        boolean playedNative = false;
-        if (playTone) {
-            playedNative = playNativePttTone(se.lublin.humla.audio.NativeAudio.RX_LOCAL_TONE_START);
-            if (playedNative) {
-                markLocalSoundPlaying(280L);
-            } else if (mPttSoundManager != null) {
-                mPttSoundManager.playPermitTone();
-            }
+        // Walkie-talkie PTT always plays the 900->1200Hz permit tone (Rust pipeline, PttSoundManager
+        // fallback) and holds the mic for a guard so the tone is not fed back into TX.
+        boolean playedNative = playNativePttTone(se.lublin.humla.audio.NativeAudio.RX_LOCAL_TONE_START);
+        if (playedNative) {
+            markLocalSoundPlaying(280L);
+        } else if (mPttSoundManager != null) {
+            mPttSoundManager.playPermitTone();
         }
         if (mUiHandler != null) {
             mPendingPermitTx = true;
             mUiHandler.removeCallbacks(mDelayedPermitTxRunnable);
-            if (playTone) {
-                mUiHandler.postDelayed(mDelayedPermitTxRunnable, PERMIT_TONE_MIC_GUARD_MS);
-                Log.i(TAG, "PTT granted: Playing " + (playedNative ? "Rust" : "Java")
-                        + " DMR permit tone (" + PERMIT_TONE_MIC_GUARD_MS + "ms guard before TX)");
-            } else {
-                mUiHandler.post(mDelayedPermitTxRunnable);
-                Log.i(TAG, "PTT granted: PTT sound off, transmitting without permit tone or guard");
-            }
+            mUiHandler.postDelayed(mDelayedPermitTxRunnable, PERMIT_TONE_MIC_GUARD_MS);
+            Log.i(TAG, "PTT granted: Playing " + (playedNative ? "Rust" : "Java")
+                    + " DMR permit tone (" + PERMIT_TONE_MIC_GUARD_MS + "ms guard before TX)");
         } else {
             setTalkingState(true);
             if (!mPttWatchdogHeld) {
@@ -1214,7 +1198,7 @@ public class MumlaService extends HumlaService implements
         Log.d(TAG, "onTalkKeyUp triggered");
         boolean wasActive = isTalking() || mPendingPermitTx;
         stopTalkingAndCleanup();
-        if (wasActive && mPTTSoundEnabled) {
+        if (wasActive) {
             boolean playedNative = playNativePttTone(se.lublin.humla.audio.NativeAudio.RX_LOCAL_TONE_END);
             if (playedNative) {
                 markLocalSoundPlaying(220L);

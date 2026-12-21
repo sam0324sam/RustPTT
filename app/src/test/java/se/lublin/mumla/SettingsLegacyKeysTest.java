@@ -72,6 +72,20 @@ public class SettingsLegacyKeysTest {
     }
 
     @Test
+    public void removesRetiredPttSoundSwitchAndItsResetMarker() {
+        Map<String, Object> data = new HashMap<>();
+        data.put("ptt_sound", false);
+        data.put("ptt_sound_reset_v1", true);
+        data.put("other", "keep");
+        int[] applies = {0};
+        Settings.removeLegacyKeys(fake(data, applies));
+        assertFalse(data.containsKey("ptt_sound"));
+        assertFalse(data.containsKey("ptt_sound_reset_v1"));
+        assertTrue(data.containsKey("other"));
+        assertEquals(1, applies[0]);
+    }
+
+    @Test
     public void idempotentAndNoWriteWhenAbsent() {
         Map<String, Object> data = new HashMap<>();
         data.put("other", "keep");
