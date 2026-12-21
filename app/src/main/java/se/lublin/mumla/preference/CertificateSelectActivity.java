@@ -63,7 +63,7 @@ public class CertificateSelectActivity extends BaseClarityActivity implements Di
             Settings settings = Settings.getInstance(appContext);
             List<ICertificateItem> items = new ArrayList<>();
             items.add(new NoCertificateItem(noCertLabel, settings));
-            MumlaDatabase database = new MumlaSQLiteDatabase(appContext);
+            MumlaDatabase database = MumlaSQLiteDatabase.getInstance(appContext);
             try {
                 for (DatabaseCertificate certificate : database.getCertificates()) {
                     items.add(new CertificateItem(certificate, settings));
@@ -71,8 +71,6 @@ public class CertificateSelectActivity extends BaseClarityActivity implements Di
             } catch (Exception e) {
                 Log.w(TAG, "Failed to load certificates", e);
                 TelemetryStore.getInstance(appContext).recordEvent("UI-504", 0, 0);
-            } finally {
-                database.close();
             }
 
             UiBackgroundExecutor.postMain(() -> {

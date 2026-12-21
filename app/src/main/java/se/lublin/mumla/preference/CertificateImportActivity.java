@@ -189,12 +189,8 @@ public class CertificateImportActivity extends BaseClarityActivity {
                 return;
             }
 
-            MumlaDatabase database = new MumlaSQLiteDatabase(appContext);
-            try {
-                database.addCertificate(fileName, normalizedP12);
-            } finally {
-                database.close();
-            }
+            MumlaDatabase database = MumlaSQLiteDatabase.getInstance(appContext);
+            database.addCertificate(fileName, normalizedP12);
 
             UiBackgroundExecutor.postMain(() -> {
                 if (!isFinishing() && !isDestroyed()) {

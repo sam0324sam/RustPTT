@@ -79,7 +79,7 @@ public class CertificateExportActivity extends BaseClarityActivity implements Di
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        mDatabase = new MumlaSQLiteDatabase(this);
+        mDatabase = MumlaSQLiteDatabase.getInstance(this);
         mCertificates = mDatabase.getCertificates();
 
         if (savedInstanceState != null && savedInstanceState.containsKey(STATE_PENDING_CERT_ID)) {
@@ -122,9 +122,6 @@ public class CertificateExportActivity extends BaseClarityActivity implements Di
             mActiveDialog.dismiss();
         }
         mActiveDialog = null;
-        if (mDatabase != null) {
-            mDatabase.close();
-        }
         super.onDestroy();
     }
 

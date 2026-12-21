@@ -101,12 +101,8 @@ public class MumlaCertificateGenerateTask extends AsyncTask<Void, Void, Database
             SimpleDateFormat dateFormat = new SimpleDateFormat(DATE_FORMAT, Locale.getDefault());
             String fileName = mAppContext.getString(R.string.certificate_export_format, dateFormat.format(new Date()));
 
-            MumlaDatabase database = new MumlaSQLiteDatabase(mAppContext);
-            try {
-                return database.addCertificate(fileName, baos.toByteArray());
-            } finally {
-                database.close();
-            }
+            MumlaDatabase database = MumlaSQLiteDatabase.getInstance(mAppContext);
+            return database.addCertificate(fileName, baos.toByteArray());
         } catch (Exception e) {
             Log.w(TAG, "Failed to generate certificate", e);
             TelemetryStore.getInstance(mAppContext).recordEvent("UI-504", 3, 0);

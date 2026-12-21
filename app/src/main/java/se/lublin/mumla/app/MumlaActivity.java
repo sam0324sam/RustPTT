@@ -453,7 +453,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             }
         });
 
-        mDatabase = new MumlaSQLiteDatabase(this);
+        mDatabase = MumlaSQLiteDatabase.getInstance(this);
         scheduleBackgroundStartupSync(true);
         // With the screen dark this activity is never resumed, so it never binds or connects: the service does.
         MumlaService.requestAutoConnect(this);
@@ -690,9 +690,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         if (mFirstRunGenerateTask != null) {
             mFirstRunGenerateTask.dismissDialogSafely();
             mFirstRunGenerateTask = null;
-        }
-        if (mDatabase != null) {
-            mDatabase.close();
         }
         super.onDestroy();
     }
