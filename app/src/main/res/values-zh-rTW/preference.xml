@@ -4,7 +4,6 @@
     <string name="theme_light">淺色</string>
     <string name="theme_dark">深色</string>
     <string name="about">關於</string>
-    <string name="authentication">驗證</string>
     <string name="general">一般</string>
     <string name="advancedAudio">進階</string>
     <string name="appearance">外觀</string>
@@ -26,7 +25,6 @@
     <string name="chatNotifications">聊天通知</string>
     <string name="chatNotificationsSum">顯示新的聊天訊息。</string>
     <string name="defaultUsername">預設使用者名稱</string>
-    <string name="certificateGenerate">產生憑證</string>
     <string name="voiceActivitySettings">語音活動設定</string>
     <string name="disableOpus">避免 Opus 編解碼器</string>
     <string name="useTts">文字轉語音</string>
@@ -48,7 +46,6 @@
     <string name="detectionThresholdSum">最小啟動發話音量 (當發話模式為音量偵測時)。</string>
     <string name="defaultUsernameSum">新增伺服器時或連上公共伺服器時預填的名稱。</string>
     <string name="defaultUsernameDefault">Mumla_User</string>
-    <string name="certificateGenerateSum">產生新的 Mumla 自簽憑證。推薦新手使用。</string>
     <string name="pttSettings">按鍵發話設定</string>
     <string name="echoCancellationDisabled">停用</string>
     <string name="echoCancellationMethodSum">降低使用裝置上的喇叭進行通話時的迴音。品質視裝置而定。</string>
@@ -74,8 +71,6 @@
     <string name="pressKeyInfo">App 必須為開啟狀態才能使用此功能 (Android 系統限制)。</string>
     <string name="loadImagesSum">在聊天中下載並顯示圖片。</string>
     <string name="loadImages">外部圖片</string>
-    <string name="clearServerCertificates">清除伺服器憑證</string>
-    <string name="clearServerCertificatesSum">自 Mumla 清除所有已信任的伺服器憑證。</string>
     <string name="halfDuplex">單向語音</string>
     <string name="halfDuplexSum">於按鈕發話時靜音其他播放中的聲音以避免音訊回授。</string>
     <string name="handsetMode">耳麥</string>
@@ -86,12 +81,6 @@
     <string name="audio_per_packet_sum">每個封包的音訊長度。</string>
     <string name="stay_awake">螢幕恆亮</string>
     <string name="stay_awake_sum">當使用 Mumla 時保持螢幕亮起。</string>
-    <string name="pref_certificate_title">憑證</string>
-    <string name="pref_certificate_summary">連線至伺服器時預設使用的憑證。</string>
-    <string name="pref_import_certificate_title">匯入憑證</string>
-    <string name="pref_import_certificate_summary">從外部儲存空間匯入憑證。</string>
-    <string name="pref_export_certificate_title">匯出憑證</string>
-    <string name="pref_export_certificate_summary">匯出憑證至外部儲存空間。</string>
     <string name="pref_show_user_count">顯示頻道使用者數</string>
     <string name="pref_show_user_count_summary">在頻道樹狀圖中顯示使用者數。</string>
     <string name="pref_start_up_in_pinned_mode">釘選頻道模式</string>

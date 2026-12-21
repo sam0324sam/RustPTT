@@ -18,7 +18,6 @@ import java.util.Map;
 
 import se.lublin.humla.Constants;
 import se.lublin.humla.model.Server;
-import se.lublin.mumla.db.DatabaseCertificate;
 import se.lublin.mumla.db.MumlaDatabase;
 
 import static org.junit.Assert.assertEquals;
@@ -100,10 +99,6 @@ public class ServerConfigFileManagerTest {
         @Override public List<Integer> getLocalIgnoredUsers(long serverId) { return Collections.emptyList(); }
         @Override public void addLocalIgnoredUser(long serverId, int userId) {}
         @Override public void removeLocalIgnoredUser(long serverId, int userId) {}
-        @Override public DatabaseCertificate addCertificate(String name, byte[] certificate) { return null; }
-        @Override public List<DatabaseCertificate> getCertificates() { return Collections.emptyList(); }
-        @Override public byte[] getCertificateData(long id) { return null; }
-        @Override public void removeCertificate(long id) {}
     }
 
     @Test

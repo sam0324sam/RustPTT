@@ -30,7 +30,6 @@ import java.net.ConnectException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
-import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -215,21 +214,7 @@ public class HumlaTCP extends HumlaNetworkThread {
                 error("TCP read timed out", e, HumlaException.HumlaDisconnectReason.PING_TIMEOUT);
             }
         } catch (SSLHandshakeException e) {
-            final X509Certificate[] chain = mSocketFactory.getServerChain();
-            final TCPConnectionListener listener = mListener;
-            if (chain != null && listener != null) {
-                if (!mRunning) return;
-                // Mark disconnect notified so finally block does not double-fire onTCPConnectionDisconnect
-                mDisconnectNotified.set(true);
-                executeOnMainThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        listener.onTLSHandshakeFailed(chain);
-                    }
-                });
-            } else {
-                error("Could not verify host certificate", e, HumlaException.HumlaDisconnectReason.TLS_HANDSHAKE_FAILED);
-            }
+            error("TLS handshake failed", e, HumlaException.HumlaDisconnectReason.TLS_HANDSHAKE_FAILED);
         } catch (EOFException e) {
             error("Connection closed by remote host", e, HumlaException.HumlaDisconnectReason.SOCKET_EOF);
         } catch (SocketException e) {
@@ -417,7 +402,6 @@ public class HumlaTCP extends HumlaNetworkThread {
 
     public interface TCPConnectionListener {
         void onTCPConnectionEstablished();
-        void onTLSHandshakeFailed(X509Certificate[] chain);
         void onTCPConnectionFailed(HumlaException e);
         void onTCPConnectionDisconnect();
         void onTCPMessageReceived(HumlaTCPMessageType type, int length, byte[] data);

@@ -108,12 +108,6 @@ public class Settings {
     public static final String PREF_PTT_BUTTON_HEIGHT = "pttButtonHeight";
     public static final int DEFAULT_PTT_BUTTON_HEIGHT = 150;
 
-    /**
-     * The DB identifier for the default certificate.
-     * @see se.lublin.mumla.db.DatabaseCertificate
-     */
-    public static final String PREF_CERT_ID = "certificateId";
-
     public static final String PREF_DEFAULT_USERNAME = "defaultUsername";
     public static final String DEFAULT_DEFAULT_USERNAME = "Mumla_User"; // funny var name
 
@@ -125,9 +119,6 @@ public class Settings {
 
     public static final String PREF_DISABLE_OPUS = "disableOpus";
     public static final Boolean DEFAULT_DISABLE_OPUS = false;
-
-    public static final String PREF_FIRST_RUN = "firstRun";
-    public static final Boolean DEFAULT_FIRST_RUN = true;
 
     public static final String PREF_LOAD_IMAGES = "load_images";
     public static final boolean DEFAULT_LOAD_IMAGES = true;
@@ -211,10 +202,13 @@ public class Settings {
      * - the hub URL/token of the retired hub integration, built by concatenation so the source
      *   keeps zero literal hub references (the release grep check);
      * - the PTT sound switch (the permit and release tones are always on now) and the marker of
-     *   its short-lived one-time reset.
+     *   its short-lived one-time reset;
+     * - the client certificate choice and the first-run flag that only drove the certificate
+     *   prompt (identity is the server password and name now).
      */
     static final String[] LEGACY_KEYS = {"hub" + "_url", "hub" + "_token",
-            "ptt_sound", "ptt_sound_reset_v1"};
+            "ptt_sound", "ptt_sound_reset_v1",
+            "certificateId", "firstRun"};
 
     /** Idempotent removal of retired settings from upgraded installs. */
     static void removeLegacyKeys(SharedPreferences prefs) {
@@ -307,10 +301,6 @@ public class Settings {
         return preferences.getInt(Settings.PREF_PTT_BUTTON_HEIGHT, DEFAULT_PTT_BUTTON_HEIGHT);
     }
 
-    public long getDefaultCertificate() {
-        return preferences.getLong(PREF_CERT_ID, -1);
-    }
-
     public String getDefaultUsername() {
         return preferences.getString(PREF_DEFAULT_USERNAME, DEFAULT_DEFAULT_USERNAME);
     }
@@ -378,16 +368,8 @@ public class Settings {
         preferences.edit().putBoolean(PREF_USE_TOR, false).apply();
     }
 
-    public boolean isFirstRun() {
-        return preferences.getBoolean(PREF_FIRST_RUN, DEFAULT_FIRST_RUN);
-    }
-
     public boolean shouldLoadExternalImages() {
         return preferences.getBoolean(PREF_LOAD_IMAGES, DEFAULT_LOAD_IMAGES);
-    }
-
-    public void setFirstRun(boolean run) {
-        preferences.edit().putBoolean(PREF_FIRST_RUN, run).apply();
     }
 
     public int getFramesPerPacket() {
@@ -414,18 +396,6 @@ public class Settings {
 
     public boolean shouldStayAwake() {
         return false;
-    }
-
-    public void setDefaultCertificateId(long defaultCertificateId) {
-        preferences.edit().putLong(PREF_CERT_ID, defaultCertificateId).apply();
-    }
-
-    public void disableCertificate() {
-        preferences.edit().putLong(PREF_CERT_ID, -1).apply();
-    }
-
-    public boolean isUsingCertificate() {
-        return getDefaultCertificate() >= 0;
     }
 
     public boolean shouldShowUserCount() {

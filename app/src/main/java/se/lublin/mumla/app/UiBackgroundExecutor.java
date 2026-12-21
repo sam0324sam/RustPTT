@@ -10,7 +10,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Lightweight bounded background I/O executor for UI-layer tasks (config sync,
- * certificate I/O, audio sample-rate probing). Core thread times out when idle
+ * audio sample-rate probing). Core thread times out when idle
  * so RAM and thread overhead stay minimal on low-memory devices (Anysecu G393).
  */
 public final class UiBackgroundExecutor {

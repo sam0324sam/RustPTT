@@ -20,6 +20,13 @@
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
+    <EditTextPreference
+        android:key="defaultUsername"
+        android:summary="@string/defaultUsernameSum"
+        android:title="@string/defaultUsername"
+        android:defaultValue="@string/defaultUsernameDefault"
+        app:iconSpaceReserved="false"/>
+
     <PreferenceCategory
         android:title="@string/pref_remote_ops_title"
         app:iconSpaceReserved="false">

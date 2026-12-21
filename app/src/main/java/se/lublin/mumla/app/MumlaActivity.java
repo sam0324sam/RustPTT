@@ -20,7 +20,6 @@ package se.lublin.mumla.app;
 import android.Manifest;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
@@ -40,7 +39,6 @@ import android.view.ViewTreeObserver;
 import android.widget.AdapterView;
 import android.widget.EditText;
 import android.widget.ListView;
-import android.widget.TextView;
 import android.view.ViewGroup;
 import android.widget.Toast;
 
@@ -66,11 +64,6 @@ import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
 import java.net.MalformedURLException;
-import java.security.KeyStore;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.security.cert.CertificateException;
-import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -87,12 +80,10 @@ import se.lublin.mumla.R;
 import se.lublin.mumla.Settings;
 import se.lublin.mumla.channel.ChannelFragment;
 import se.lublin.mumla.channel.ServerInfoFragment;
-import se.lublin.mumla.db.DatabaseCertificate;
 import se.lublin.mumla.db.DatabaseProvider;
 import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
 import se.lublin.mumla.map.MapFragment;
-import se.lublin.mumla.preference.MumlaCertificateGenerateTask;
 import se.lublin.mumla.preference.SettingsActivity;
 import se.lublin.mumla.servers.FavouriteServerListFragment;
 import se.lublin.mumla.servers.ServerEditFragment;
@@ -105,7 +96,6 @@ import se.lublin.mumla.util.AppUpdaterManager;
 import se.lublin.mumla.util.DisplayClarityHelper;
 import se.lublin.mumla.util.HumlaServiceFragment;
 import se.lublin.mumla.util.HumlaServiceProvider;
-import se.lublin.mumla.util.MumlaTrustStore;
 import se.lublin.mumla.util.ServerConfigFileManager;
 import se.lublin.mumla.location.LocationPermissions;
 
@@ -162,11 +152,9 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
     private AlertDialog mConnectingDialog;
     private AlertDialog mErrorDialog;
-    private AlertDialog mTlsDialog;
     private AlertDialog mPermissionDeniedDialog;
     private AlertDialog mDisconnectDialog;
     private AlertDialog mReconnectDialog;
-    private MumlaCertificateGenerateTask mFirstRunGenerateTask;
 
     /**
      * List of fragments to be notified about service state changes.
@@ -299,81 +287,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             supportInvalidateOptionsMenu();
 
             updateConnectionState(getService());
-        }
-
-        @Override
-        public void onTLSHandshakeFailed(X509Certificate[] chain) {
-            if (chain == null || chain.length == 0 || isFinishing() || isDestroyed()) {
-                return;
-            }
-            IMumlaService service = getService();
-            if (service == null) {
-                return;
-            }
-            final Server lastServer = service.getTargetServer();
-            if (lastServer == null) {
-                return;
-            }
-            try {
-                final X509Certificate x509 = chain[0];
-                View layout = getLayoutInflater().inflate(R.layout.certificate_info, null);
-                TextView textView = layout.findViewById(R.id.certificate_info_text);
-                try {
-                    MessageDigest digest1 = MessageDigest.getInstance("SHA-1");
-                    MessageDigest digest2 = MessageDigest.getInstance("SHA-256");
-                    byte[] certEncoded = x509.getEncoded();
-                    String hexDigest1 = formatColonHex(digest1.digest(certEncoded));
-                    String hexDigest2 = formatColonHex(digest2.digest(certEncoded));
-
-                    textView.setText(getString(R.string.certificate_info,
-                            x509.getSubjectDN().getName(),
-                            x509.getNotBefore().toString(),
-                            x509.getNotAfter().toString(),
-                            hexDigest1,
-                            hexDigest2));
-                } catch (NoSuchAlgorithmException e) {
-                    Log.w(TAG, "Digest algorithm unavailable", e);
-                    textView.setText(x509.toString());
-                }
-                dismissDialogSafely(mTlsDialog);
-                mTlsDialog = new MaterialAlertDialogBuilder(MumlaActivity.this)
-                        .setTitle(R.string.untrusted_certificate)
-                        .setView(layout)
-                        .setPositiveButton(R.string.allow, (dialog, which) -> {
-                            final Context appContext = getApplicationContext();
-                            UiBackgroundExecutor.execute(() -> {
-                                boolean saved = false;
-                                try {
-                                    // One entry per host:port, so two servers on the same host
-                                    // (e.g. a test server on another port) don't replace each other.
-                                    String alias = lastServer.getHost() + ":" + lastServer.getPort();
-                                    KeyStore trustStore = MumlaTrustStore.getTrustStore(appContext);
-                                    trustStore.setCertificateEntry(alias, x509);
-                                    MumlaTrustStore.saveTrustStore(appContext, trustStore);
-                                    saved = true;
-                                } catch (Exception e) {
-                                    Log.w(TAG, "Failed to save trusted certificate", e);
-                                    TelemetryStore.getInstance(appContext).recordEvent("UI-504", 4, 0);
-                                }
-                                final boolean success = saved;
-                                UiBackgroundExecutor.postMain(() -> {
-                                    if (success) {
-                                        Toast.makeText(appContext, R.string.trust_added, Toast.LENGTH_LONG).show();
-                                        if (!isFinishing() && !isDestroyed()) {
-                                            connectToServer(lastServer);
-                                        }
-                                    } else {
-                                        Toast.makeText(appContext, R.string.trust_add_failed, Toast.LENGTH_LONG).show();
-                                    }
-                                });
-                            });
-                        })
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .show();
-            } catch (CertificateException e) {
-                Log.w(TAG, "Failed to read peer X509 certificate", e);
-                TelemetryStore.getInstance(MumlaActivity.this).recordEvent("UI-504", 5, 0);
-            }
         }
 
         @Override
@@ -537,10 +450,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                     Log.w(TAG, "Failed to parse mumble URL", e);
                 }
             }
-
-            if (mSettings.isFirstRun()) {
-                showFirstRunGuide();
-            }
         }
 
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
@@ -659,8 +568,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         mErrorDialog = null;
         dismissDialogSafely(mConnectingDialog);
         mConnectingDialog = null;
-        dismissDialogSafely(mTlsDialog);
-        mTlsDialog = null;
         dismissDialogSafely(mPermissionDeniedDialog);
         mPermissionDeniedDialog = null;
         dismissDialogSafely(mDisconnectDialog);
@@ -688,10 +595,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
     @Override
     protected void onDestroy() {
-        if (mFirstRunGenerateTask != null) {
-            mFirstRunGenerateTask.dismissDialogSafely();
-            mFirstRunGenerateTask = null;
-        }
         super.onDestroy();
     }
 
@@ -848,33 +751,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
         mDrawerLayout.closeDrawers();
         loadDrawerFragment((int) id);
-    }
-
-    private void showFirstRunGuide() {
-        // Prompt the user to generate a certificate.
-        if (mSettings.isUsingCertificate()) {
-            mSettings.setFirstRun(false);
-            return;
-        }
-        String msg = getString(R.string.first_run_generate_certificate);
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.first_run_generate_certificate_title)
-                .setMessage(msg)
-                .setPositiveButton(R.string.generate, (DialogInterface dialog, int which) -> {
-                    mFirstRunGenerateTask = new MumlaCertificateGenerateTask(MumlaActivity.this) {
-                        @Override
-                        protected void onPostExecute(DatabaseCertificate result) {
-                            super.onPostExecute(result);
-                            if (result != null) {
-                                Settings.getInstance(getApplicationContext())
-                                        .setDefaultCertificateId(result.getId());
-                            }
-                        }
-                    };
-                    mFirstRunGenerateTask.execute();
-                    mSettings.setFirstRun(false);
-                })
-                .show();
     }
 
     @Override
@@ -1268,20 +1144,5 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 connectToServer(server);
                 break;
         }
-    }
-
-    private static String formatColonHex(byte[] bytes) {
-        StringBuilder sb = new StringBuilder(bytes.length * 3);
-        for (int i = 0; i < bytes.length; i++) {
-            if (i > 0) {
-                sb.append(':');
-            }
-            int b = bytes[i] & 0xFF;
-            if (b < 0x10) {
-                sb.append('0');
-            }
-            sb.append(Integer.toHexString(b));
-        }
-        return sb.toString();
     }
 }

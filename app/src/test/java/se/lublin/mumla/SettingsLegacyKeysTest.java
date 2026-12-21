@@ -86,6 +86,20 @@ public class SettingsLegacyKeysTest {
     }
 
     @Test
+    public void removesRetiredCertificateChoiceAndFirstRunFlag() {
+        Map<String, Object> data = new HashMap<>();
+        data.put("certificateId", 3L);
+        data.put("firstRun", false);
+        data.put("defaultUsername", "keep");
+        int[] applies = {0};
+        Settings.removeLegacyKeys(fake(data, applies));
+        assertFalse(data.containsKey("certificateId"));
+        assertFalse(data.containsKey("firstRun"));
+        assertTrue(data.containsKey("defaultUsername"));
+        assertEquals(1, applies[0]);
+    }
+
+    @Test
     public void idempotentAndNoWriteWhenAbsent() {
         Map<String, Object> data = new HashMap<>();
         data.put("other", "keep");

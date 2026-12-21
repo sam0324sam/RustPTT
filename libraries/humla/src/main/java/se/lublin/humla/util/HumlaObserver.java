@@ -17,7 +17,6 @@
 
 package se.lublin.humla.util;
 
-import java.security.cert.X509Certificate;
 
 import se.lublin.humla.model.IChannel;
 import se.lublin.humla.model.IMessage;
@@ -40,11 +39,6 @@ public class HumlaObserver implements IHumlaObserver {
 
     @Override
     public void onDisconnected(HumlaException e) {
-
-    }
-
-    @Override
-    public void onTLSHandshakeFailed(X509Certificate[] chain) {
 
     }
 

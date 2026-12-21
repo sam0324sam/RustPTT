@@ -20,5 +20,4 @@
 <resources>
     <string name="app_name">RustPTT</string>
     <string name="notification_message">%1$s: %2$s</string>
-    <string name="certificate_export_format">mumla_%s.p12</string>
 </resources>

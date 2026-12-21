@@ -83,7 +83,7 @@ RustPTT 是開源 Android 語音 App [Mumla](https://gitlab.com/quite/mumla) 的
 
 ### Rust 核心與效能
 
-將 OCB-AES128 加密、PKCS#12/X.509 憑證、Opus/Speex 編解碼、**強風保護 DSP（`AdaptiveWindGuard`）**、**`RxMixerEngine` 多人混音／信令提示音合成與自適應 Jitter Buffer**、**原生 `UdpSocket` 收發引擎**、**雙向 `AAudio` 低延遲音訊 HAL（`perfMode=12`，Android 9 以上；Android 8.x 自動改用 `AudioRecord`／`AudioTrack`）** 與 **國際標準硬體 LED 控制器** 整合為單一原生函式庫 `libmumla_native.so`，達成端到端零 GC 語音熱路徑與待機零輪詢省電：
+將 OCB-AES128 加密、Opus/Speex 編解碼、**強風保護 DSP（`AdaptiveWindGuard`）**、**`RxMixerEngine` 多人混音／信令提示音合成與自適應 Jitter Buffer**、**原生 `UdpSocket` 收發引擎**、**雙向 `AAudio` 低延遲音訊 HAL（`perfMode=12`，Android 9 以上；Android 8.x 自動改用 `AudioRecord`／`AudioTrack`）** 與 **國際標準硬體 LED 控制器** 整合為單一原生函式庫 `libmumla_native.so`，達成端到端零 GC 語音熱路徑與待機零輪詢省電：
 
 | 優化項目 | v1.x（改 Rust 前基線） | **目前版本（全語音 Rust + 伺服器 AI 降噪 + 硬體 LED）** | 優化幅度 |
 | :--- | :--- | :--- | :--- |
@@ -219,7 +219,6 @@ cd RustPTT
 
 # 執行 Rust、Android 單元測試與 Lint
 cargo test --manifest-path rust/mumla-audio/Cargo.toml
-cargo test --manifest-path rust/mumla-cert/Cargo.toml
 cargo test --manifest-path rust/mumla-native/Cargo.toml
 ./gradlew :libraries:humla:test :app:testFossDebugUnitTest :app:lintFossDebug
 

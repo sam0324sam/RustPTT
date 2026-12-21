@@ -134,26 +134,6 @@
         </activity>
 
         <activity
-            android:name=".preference.CertificateSelectActivity"
-            android:theme="@style/Theme.Mumla"
-            android:exported="false" />
-        <activity
-            android:name=".preference.CertificateImportActivity"
-            android:theme="@style/Theme.Mumla"
-            android:exported="false" />
-        <activity
-            android:name=".preference.CertificateExportActivity"
-            android:theme="@style/Theme.Mumla"
-            android:exported="false" />
-        <activity
-            android:name=".preference.CertificateGenerateActivity"
-            android:theme="@style/Theme.Mumla"
-            android:exported="false" />
-        <activity
-            android:name=".preference.ServerCertificateClearActivity"
-            android:theme="@style/Theme.Mumla"
-            android:exported="false" />
-        <activity
             android:name=".app.PocketLockActivity"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
             android:hardwareAccelerated="false"

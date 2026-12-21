@@ -52,8 +52,6 @@ jobs:
         run: |
           cargo clippy --manifest-path rust/mumla-audio/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path rust/mumla-audio/Cargo.toml
-          cargo clippy --manifest-path rust/mumla-cert/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path rust/mumla-cert/Cargo.toml
           cargo clippy --manifest-path rust/mumla-native/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path rust/mumla-native/Cargo.toml
           cargo build --release --manifest-path rust/mumla-native/Cargo.toml

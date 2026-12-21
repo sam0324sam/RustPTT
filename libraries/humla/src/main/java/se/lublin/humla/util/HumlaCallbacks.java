@@ -19,7 +19,6 @@ package se.lublin.humla.util;
 
 import android.util.Log;
 
-import java.security.cert.X509Certificate;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import se.lublin.humla.model.IChannel;
@@ -80,17 +79,6 @@ public class HumlaCallbacks implements IHumlaObserver {
                 observer.onDisconnected(e);
             } catch (Throwable t) {
                 Log.e(TAG, "Observer failed in onDisconnected", t);
-            }
-        }
-    }
-
-    @Override
-    public void onTLSHandshakeFailed(X509Certificate[] chain) {
-        for (IHumlaObserver observer : mCallbacks) {
-            try {
-                observer.onTLSHandshakeFailed(chain);
-            } catch (Throwable t) {
-                Log.e(TAG, "Observer failed in onTLSHandshakeFailed", t);
             }
         }
     }

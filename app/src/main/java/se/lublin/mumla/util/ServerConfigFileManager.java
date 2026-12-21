@@ -394,7 +394,6 @@ public final class ServerConfigFileManager {
             }
 
             if (configChanged) {
-                settings.setFirstRun(false);
                 settings.setAutoConnectOnStartEnabled(true);
                 syncPrefs.edit().putString(KEY_LAST_JSON_SNAPSHOT, normalizedSnapshot).apply();
             }

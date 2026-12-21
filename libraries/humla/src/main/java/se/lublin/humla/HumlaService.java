@@ -40,7 +40,6 @@ import android.util.Log;
 
 import org.minidns.dnsserverlookup.android21.AndroidUsingLinkProperties;
 
-import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -97,8 +96,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     /** A {@link Server} specifying the server to connect to. */
     public static final String EXTRAS_SERVER = "server";
     public static final String EXTRAS_AUTO_RECONNECT = "auto_reconnect";
-    public static final String EXTRAS_CERTIFICATE = "certificate";
-    public static final String EXTRAS_CERTIFICATE_PASSWORD = "certificate_password";
     public static final String EXTRAS_DETECTION_THRESHOLD = "detection_threshold";
     public static final String EXTRAS_AMPLITUDE_BOOST = "amplitude_boost";
     public static final String EXTRAS_TRANSMIT_MODE = "transmit_mode";
@@ -113,12 +110,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     public static final String EXTRAS_AUDIO_SOURCE = "audio_source";
     public static final String EXTRAS_AUDIO_STREAM = "audio_stream";
     public static final String EXTRAS_FRAMES_PER_PACKET = "frames_per_packet";
-    /** An optional path to a trust store for CA certificates. */
-    public static final String EXTRAS_TRUST_STORE = "trust_store";
-    /** The trust store's password. */
-    public static final String EXTRAS_TRUST_STORE_PASSWORD = "trust_store_password";
-    /** The trust store's format. */
-    public static final String EXTRAS_TRUST_STORE_FORMAT = "trust_store_format";
     public static final String EXTRAS_HALF_DUPLEX = "half_duplex";
     /** RustPTT device role announced on Authenticate: 0 = undeclared, 1 = radio, 2 = phone. */
     public static final String EXTRAS_RUSTPTT_ROLE = "rustptt_role";
@@ -132,8 +123,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     // Service settings
     private Server mServer;
     private boolean mAutoReconnect;
-    private byte[] mCertificate;
-    private String mCertificatePassword;
     private boolean mForceTcpPref;
     private boolean mForceTcp;
     private boolean mCellularTcpStandbyPref;
@@ -142,9 +131,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     private int mRustpttRole;
     private String mClientName;
     private List<String> mAccessTokens;
-    private String mTrustStore;
-    private String mTrustStorePassword;
-    private String mTrustStoreFormat;
     private List<Integer> mLocalMuteHistory;
     private List<Integer> mLocalIgnoreHistory;
     private AudioHandler.Builder mAudioBuilder;
@@ -739,8 +725,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             applyTransportKeepalivePolicy(mConnection);
             mConnection.setForceTCP(mForceTcp);
             mConnection.setUseTor(mUseTor);
-            mConnection.setKeys(mCertificate, mCertificatePassword);
-            mConnection.setTrustStore(mTrustStore, mTrustStorePassword, mTrustStoreFormat);
 
             mModelHandler = new ModelHandler(this, mCallbacks, this,
                     mLocalMuteHistory, mLocalIgnoreHistory);
@@ -860,11 +844,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
         // Auto-join previously remembered channel (Anysecu Walkie-Talkie feature)
         autoJoinLastChannel();
-    }
-
-    @Override
-    public void onConnectionHandshakeFailed(X509Certificate[] chain) {
-        mCallbacks.onTLSHandshakeFailed(chain);
     }
 
     @Override
@@ -1126,14 +1105,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         if (extras.containsKey(EXTRAS_AUTO_RECONNECT)) {
             mAutoReconnect = extras.getBoolean(EXTRAS_AUTO_RECONNECT);
         }
-        if (extras.containsKey(EXTRAS_CERTIFICATE)) {
-            mCertificate = extras.getByteArray(EXTRAS_CERTIFICATE);
-            reconnectNeeded = true;
-        }
-        if (extras.containsKey(EXTRAS_CERTIFICATE_PASSWORD)) {
-            mCertificatePassword = extras.getString(EXTRAS_CERTIFICATE_PASSWORD);
-            reconnectNeeded = true;
-        }
         if (extras.containsKey(EXTRAS_DETECTION_THRESHOLD)) {
             mActivityInputMode.setThreshold(extras.getFloat(EXTRAS_DETECTION_THRESHOLD));
         }
@@ -1202,18 +1173,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         }
         if (extras.containsKey(EXTRAS_FRAMES_PER_PACKET)) {
             mAudioBuilder.setTargetFramesPerPacket(extras.getInt(EXTRAS_FRAMES_PER_PACKET));
-        }
-        if (extras.containsKey(EXTRAS_TRUST_STORE)) {
-            mTrustStore = extras.getString(EXTRAS_TRUST_STORE);
-            reconnectNeeded = true;
-        }
-        if (extras.containsKey(EXTRAS_TRUST_STORE_PASSWORD)) {
-            mTrustStorePassword = extras.getString(EXTRAS_TRUST_STORE_PASSWORD);
-            reconnectNeeded = true;
-        }
-        if (extras.containsKey(EXTRAS_TRUST_STORE_FORMAT)) {
-            mTrustStoreFormat = extras.getString(EXTRAS_TRUST_STORE_FORMAT);
-            reconnectNeeded = true;
         }
         if (extras.containsKey(EXTRAS_RUSTPTT_ROLE)) {
             int role = extras.getInt(EXTRAS_RUSTPTT_ROLE, 0);

@@ -37,7 +37,6 @@ import se.lublin.mumla.db.MumlaDatabase;
 import se.lublin.mumla.service.DeviceRole;
 import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.telemetry.TelemetryStore;
-import se.lublin.mumla.util.MumlaTrustStore;
 
 /**
  * Constructs an intent for connection to a MumlaService and executes it.
@@ -87,9 +86,6 @@ public class ServerConnectTask extends AsyncTask<Server, Void, Intent> {
         connectIntent.putExtra(HumlaService.EXTRAS_AUDIO_SOURCE, audioSource);
         connectIntent.putExtra(HumlaService.EXTRAS_AUDIO_STREAM, audioStream);
         connectIntent.putExtra(HumlaService.EXTRAS_FRAMES_PER_PACKET, mSettings.getFramesPerPacket());
-        connectIntent.putExtra(HumlaService.EXTRAS_TRUST_STORE, MumlaTrustStore.getTrustStorePath(mAppContext));
-        connectIntent.putExtra(HumlaService.EXTRAS_TRUST_STORE_PASSWORD, MumlaTrustStore.getTrustStorePassword());
-        connectIntent.putExtra(HumlaService.EXTRAS_TRUST_STORE_FORMAT, MumlaTrustStore.getTrustStoreFormat());
         connectIntent.putExtra(HumlaService.EXTRAS_HALF_DUPLEX, mSettings.isHalfDuplex());
         connectIntent.putExtra(HumlaService.EXTRAS_RUSTPTT_ROLE, DeviceRole.current(mAppContext));
         connectIntent.putExtra(HumlaService.EXTRAS_ENABLE_PREPROCESSOR, mSettings.isPreprocessorEnabled());
@@ -99,14 +95,6 @@ public class ServerConnectTask extends AsyncTask<Server, Void, Intent> {
             ArrayList<Integer> ignoreHistory = (ArrayList<Integer>) mDatabase.getLocalIgnoredUsers(server.getId());
             connectIntent.putExtra(HumlaService.EXTRAS_LOCAL_MUTE_HISTORY, muteHistory);
             connectIntent.putExtra(HumlaService.EXTRAS_LOCAL_IGNORE_HISTORY, ignoreHistory);
-        }
-
-        if (mSettings.isUsingCertificate()) {
-            long certificateId = mSettings.getDefaultCertificate();
-            byte[] certificate = mDatabase.getCertificateData(certificateId);
-            if (certificate != null) {
-                connectIntent.putExtra(HumlaService.EXTRAS_CERTIFICATE, certificate);
-            }
         }
 
         connectIntent.setAction(HumlaService.ACTION_CONNECT);

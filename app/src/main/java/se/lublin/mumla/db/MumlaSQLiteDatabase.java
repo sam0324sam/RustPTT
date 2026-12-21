@@ -101,6 +101,8 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
             + "CONSTRAINT server_user UNIQUE(" + LOCAL_IGNORE_SERVER + "," + LOCAL_IGNORE_USER + ")"
             + ");";
 
+    // Client certificates are gone (identity is the server password and name), but the table
+    // stays so an OTA rollback still finds the schema it expects. Nothing reads or writes it.
     public static final String TABLE_CERTIFICATES = "certificates";
     public static final String COLUMN_CERTIFICATES_ID = "_id";
     public static final String COLUMN_CERTIFICATES_DATA = "data";
@@ -490,50 +492,6 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
         getWritableDatabase().delete(TABLE_LOCAL_IGNORE,
                 LOCAL_IGNORE_SERVER + "=? AND " + LOCAL_IGNORE_USER + "=?",
                 new String[]{String.valueOf(serverId), String.valueOf(userId)});
-    }
-
-    @Override
-    public DatabaseCertificate addCertificate(String name, byte[] certificate) {
-        ContentValues values = new ContentValues();
-        values.put(COLUMN_CERTIFICATES_NAME, name);
-        values.put(COLUMN_CERTIFICATES_DATA, certificate);
-        long id = getWritableDatabase().insert(TABLE_CERTIFICATES, null, values);
-        return new DatabaseCertificate(id, name);
-    }
-
-    @Override
-    public List<DatabaseCertificate> getCertificates() {
-        List<DatabaseCertificate> certificates = new ArrayList<>();
-        try (Cursor cursor = getReadableDatabase().query(
-                TABLE_CERTIFICATES,
-                new String[]{COLUMN_CERTIFICATES_ID, COLUMN_CERTIFICATES_NAME},
-                null, null, null, null, null)) {
-            while (cursor.moveToNext()) {
-                certificates.add(new DatabaseCertificate(cursor.getLong(0), cursor.getString(1)));
-            }
-        }
-        return certificates;
-    }
-
-    @Override
-    public byte[] getCertificateData(long id) {
-        try (Cursor cursor = getReadableDatabase().query(
-                TABLE_CERTIFICATES,
-                new String[]{COLUMN_CERTIFICATES_DATA},
-                COLUMN_CERTIFICATES_ID + "=?",
-                new String[]{String.valueOf(id)}, null, null, null)) {
-            if (!cursor.moveToFirst()) {
-                return null;
-            }
-            return cursor.getBlob(0);
-        }
-    }
-
-    @Override
-    public void removeCertificate(long id) {
-        getWritableDatabase().delete(TABLE_CERTIFICATES,
-                COLUMN_CERTIFICATES_ID + "=?",
-                new String[]{String.valueOf(id)});
     }
 
     @Override

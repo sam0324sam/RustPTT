@@ -43,7 +43,6 @@
     <string name="acknowledgementsSum">See who contributed to Mumla (web link)</string>
     <string name="licenses">Licenses</string>
 
-    <string name="authentication">Authentication</string>
     <string name="audioInputMethodSum">How audio transmission is activated.</string>
     <string name="audioInputMethod">Transmit mode</string>
     <string name="audioInputVolume">Microphone volume</string>
@@ -70,8 +69,6 @@
     <string name="defaultUsername">Default username</string>
     <string name="defaultUsernameSum">Prefilled name used when adding a server, or connecting to a public server.</string>
     <string name="defaultUsernameDefault">Mumla_User</string>
-    <string name="certificateGenerate">Generate certificate</string>
-    <string name="certificateGenerateSum">Generates a new self-signed Mumla certificate. Recommended for beginners.</string>
     <string name="pttSettings">Push-to-talk settings</string>
     <string name="voiceActivitySettings">Voice activity settings</string>
     <string name="disableOpus">Avoid Opus codec</string>
@@ -100,8 +97,6 @@
     <string name="pressKeyInfo">The app must be open to use this (due to Android restrictions).</string>
     <string name="loadImagesSum">Downloads and shows pictures in chat.</string>
     <string name="loadImages">External images</string>
-    <string name="clearServerCertificates">Clear server certificates</string>
-    <string name="clearServerCertificatesSum">Remove all trusted server certificates from Mumla.</string>
     <string name="version">Version</string>
     <string name="halfDuplex">One-way audio</string>
     <string name="halfDuplexSum">Mutes other playback during push-to-talk to avoid audio loops/feedback.</string>
@@ -113,12 +108,6 @@
     <string name="audio_per_packet_sum">The length of audio per voice packet.</string>
     <string name="stay_awake">Stay awake</string>
     <string name="stay_awake_sum">Keeps the screen on when Mumla is open.</string>
-    <string name="pref_certificate_title">Certificate</string>
-    <string name="pref_certificate_summary">The default to use when connecting to a server.</string>
-    <string name="pref_import_certificate_title">Import certificate</string>
-    <string name="pref_import_certificate_summary">Import one from external storage.</string>
-    <string name="pref_export_certificate_title">Export certificate</string>
-    <string name="pref_export_certificate_summary">Exports one to external storage.</string>
     <string name="pref_show_user_count">Show channel user count</string>
     <string name="pref_show_user_count_summary">Shows the number of users in channel subtrees.</string>
     <string name="pref_start_up_in_pinned_mode">Pinned channels mode</string>

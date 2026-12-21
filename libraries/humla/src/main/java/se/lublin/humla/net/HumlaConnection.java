@@ -33,10 +33,6 @@ import java.security.InvalidKeyException;
 import java.security.KeyManagementException;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
-import java.security.NoSuchProviderException;
-import java.security.PrivateKey;
-import java.security.cert.CertificateException;
-import java.security.cert.X509Certificate;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
@@ -110,11 +106,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     public static final int TOR_PORT = 9050;
 
     // Authentication
-    private byte[] mCertificate;
-    private String mCertificatePassword;
-    private String mTrustStorePath;
-    private String mTrustStorePassword;
-    private String mTrustStoreFormat;
 
     // Threading
     private ScheduledExecutorService mPingExecutorService;
@@ -964,17 +955,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         }
     }
 
-    public void setKeys(byte[] certificate, String password) {
-        mCertificate = certificate;
-        mCertificatePassword = password;
-    }
-
-    public void setTrustStore(String path, String password, String format) {
-        mTrustStorePath = path;
-        mTrustStorePassword = password;
-        mTrustStoreFormat = format;
-    }
-
     public int getServerVersion() throws NotSynchronizedException {
         if (!isSynchronized()) throw new NotSynchronizedException();
         return mServerVersion;
@@ -1136,25 +1116,11 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
     private HumlaSSLSocketFactory createSocketFactory() throws HumlaException {
         try {
-            if (mCertificate != null) {
-                Pkcs12CertStore.DecodedIdentity identity =
-                        Pkcs12CertStore.decode(mCertificate, mCertificatePassword);
-                return new HumlaSSLSocketFactory(identity.privateKey, identity.certificateChain,
-                        mTrustStorePath, mTrustStorePassword, mTrustStoreFormat);
-            }
-
-            return new HumlaSSLSocketFactory((PrivateKey) null, (X509Certificate[]) null,
-                    mTrustStorePath, mTrustStorePassword, mTrustStoreFormat);
+            return new HumlaSSLSocketFactory();
         } catch (KeyManagementException | KeyStoreException e) {
             throw new HumlaException("Could not initialize TLS context", e,
                     HumlaException.HumlaDisconnectReason.OTHER_ERROR);
-        } catch (IOException e) {
-            throw new HumlaException("Could not read certificate file", e,
-                    HumlaException.HumlaDisconnectReason.OTHER_ERROR);
-        } catch (CertificateException e) {
-            throw new HumlaException("Could not read certificate", e,
-                    HumlaException.HumlaDisconnectReason.OTHER_ERROR);
-        } catch (NoSuchAlgorithmException | NoSuchProviderException e) {
+        } catch (NoSuchAlgorithmException e) {
             throw new RuntimeException("SSL context initialization failed", e);
         }
     }
@@ -1260,20 +1226,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         HumlaConnectionListener listener = mListener;
         if (listener != null) {
             listener.onConnectionEstablished();
-        }
-    }
-
-    @Override
-    public void onTLSHandshakeFailed(X509Certificate[] chain) {
-        HumlaException tlsError = new HumlaException("TLS handshake failed",
-                HumlaException.HumlaDisconnectReason.TLS_HANDSHAKE_FAILED);
-        mExceptionHandled.set(true);
-        mError = tlsError;
-        disconnect();
-        HumlaConnectionListener listener = mListener;
-        if (listener != null) {
-            listener.onConnectionHandshakeFailed(chain);
-            listener.onConnectionDisconnected(tlsError);
         }
     }
 
@@ -1555,7 +1507,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     public interface HumlaConnectionListener {
         void onConnectionEstablished();
         void onConnectionSynchronized();
-        void onConnectionHandshakeFailed(X509Certificate[] chain);
         void onConnectionDisconnected(HumlaException e);
         void onConnectionWarning(String warning);
     }

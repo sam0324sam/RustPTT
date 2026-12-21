@@ -3,7 +3,6 @@
 pub mod aaudio_engine;
 pub mod hardware_led;
 pub mod jni_audio;
-pub mod jni_cert;
 pub mod jni_realtime;
 pub mod jni_support;
 pub mod udp_engine;
