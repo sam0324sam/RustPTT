@@ -248,7 +248,38 @@ fn with_link<R>(handle: jlong, default: R, f: impl FnOnce(&LinkEntry) -> R) -> R
 
 /// Runs a JNI body, turning a panic into `default`.
 fn guarded<R>(default: R, f: impl FnOnce() -> R) -> R {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(default)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
+        let what = p
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        log_error(&format!("panic in a LinkNative call: {what}"));
+        default
+    })
+}
+
+/// One line to Android logcat (tag `RustpttLink`); stderr on host builds.
+fn log_error(msg: &str) {
+    #[cfg(target_os = "android")]
+    {
+        #[link(name = "log")]
+        unsafe extern "C" {
+            fn __android_log_write(
+                prio: std::ffi::c_int,
+                tag: *const std::ffi::c_char,
+                text: *const std::ffi::c_char,
+            ) -> std::ffi::c_int;
+        }
+        if let Ok(text) = std::ffi::CString::new(msg) {
+            // SAFETY: both pointers are valid NUL-terminated strings for the duration of the call.
+            unsafe {
+                __android_log_write(6, c"RustpttLink".as_ptr(), text.as_ptr());
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    eprintln!("RustpttLink: {msg}");
 }
 
 // SAFETY: JNI entry point for `se.lublin.humla.net.LinkNative.connect`; nothing else defines it.
@@ -271,11 +302,17 @@ pub extern "system" fn Java_se_lublin_humla_net_LinkNative_connect<'local>(
             return 0;
         };
         let (Ok(port), Ok(interval)) = (u16::try_from(port), u32::try_from(ping_interval_s)) else {
+            log_error(&format!("connect: bad port {port} or ping interval {ping_interval_s}"));
             return 0;
         };
-        let Ok(app) = JavaHost::new(&mut env, &callbacks) else {
-            let _ = env.exception_clear();
-            return 0;
+        let app = match JavaHost::new(&mut env, &callbacks) {
+            Ok(app) => app,
+            Err(e) => {
+                let _ = env.exception_describe();
+                let _ = env.exception_clear();
+                log_error(&format!("connect: callbacks lookup failed: {e}"));
+                return 0;
+            }
         };
         let cfg = LinkConfig {
             host,

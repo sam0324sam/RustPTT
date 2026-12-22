@@ -6,8 +6,11 @@
 
 # 1. Unified Rust/Native JNI bindings (libmumla_native.so)
 -keep class se.lublin.humla.audio.NativeAudio { *; }
--keep class se.lublin.humla.net.OcbAes128Native { *; }
--keep class se.lublin.humla.net.Pkcs12CertNative { *; }
+-keep class se.lublin.humla.net.LinkNative { *; }
+-keep class se.lublin.humla.net.ProbeNative { *; }
+# Rust calls these back by name (jni_link.rs), so R8 must keep every callback method.
+-keep interface se.lublin.humla.net.LinkCallbacks { *; }
+-keep class * implements se.lublin.humla.net.LinkCallbacks { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }
