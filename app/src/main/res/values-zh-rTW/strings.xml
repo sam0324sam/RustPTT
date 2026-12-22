@@ -9,6 +9,7 @@
     <string name="user_menu_mute">靜音 (發話)</string>
     <string name="user_menu_move">移動</string>
     <string name="perm_denied">權限被拒絕。</string>
+    <string name="user_menu_private_message">私訊</string>
     <string name="user_menu_move_to_channel">移動到頻道…</string>
     <string name="move_user_title">將 %1$s 移到</string>
     <string name="user_menu_register">註冊</string>

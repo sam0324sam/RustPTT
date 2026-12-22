@@ -13,6 +13,6 @@ public interface ChannelListCallbacks {
     /** The more button (or a long press) of a channel row. */
     void onChannelMore(View anchor, IChannel channel);
 
-    /** The more button (or a long press) of a user row. */
+    /** The more button, a tap, D-pad OK or a long press of a user row. */
     void onUserMore(View anchor, IUser user);
 }

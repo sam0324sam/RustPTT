@@ -38,6 +38,7 @@
     <string name="user_menu_deafen">Deafen</string>
     <string name="user_menu_move">Move</string>
     <string name="user_menu_priority_speaker">Priority Speaker</string>
+    <string name="user_menu_private_message">Private message</string>
     <string name="user_menu_move_to_channel">Move to channel…</string>
     <string name="move_user_title">Move %1$s to</string>
     <string name="user_menu_change_comment">Change Comment</string>

@@ -77,7 +77,6 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
      * If a key is not mapped, default to hiding empty channels.
      */
     private final HashMap<Integer, Boolean> mExpandedChannels;
-    private OnUserClickListener mUserClickListener;
     private OnChannelClickListener mChannelClickListener;
     private boolean mShowChannelUserCount;
 
@@ -238,11 +237,9 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
         } else if (node.isUser()) {
             final IUser user = node.getUser();
             final UserViewHolder uvh = (UserViewHolder) viewHolder;
-            uvh.itemView.setOnClickListener(v -> {
-                if (mUserClickListener != null) {
-                    mUserClickListener.onUserClick(user);
-                }
-            });
+            // A tap or D-pad OK opens the same menu as the more button; its "private message"
+            // item makes the user the chat target.
+            uvh.itemView.setOnClickListener(v -> uvh.mMoreButton.performClick());
 
             uvh.mUserName.setText(user.getName());
 
@@ -419,10 +416,6 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
             }
         }
         return -1;
-    }
-
-    public void setOnUserClickListener(OnUserClickListener listener) {
-        mUserClickListener = listener;
     }
 
     public void setOnChannelClickListener(OnChannelClickListener listener) {

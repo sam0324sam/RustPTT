@@ -35,7 +35,8 @@ import se.lublin.mumla.R;
 import se.lublin.mumla.service.SessionGateway;
 
 /**
- * User popup menu: (admins only) move to channel.
+ * User popup menu, opened by a user row's tap, D-pad OK, long press or more button: private
+ * message (picks the user as the chat target) and, for admins, move to channel.
  */
 public class UserMenu implements PermissionsPopupMenu.IOnMenuPrepareListener, PopupMenu.OnMenuItemClickListener {
     private static final String TAG = UserMenu.class.getName();
@@ -43,11 +44,14 @@ public class UserMenu implements PermissionsPopupMenu.IOnMenuPrepareListener, Po
     private final Context mContext;
     private final IUser mUser;
     private final IHumlaService mService;
+    private final Runnable mPrivateMessage;
 
-    public UserMenu(Context context, IUser user, IHumlaService service) {
+    /** {@code privateMessage} makes {@code user} the chat target (what tapping a user row used to do). */
+    public UserMenu(Context context, IUser user, IHumlaService service, Runnable privateMessage) {
         mContext = context;
         mUser = user;
         mService = service;
+        mPrivateMessage = privateMessage;
     }
 
     @Override
@@ -57,13 +61,17 @@ public class UserMenu implements PermissionsPopupMenu.IOnMenuPrepareListener, Po
             return;
         }
         boolean self = mUser.getSession() == selfSession;
+        menu.findItem(R.id.context_private_message).setVisible(!self);
         menu.findItem(R.id.context_move_user).setVisible(ChannelAdmin.canMoveUser(permissions, self));
     }
 
     @Override
     public boolean onMenuItemClick(final MenuItem menuItem) {
         int itemId = menuItem.getItemId();
-        if (itemId == R.id.context_move_user) {
+        if (itemId == R.id.context_private_message) {
+            mPrivateMessage.run();
+            return true;
+        } else if (itemId == R.id.context_move_user) {
             showMoveDialog();
             return true;
         }

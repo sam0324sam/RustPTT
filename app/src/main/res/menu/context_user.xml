@@ -19,6 +19,11 @@
 
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item android:id="@+id/context_private_message"
+        android:title="@string/user_menu_private_message"
+        android:icon="@drawable/ic_action_chat"
+        app:showAsAction="never"
+        />
     <item android:id="@+id/context_move_user"
         android:title="@string/user_menu_move_to_channel"
         android:icon="@drawable/ic_action_move"

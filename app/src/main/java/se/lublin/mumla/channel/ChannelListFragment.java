@@ -349,7 +349,6 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
         mChannelListAdapter = new ChannelListAdapter(getActivity(), getService(), this,
                 mSettings.shouldShowUserCount());
         mChannelListAdapter.setOnChannelClickListener(this);
-        mChannelListAdapter.setOnUserClickListener(this);
         mChannelView.setAdapter(mChannelListAdapter);
         mChannelListAdapter.notifyDataSetChanged();
     }
@@ -368,7 +367,7 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
     public void onUserMore(View anchor, IUser user) {
         IHumlaService service = getService();
         if (service != null) {
-            new UserMenu(getActivity(), user, service).showPopup(anchor);
+            new UserMenu(getActivity(), user, service, () -> onUserClick(user)).showPopup(anchor);
         }
     }
 
