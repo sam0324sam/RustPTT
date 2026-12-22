@@ -380,14 +380,43 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         mSelfMuted = self.isSelfMuted();
         mSuppressed = self.isSuppressed();
         updateEffectiveMuted();
-        if (!tryStartNativeAaudioInput(codec)) {
-            startRecording();
-        }
-        // Ensure that if a bluetooth SCO connection is active, we use the VOICE_CALL stream.
-        // This is required by Android for compatibility with SCO.
-        mOutput.startPlaying(mBluetoothOn ? AudioManager.STREAM_VOICE_CALL : mAudioStream);
+        startAudio(
+                () -> {
+                    if (!tryStartNativeAaudioInput(codec)) {
+                        startRecording();
+                    }
+                },
+                // Ensure that if a bluetooth SCO connection is active, we use the VOICE_CALL stream.
+                // This is required by Android for compatibility with SCO.
+                () -> mOutput.startPlaying(mBluetoothOn ? AudioManager.STREAM_VOICE_CALL : mAudioStream),
+                this::stopCaptureAndPlayback);
 
         mInitialized = true;
+    }
+
+    /** One start-up step of {@link #initialize}. */
+    interface AudioStartStep {
+        void run() throws AudioException;
+    }
+
+    /**
+     * Starts input, then output. If either step fails, {@code releaseStarted} stops whatever was
+     * already started (the record thread, the AAudio TX loop) before the failure is rethrown, so a
+     * handler that failed to initialize leaves nothing running.
+     */
+    static void startAudio(AudioStartStep input, AudioStartStep output, Runnable releaseStarted)
+            throws AudioException {
+        try {
+            input.run();
+            output.run();
+        } catch (AudioException | RuntimeException e) {
+            try {
+                releaseStarted.run();
+            } catch (RuntimeException cleanup) {
+                e.addSuppressed(cleanup);
+            }
+            throw e;
+        }
     }
 
     private boolean tryStartNativeAaudioInput(HumlaUDPMessageType codec) {
@@ -985,6 +1014,31 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         mPress = null;
         mMainHandler.removeCallbacks(mStartWarmMic);
         mOutput.setRxActivityListener(null);
+        stopCaptureAndPlayback();
+        if (mAudioManager != null) {
+            if (mHalfDuplexStreamMuted) {
+                try {
+                    mAudioManager.setStreamMute(getAudioStream(), false);
+                } catch (Exception e) {
+                    Log.w(TAG, "Failed to restore half-duplex stream mute", e);
+                }
+                mHalfDuplexStreamMuted = false;
+            }
+            try {
+                mAudioManager.setSpeakerphoneOn(false);
+                mAudioManager.setMode(AudioManager.MODE_NORMAL);
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to restore AudioManager.MODE_NORMAL", e);
+            }
+        }
+        mInitialized = false;
+        mBluetoothOn = false;
+
+        mEncodeListener.onTalkingStateChanged(false);
+    }
+
+    /** Stops the AAudio TX loop, audio input and output, and the encoder, in shutdown's order. */
+    private void stopCaptureAndPlayback() {
         mAaudioTxRunning = false;
         if (mAaudioTxThread != null) {
             mAaudioTxThread.interrupt();
@@ -1011,26 +1065,6 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 mEncoder = null;
             }
         }
-        if (mAudioManager != null) {
-            if (mHalfDuplexStreamMuted) {
-                try {
-                    mAudioManager.setStreamMute(getAudioStream(), false);
-                } catch (Exception e) {
-                    Log.w(TAG, "Failed to restore half-duplex stream mute", e);
-                }
-                mHalfDuplexStreamMuted = false;
-            }
-            try {
-                mAudioManager.setSpeakerphoneOn(false);
-                mAudioManager.setMode(AudioManager.MODE_NORMAL);
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to restore AudioManager.MODE_NORMAL", e);
-            }
-        }
-        mInitialized = false;
-        mBluetoothOn = false;
-
-        mEncodeListener.onTalkingStateChanged(false);
     }
 
     @Override
