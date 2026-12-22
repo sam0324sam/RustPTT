@@ -167,6 +167,17 @@ public final class PttTxPress {
         return mMicReadyNanos >= 0L && mBeepStartNanos >= 0L && mMicReadyNanos <= mBeepStartNanos;
     }
 
+    private final java.util.concurrent.atomic.AtomicBoolean mSummaryLogged =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * True the first time only: a press logs its summary once, although a press that ends
+     * early (DENIED) goes through release again at the real key-up.
+     */
+    public boolean claimSummaryLog() {
+        return mSummaryLogged.compareAndSet(false, true);
+    }
+
     /** One line, times in ms from the press. */
     public String summary() {
         return String.format(Locale.ROOT,

@@ -855,7 +855,9 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             if (!press.isMicReady()) {
                 // No frame was captured for it, so the record thread never saw this press:
                 // its diagnostic line is complete now (nothing can have been sent).
-                Log.i("MumlaPttDiag", "press: " + press.summary());
+                if (press.claimSummaryLog()) {
+                    Log.i("MumlaPttDiag", "press: " + press.summary());
+                }
                 // Released before its mic delivered: the mic may never start now, so a tone
                 // played meanwhile (the roger tone) must not wait for it for long.
                 txHandler().postDelayed(() -> {
@@ -1457,7 +1459,9 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 return;
             }
             press.onQueueHighWater(mSendQueue.takeHighWater());
-            Log.i("MumlaPttDiag", "press: " + press.summary());
+            if (press.claimSummaryLog()) {
+                Log.i("MumlaPttDiag", "press: " + press.summary());
+            }
         }, PRESS_SUMMARY_POLL_MS);
     }
 

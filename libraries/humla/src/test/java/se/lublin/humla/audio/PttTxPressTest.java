@@ -127,4 +127,11 @@ public class PttTxPressTest {
         assertFalse(press.isOwnTone(6L)); // the previous press's beep ending late
         assertEquals(7L, press.toneOrdinal());
     }
+
+    @Test
+    public void theSummaryIsClaimedOnlyOnce() {
+        PttTxPress p = new PttTxPress(0L, 0L);
+        org.junit.Assert.assertTrue(p.claimSummaryLog());
+        org.junit.Assert.assertFalse(p.claimSummaryLog());
+    }
 }
