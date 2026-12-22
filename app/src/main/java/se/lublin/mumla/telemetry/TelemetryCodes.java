@@ -45,6 +45,8 @@ public final class TelemetryCodes {
     public static final String PTT_DUPLICATE_DEDUPED_TOTAL = "ptt_duplicate_deduped_total";
     public static final String PTT_FLOOR_YIELD_TOTAL = "ptt_floor_yield_total";
     public static final String PTT_GRANTED_TOTAL = "ptt_granted_total";
+    /** The mic could not start for a PTT press. */
+    public static final String PTT_MIC_FAILED_TOTAL = "ptt_mic_failed_total";
     public static final String PTT_REJECT_TOTAL = "ptt_reject_total";
     public static final String PTT_SERVER_DOWN_TOTAL = "ptt_server_down_total";
     public static final String PTT_TOT_CUTOFF_TOTAL = "ptt_tot_cutoff_total";

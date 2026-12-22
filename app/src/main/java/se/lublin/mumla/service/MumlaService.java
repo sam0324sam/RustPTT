@@ -261,8 +261,8 @@ public class MumlaService extends HumlaService implements
             if (isTalking()) {
                 Log.w(TAG, "TOT Limit (60s) reached! Force talk OFF to free channel");
                 TelemetryStore telemetry = TelemetryStore.getInstance(MumlaService.this);
-                telemetry.incrementCounter("ptt_tot_cutoff_total");
-                telemetry.recordEvent("PTT-304", 60, 0);
+                telemetry.incrementCounter(TelemetryCodes.PTT_TOT_CUTOFF_TOTAL);
+                telemetry.recordEvent(TelemetryCodes.PTT_TOT_CUTOFF, 60, 0);
                 onTalkKeyUp();
                 playTotWarningTone();
                 triggerBusyLed();
@@ -495,8 +495,8 @@ public class MumlaService extends HumlaService implements
                             if (isTalking() || mPendingPermitTx) {
                                 Log.w(TAG, "Floor conflict detected! Yielding floor to remote user: " + remoteName);
                                 TelemetryStore telemetry = TelemetryStore.getInstance(MumlaService.this);
-                                telemetry.incrementCounter("ptt_floor_yield_total");
-                                telemetry.recordEvent("PTT-303", remoteSession, 0);
+                                telemetry.incrementCounter(TelemetryCodes.PTT_FLOOR_YIELD_TOTAL);
+                                telemetry.recordEvent(TelemetryCodes.PTT_FLOOR_YIELD, remoteSession, 0);
                                 stopTalkingAndCleanup();
                                 if (mPttSoundManager != null) {
                                     mPttSoundManager.playBusyTone();
@@ -1187,8 +1187,8 @@ public class MumlaService extends HumlaService implements
     private void pttDownFromSource(@NonNull PttEventDebouncer.Source source) {
         if (mPttDebouncer != null && !mPttDebouncer.shouldAcceptDown(source)) {
             TelemetryStore telemetry = TelemetryStore.getInstance(this);
-            telemetry.incrementCounter("ptt_duplicate_deduped_total");
-            telemetry.recordEvent("PTT-306", source.ordinal(), 1);
+            telemetry.incrementCounter(TelemetryCodes.PTT_DUPLICATE_DEDUPED_TOTAL);
+            telemetry.recordEvent(TelemetryCodes.PTT_DUPLICATE, source.ordinal(), 1);
             Log.d(TAG, "Suppressed duplicate PTT DOWN from " + source);
             return;
         }
@@ -1205,8 +1205,8 @@ public class MumlaService extends HumlaService implements
     private void pttUpFromSource(@NonNull PttEventDebouncer.Source source) {
         if (mPttDebouncer != null && !mPttDebouncer.shouldAcceptUp(source)) {
             TelemetryStore telemetry = TelemetryStore.getInstance(this);
-            telemetry.incrementCounter("ptt_duplicate_deduped_total");
-            telemetry.recordEvent("PTT-306", source.ordinal(), 0);
+            telemetry.incrementCounter(TelemetryCodes.PTT_DUPLICATE_DEDUPED_TOTAL);
+            telemetry.recordEvent(TelemetryCodes.PTT_DUPLICATE, source.ordinal(), 0);
             Log.d(TAG, "Suppressed duplicate PTT UP from " + source);
             return;
         }
@@ -1310,8 +1310,8 @@ public class MumlaService extends HumlaService implements
         // 1. Connection check: if not established or synchronized, reject with busy/reject tone
         if (!isConnectionEstablished() || !isSynchronized()) {
             Log.w(TAG, "PTT rejected: Client not connected or not synchronized yet; reconnecting now");
-            telemetry.incrementCounter("ptt_reject_total");
-            telemetry.recordEvent("PTT-301", 0, 0);
+            telemetry.incrementCounter(TelemetryCodes.PTT_REJECT_TOTAL);
+            telemetry.recordEvent(TelemetryCodes.PTT_REJECT_NOT_CONNECTED, 0, 0);
             if (mPttSoundManager != null) {
                 mPttSoundManager.playServerDownTone();
             }
@@ -1323,8 +1323,8 @@ public class MumlaService extends HumlaService implements
         // 2. Strict Exclusive Floor Control (搶MIC機制): prevent interrupting active incoming voice
         if (isFloorBusy()) {
             Log.w(TAG, "PTT rejected: Channel is busy with active speaker");
-            telemetry.incrementCounter("ptt_reject_total");
-            telemetry.recordEvent("PTT-302", 0, 0);
+            telemetry.incrementCounter(TelemetryCodes.PTT_REJECT_TOTAL);
+            telemetry.recordEvent(TelemetryCodes.PTT_REJECT_FLOOR_BUSY, 0, 0);
             if (mPttSoundManager != null) {
                 mPttSoundManager.playBusyTone();
             }
@@ -1357,12 +1357,12 @@ public class MumlaService extends HumlaService implements
         }
         TelemetryStore telemetry = TelemetryStore.getInstance(this);
         if (alive) {
-            telemetry.recordLatencyMs("ptt_liveness_probe_ms", elapsedMs);
+            telemetry.recordLatencyMs(TelemetryCodes.PTT_LIVENESS_PROBE_MS, elapsedMs);
             Log.i(TAG, "PTT liveness probe: server answered in " + elapsedMs + " ms");
             return;
         }
         // The connection is being torn down (probe timeout or disconnect), which ends any TX.
-        telemetry.incrementCounter("ptt_server_down_total");
+        telemetry.incrementCounter(TelemetryCodes.PTT_SERVER_DOWN_TOTAL);
         Log.w(TAG, "PTT liveness probe: no answer from the server after " + elapsedMs
                 + " ms; playing the server-down tone and reconnecting now");
         // Voice held back for a dead server would only arrive stale.
@@ -1384,8 +1384,8 @@ public class MumlaService extends HumlaService implements
         if (mPttSoundManager != null) {
             mPttSoundManager.stopAllActiveTones();
         }
-        telemetry.incrementCounter("ptt_granted_total");
-        telemetry.recordLatencyMs("ptt_keydown_to_tx_ms", SystemClock.elapsedRealtime() - pttStartMs);
+        telemetry.incrementCounter(TelemetryCodes.PTT_GRANTED_TOTAL);
+        telemetry.recordLatencyMs(TelemetryCodes.PTT_KEYDOWN_TO_TX_MS, SystemClock.elapsedRealtime() - pttStartMs);
 
         // Walkie-talkie PTT always plays the 900->1200Hz permit tone (Rust pipeline, PttSoundManager
         // fallback) and keeps it out of TX: the native tone reports when it leaves the speaker and
@@ -1465,7 +1465,7 @@ public class MumlaService extends HumlaService implements
                 return;
             }
             Log.w(TAG, "PTT failed: the mic did not start; playing the error tone");
-            TelemetryStore.getInstance(this).incrementCounter("ptt_mic_failed_total");
+            TelemetryStore.getInstance(this).incrementCounter(TelemetryCodes.PTT_MIC_FAILED_TOTAL);
             stopTalkingAndCleanup();
             if (mPttSoundManager != null) {
                 mPttSoundManager.playServerDownTone();

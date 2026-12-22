@@ -16,6 +16,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
+import se.lublin.mumla.telemetry.TelemetryCodes;
 import se.lublin.mumla.telemetry.TelemetryStore;
 
 /**
@@ -212,8 +213,8 @@ public final class HardwareKeyBridge {
             }
 
             TelemetryStore telemetry = TelemetryStore.getInstance(mAppContext);
-            telemetry.incrementCounter("logcat_monitor_restart_total");
-            telemetry.recordEvent("PTT-305", consecutiveFailures, (int) Math.min(Integer.MAX_VALUE, runDurationMs));
+            telemetry.incrementCounter(TelemetryCodes.LOGCAT_MONITOR_RESTART_TOTAL);
+            telemetry.recordEvent(TelemetryCodes.PTT_KEY_MONITOR_RESTART, consecutiveFailures, (int) Math.min(Integer.MAX_VALUE, runDurationMs));
 
             if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                 Log.w(TAG, "Logcat monitor exited " + consecutiveFailures
