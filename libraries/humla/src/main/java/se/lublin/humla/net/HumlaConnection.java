@@ -202,14 +202,8 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     private volatile long mLastPingTickMs = 0L;
 
     // Core metrics (hot-path lock-free counters / EMA)
-    private volatile long mLastUDPPing;
-    private volatile long mLastTCPPing;
-    private final AtomicLong mTcpRttAvgUs = new AtomicLong(0);
-    private final AtomicLong mTcpRttVarUs = new AtomicLong(0);
-    private final AtomicLong mUdpRttAvgUs = new AtomicLong(0);
-    private final AtomicLong mUdpRttVarUs = new AtomicLong(0);
-    private final AtomicInteger mTcpPingCount = new AtomicInteger(0);
-    private final AtomicInteger mUdpPingCount = new AtomicInteger(0);
+    /** Ping round-trip statistics (latest, EMA, counts) reported back in our Ping messages. */
+    private final PingStats mPingStats = new PingStats();
     private final AtomicLong mPingTimeoutCount = new AtomicLong(0);
 
     // Server
@@ -333,10 +327,8 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             // In microseconds
             long elapsed = getElapsed();
             long rttUs = Math.max(0L, elapsed - msg.getTimestamp());
-            mLastTCPPing = rttUs;
             KeepaliveLog.onPong(rttUs);
-            mTcpPingCount.incrementAndGet();
-            updateRttEma(mTcpRttAvgUs, mTcpRttVarUs, rttUs);
+            mPingStats.recordTcpRtt(rttUs);
 
             // Initial uplink/downlink UDP connectivity check (skip while in cellular TCP standby)
             String udpWarn = mTransport.evaluateInitialUdpCheck(
@@ -355,15 +347,13 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
         @Override
         public void messageUDPPing(byte[] data) {
-            long timestamp = decodeUdpPingTimestamp(data);
+            long timestamp = UdpPingCodec.decodeTimestamp(data);
             if (timestamp < 0L) return;
             syncNativeUdpStats();
 
             long now = getElapsed();
             long rttUs = Math.max(0L, now - timestamp);
-            mLastUDPPing = rttUs;
-            mUdpPingCount.incrementAndGet();
-            updateRttEma(mUdpRttAvgUs, mUdpRttVarUs, rttUs);
+            mPingStats.recordUdpRtt(rttUs);
 
             // Recover back to UDP once we observe consecutive healthy UDP ping round-trips
             HumlaUDP udp = mUDP;
@@ -420,41 +410,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         }
     };
 
-    private static void updateRttEma(AtomicLong avgUs, AtomicLong varUs, long sampleUs) {
-        long prevAvg = avgUs.get();
-        if (prevAvg == 0L) {
-            avgUs.lazySet(sampleUs);
-            varUs.lazySet(0L);
-            return;
-        }
-        long nextAvg = (prevAvg * 7L + sampleUs) / 8L;
-        long diff = Math.abs(sampleUs - prevAvg);
-        long prevVar = varUs.get();
-        long nextVar = (prevVar * 7L + diff) / 8L;
-        avgUs.lazySet(nextAvg);
-        varUs.lazySet(nextVar);
-    }
-
-    static byte[] encodeUdpPingPacket(long timestampUs) {
-        byte[] buf = new byte[10]; // 1-byte header + up to 9-byte Mumble varint (Mumble 1.5/1.7 requires payload <= 9 bytes)
-        PacketBuffer pb = new PacketBuffer(buf, buf.length);
-        pb.append((HumlaUDPMessageType.UDPPing.ordinal() << 5) & 0xFF);
-        pb.writeLong(Math.max(0L, timestampUs));
-        return java.util.Arrays.copyOf(buf, pb.size());
-    }
-
-    static long decodeUdpPingTimestamp(byte[] data) {
-        if (data == null || data.length < 2) {
-            return -1L;
-        }
-        try {
-            PacketBuffer pb = new PacketBuffer(data, 1, data.length - 1);
-            return pb.readLong();
-        } catch (RuntimeException e) {
-            return -1L;
-        }
-    }
-
     private void syncNativeUdpStats() {
         HumlaUDP udp = mUDP;
         if (udp != null) {
@@ -463,7 +418,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     }
 
     private void sendUdpPingPacket(long timestampUs) {
-        byte[] packet = encodeUdpPingPacket(timestampUs);
+        byte[] packet = UdpPingCodec.encode(timestampUs);
         sendUDPMessage(packet, packet.length, true);
     }
 
@@ -475,12 +430,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         pb.setLate((int) mCryptState.getLate());
         pb.setLost((int) mCryptState.getLost());
         pb.setResync((int) mCryptState.getResync());
-        pb.setUdpPackets(mUdpPingCount.get());
-        pb.setTcpPackets(mTcpPingCount.get());
-        pb.setUdpPingAvg(mUdpRttAvgUs.get() / 1000.0f);
-        pb.setUdpPingVar(mUdpRttVarUs.get() / 1000.0f);
-        pb.setTcpPingAvg(mTcpRttAvgUs.get() / 1000.0f);
-        pb.setTcpPingVar(mTcpRttVarUs.get() / 1000.0f);
+        mPingStats.fillPing(pb);
         RustpttPingAttacher attacher = mRustpttAttacher;
         if (attacher != null) {
             attacher.attach(pb);
@@ -877,12 +827,12 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
     public long getTCPLatency() throws NotConnectedException {
         if (!isConnected()) throw new NotConnectedException();
-        return mLastTCPPing;
+        return mPingStats.lastTcpRttUs();
     }
 
     public long getUDPLatency() throws NotConnectedException {
         if (!isConnected()) throw new NotConnectedException();
-        return mLastUDPPing;
+        return mPingStats.lastUdpRttUs();
     }
 
     public int getSession() throws NotSynchronizedException {
@@ -913,10 +863,10 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         long jitterMissingFrames = audioHandler != null ? audioHandler.getJitterMissingFrames() : 0L;
 
         return new HumlaCoreMetrics(
-                mLastTCPPing,
-                mTcpRttAvgUs.get(),
-                mLastUDPPing,
-                mUdpRttAvgUs.get(),
+                mPingStats.lastTcpRttUs(),
+                mPingStats.tcpRttAvgUs(),
+                mPingStats.lastUdpRttUs(),
+                mPingStats.udpRttAvgUs(),
                 isUsingUDP(),
                 mTransport.getUdpFallbackCount(),
                 mPingTimeoutCount.get(),
