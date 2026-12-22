@@ -1,0 +1,30 @@
+[package]
+name = "rustptt-link"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+description = "The Android client's connection to RustPTT-Server: TLS control channel, OCB2-AES128 UDP voice, keepalive and TCP/UDP transport rules. Pure Rust (no JNI, no Android), so it is tested against the real server on any host."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+rustptt-wire = { path = "../../../shared/rustptt-wire" }
+ocb-aes128-rs = { path = "../ocb-aes128-rs", default-features = false }
+prost = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+socket2 = "0.6"
+
+[build-dependencies]
+prost-build = "0.13"
+protox = "0.7"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[lints.rust]
+unused_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+
+[workspace]

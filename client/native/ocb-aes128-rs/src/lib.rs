@@ -1,6 +1,7 @@
 //! OCB-AES128 for Mumla's voice crypto: the cipher (`ocb`) and the JNI entry points that
 //! HumlaUDP / CryptState call (`jni_fast`, re-exported by `mumla-native`).
 
+#[cfg(feature = "jni")]
 pub mod jni_fast;
 pub mod ocb;
 

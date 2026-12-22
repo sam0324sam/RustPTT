@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 aes = "0.8"
-jni = "0.21"
+jni = { version = "0.21", optional = true }
 rusty_alloc-api = "2.6"
 
 [profile.release]
@@ -37,7 +37,10 @@ unused_lifetimes = "warn"
 trivial_numeric_casts = "warn"
 
 [features]
+# The `OcbAes128Native` JNI entry points (the cdylib the Java crypto tests load). Off for
+# pure-Rust users (rustptt-link).
+jni = ["dep:jni"]
 global-allocator = []
-default = ["global-allocator"]
+default = ["global-allocator", "jni"]
 
 [workspace]
