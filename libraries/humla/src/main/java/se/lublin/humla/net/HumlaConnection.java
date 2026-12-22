@@ -717,6 +717,25 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         }
     }
 
+    /**
+     * Floor control: another session took the floor (TAKEN), so its voice is about to arrive.
+     * Pings UDP at once (promoting cellular standby, as RX voice would): the server relays to
+     * this receiver over UDP only with a fresh datagram from it, and this one gives that proof
+     * before the first voice packet instead of the spurt starting on the TCP tunnel.
+     */
+    public void onRemoteFloorTaken() {
+        if (!mConnected || !mSynchronized) {
+            return;
+        }
+        boolean wasIdleStandby = mTransport.shouldForceTcp() && !mTransport.isHardTcpOnly();
+        onVoiceActivity(false); // standby IDLE -> VOICE_UDP sends its own ping
+        boolean promoted = wasIdleStandby && !mTransport.shouldForceTcp();
+        HumlaUDP udp = mUDP;
+        if (!promoted && !mTransport.shouldForceTcp() && udp != null && udp.isRunning()) {
+            sendUdpPingPacket(getElapsed());
+        }
+    }
+
     /** Local talking started; opens a spurt (with a ping) when no press did (voice activation). */
     public void onTxTalkStart() {
         HumlaUDP udp = mUDP;

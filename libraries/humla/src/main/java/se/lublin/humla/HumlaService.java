@@ -1489,6 +1489,14 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                 handler.getOutputNativeRxHandle(), session);
     }
 
+    /** Floor control: another session took the floor; ping UDP so its voice can come over UDP. */
+    public void onRemoteFloorTaken() {
+        HumlaConnection conn = mConnection;
+        if (conn != null) {
+            conn.onRemoteFloorTaken();
+        }
+    }
+
     /**
      * Floor control: the server granted the floor; the held permit tone may play.
      *

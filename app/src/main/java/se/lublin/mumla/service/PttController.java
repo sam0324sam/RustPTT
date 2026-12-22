@@ -517,6 +517,10 @@ final class PttController {
                     if (press != null && msg.hasSession()) {
                         press.onFloorChanged(false, msg.getSession(), s.getSessionId());
                     }
+                    if (msg.hasSession() && msg.getSession() != s.getSessionId()) {
+                        // UDP proof for this receiver before the talker's first voice packet.
+                        s.onRemoteFloorTaken();
+                    }
                     break;
                 case IDLE:
                     if (press != null && msg.hasSession()) {
