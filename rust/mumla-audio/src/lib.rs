@@ -141,11 +141,8 @@ unsafe extern "C" {
         out_user_data: *mut u32,
     ) -> c_int;
     fn mumla_jitter_buffer_update_delay(jb: *mut CJitterBuffer) -> c_int;
-    fn mumla_jitter_buffer_ctl_set_int(
-        jb: *mut CJitterBuffer,
-        request: c_int,
-        value: i32,
-    ) -> c_int;
+    fn mumla_jitter_buffer_ctl_set_int(jb: *mut CJitterBuffer, request: c_int, value: i32)
+    -> c_int;
     fn mumla_jitter_buffer_ctl_get_int(
         jb: *mut CJitterBuffer,
         request: c_int,
@@ -590,8 +587,7 @@ impl SpeexResampler {
         }
         let mut err: c_int = 0;
         // SAFETY: `err` is valid stack storage.
-        let raw =
-            unsafe { speex_resampler_init(channels, in_rate, out_rate, quality, &mut err) };
+        let raw = unsafe { speex_resampler_init(channels, in_rate, out_rate, quality, &mut err) };
         if err != RESAMPLER_ERR_SUCCESS {
             if !raw.is_null() {
                 // SAFETY: `raw` was returned by `speex_resampler_init`.
@@ -908,8 +904,10 @@ impl VoiceTxPipeline {
         // Keep DTX disabled during active PTT hold so strong wind never triggers Opus frame drops.
         let _ = encoder.ctl_set_int(OPUS_SET_DTX_REQUEST, 0);
 
-        let use_tx_frontend =
-            enable_frontend && sample_rate == 48_000 && channels == 1 && frame_size == RNNOISE_FRAME_SIZE;
+        let use_tx_frontend = enable_frontend
+            && sample_rate == 48_000
+            && channels == 1
+            && frame_size == RNNOISE_FRAME_SIZE;
         let hpf = use_tx_frontend.then(|| HighPassFilter80Hz::new(sample_rate as f32));
         let wind_guard = use_tx_frontend.then(|| AdaptiveWindGuard::new(sample_rate as f32));
 
@@ -967,7 +965,8 @@ impl VoiceTxPipeline {
 
         let total_samples = self.frame_size * self.frames_per_packet;
         self.buffered_frames = 0;
-        self.encoder.encode(&self.accum[..total_samples], total_samples, out_packet)
+        self.encoder
+            .encode(&self.accum[..total_samples], total_samples, out_packet)
     }
 
     /// Zero-pads any buffered frames and encodes immediately; returns `Ok(0)` if buffer is empty.
@@ -979,7 +978,8 @@ impl VoiceTxPipeline {
         let total_samples = self.frame_size * self.frames_per_packet;
         self.accum[filled..total_samples].fill(0);
         self.buffered_frames = 0;
-        self.encoder.encode(&self.accum[..total_samples], total_samples, out_packet)
+        self.encoder
+            .encode(&self.accum[..total_samples], total_samples, out_packet)
     }
 
     /// Processes one capture frame and builds a complete Mumble `UDPVoiceOpus` plaintext packet
@@ -1148,13 +1148,17 @@ mod tests {
         assert_eq!(packet_get_samples_per_frame(packet, 48_000), 960);
 
         let mut out_f = vec![0.0f32; 5760];
-        let n_f = dec.decode_float(Some(packet), &mut out_f, 5760, false).unwrap();
+        let n_f = dec
+            .decode_float(Some(packet), &mut out_f, 5760, false)
+            .unwrap();
         assert_eq!(n_f, 960);
         let energy: f32 = out_f[..n_f].iter().map(|s| s * s).sum();
         assert!(energy > 1.0, "decoded float signal should be non-silent");
 
         let mut out_s = vec![0i16; 960];
-        let n_s = dec.decode_short(Some(packet), &mut out_s, 960, false).unwrap();
+        let n_s = dec
+            .decode_short(Some(packet), &mut out_s, 960, false)
+            .unwrap();
         assert_eq!(n_s, 960);
 
         let plc_n = dec.decode_float(None, &mut out_f, 480, false).unwrap();
@@ -1188,7 +1192,10 @@ mod tests {
         assert_ne!(missing.status, JITTER_BUFFER_OK);
 
         jb.reset();
-        assert_eq!(jb.ctl_get_int(JITTER_BUFFER_GET_AVAILABLE_COUNT).unwrap(), 0);
+        assert_eq!(
+            jb.ctl_get_int(JITTER_BUFFER_GET_AVAILABLE_COUNT).unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -1215,10 +1222,16 @@ mod tests {
         let mut rs = SpeexResampler::new(1, 16_000, 48_000, 3).unwrap();
         let input = synth_sine(160, 16_000.0, 440.0, 10_000.0);
         let mut output = vec![0i16; 480];
-        assert_eq!(rs.process_int(0, &input, &mut output), RESAMPLER_ERR_SUCCESS);
+        assert_eq!(
+            rs.process_int(0, &input, &mut output),
+            RESAMPLER_ERR_SUCCESS
+        );
         // After filter startup delay, resampled buffer carries non-zero audio
         let input2 = synth_sine(160, 16_000.0, 440.0, 10_000.0);
-        assert_eq!(rs.process_int(0, &input2, &mut output), RESAMPLER_ERR_SUCCESS);
+        assert_eq!(
+            rs.process_int(0, &input2, &mut output),
+            RESAMPLER_ERR_SUCCESS
+        );
         assert!(output.iter().any(|&s| s != 0));
     }
 
@@ -1246,7 +1259,9 @@ mod tests {
         let mut last_noise_rms = f64::MAX;
         let mut initial_noise_rms = 0.0;
         for frame_idx in 0..50 {
-            let mut frame: Vec<i16> = (0..RNNOISE_FRAME_SIZE).map(|_| next_noise_sample()).collect();
+            let mut frame: Vec<i16> = (0..RNNOISE_FRAME_SIZE)
+                .map(|_| next_noise_sample())
+                .collect();
             if frame_idx == 0 {
                 initial_noise_rms =
                     (frame.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / 480.0).sqrt();
@@ -1270,7 +1285,10 @@ mod tests {
             voiced_rms =
                 (tone.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / 480.0).sqrt();
         }
-        assert!(voiced_rms > 1_500.0, "expected voiced tone to stay audible, rms={voiced_rms:.1}");
+        assert!(
+            voiced_rms > 1_500.0,
+            "expected voiced tone to stay audible, rms={voiced_rms:.1}"
+        );
     }
 
     #[test]
@@ -1278,7 +1296,10 @@ mod tests {
         assert_eq!(parse_mumble_varint(&[0x00]), Some((0, 1)));
         assert_eq!(parse_mumble_varint(&[0x7F]), Some((127, 1)));
         assert_eq!(parse_mumble_varint(&[0x81, 0x2C]), Some((300, 2)));
-        assert_eq!(parse_mumble_varint(&[0xC1, 0x00, 0x05]), Some(((1 << 16) + 5, 3)));
+        assert_eq!(
+            parse_mumble_varint(&[0xC1, 0x00, 0x05]),
+            Some(((1 << 16) + 5, 3))
+        );
         assert_eq!(parse_mumble_varint(&[0xFD]), Some((-2, 1)));
         assert_eq!(parse_mumble_varint(&[0xF8, 0x05]), Some((!5, 2)));
         assert_eq!(parse_mumble_varint(&[0xF8, 0xF8, 0x01]), None);

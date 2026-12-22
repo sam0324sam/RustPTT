@@ -21,14 +21,17 @@ fn extract_wav_pcm16(wav: &[u8]) -> Result<Vec<i16>, String> {
 
     while offset + 8 <= wav.len() {
         let chunk_id = &wav[offset..offset + 4];
-        let chunk_size = u32::from_le_bytes(wav[offset + 4..offset + 8].try_into().unwrap()) as usize;
+        let chunk_size =
+            u32::from_le_bytes(wav[offset + 4..offset + 8].try_into().unwrap()) as usize;
         let data_start = offset + 8;
         let data_end = data_start.saturating_add(chunk_size).min(wav.len());
 
         if chunk_id == b"fmt " && data_end - data_start >= 16 {
             channels = u16::from_le_bytes(wav[data_start + 2..data_start + 4].try_into().unwrap());
-            sample_rate = u32::from_le_bytes(wav[data_start + 4..data_start + 8].try_into().unwrap());
-            bits_per_sample = u16::from_le_bytes(wav[data_start + 14..data_start + 16].try_into().unwrap());
+            sample_rate =
+                u32::from_le_bytes(wav[data_start + 4..data_start + 8].try_into().unwrap());
+            bits_per_sample =
+                u16::from_le_bytes(wav[data_start + 14..data_start + 16].try_into().unwrap());
         } else if chunk_id == b"data" {
             if channels != 1 || sample_rate != SAMPLE_RATE as u32 || bits_per_sample != 16 {
                 return Err(format!(
@@ -87,10 +90,12 @@ fn verify_mop1(encoded: &[u8], expected_samples: usize) -> Result<(), String> {
     }
     let total = u32::from_le_bytes(encoded[4..8].try_into().unwrap()) as usize;
     if total != expected_samples {
-        return Err(format!("Sample count mismatch: {total} != {expected_samples}"));
+        return Err(format!(
+            "Sample count mismatch: {total} != {expected_samples}"
+        ));
     }
-    let mut dec = OpusDecoder::new(SAMPLE_RATE, 1)
-        .map_err(|e| format!("OpusDecoder::new failed: {e}"))?;
+    let mut dec =
+        OpusDecoder::new(SAMPLE_RATE, 1).map_err(|e| format!("OpusDecoder::new failed: {e}"))?;
     let mut pos = 8usize;
     let mut decoded_total = 0usize;
     let mut pcm = [0i16; FRAME_SAMPLES];
@@ -101,7 +106,12 @@ fn verify_mop1(encoded: &[u8], expected_samples: usize) -> Result<(), String> {
             return Err("Truncated frame".to_string());
         }
         let n = dec
-            .decode_short(Some(&encoded[pos..pos + flen]), &mut pcm, FRAME_SAMPLES, false)
+            .decode_short(
+                Some(&encoded[pos..pos + flen]),
+                &mut pcm,
+                FRAME_SAMPLES,
+                false,
+            )
             .map_err(|e| format!("decode_short failed: {e}"))?;
         decoded_total += n;
         pos += flen;

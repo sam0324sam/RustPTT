@@ -222,7 +222,10 @@ mod tests {
             .sum::<f32>()
             / 2400.0)
             .sqrt();
-        assert!(rumble_tail_rms < 1_000.0, "expected 25Hz rumble attenuated, rms={rumble_tail_rms:.1}");
+        assert!(
+            rumble_tail_rms < 1_000.0,
+            "expected 25Hz rumble attenuated, rms={rumble_tail_rms:.1}"
+        );
 
         let mut hpf_voice = HighPassFilter80Hz::new(48_000.0);
         let mut voice = synth_sine(4_800, 48_000.0, 500.0, 10_000.0);
@@ -233,7 +236,10 @@ mod tests {
             .sum::<f32>()
             / 2400.0)
             .sqrt();
-        assert!(voice_tail_rms > 6_500.0, "expected 500Hz voice preserved, rms={voice_tail_rms:.1}");
+        assert!(
+            voice_tail_rms > 6_500.0,
+            "expected 500Hz voice preserved, rms={voice_tail_rms:.1}"
+        );
     }
 
     #[test]
@@ -254,7 +260,10 @@ mod tests {
         soft_limit_i16_in_place(&mut loud);
         let peak = loud.iter().map(|s| s.unsigned_abs()).max().unwrap();
         assert!(peak <= 29_204, "peak={peak}");
-        assert!(peak > 24_000, "limiter must not over-attenuate, peak={peak}");
+        assert!(
+            peak > 24_000,
+            "limiter must not over-attenuate, peak={peak}"
+        );
 
         // Monotonic and sign preserving, even for overdriven float mixes.
         assert!(soft_limit(-3.0) < -0.85 && soft_limit(-3.0) > -SOFT_LIMIT_CEIL);
@@ -268,19 +277,30 @@ mod tests {
             let mut wind = synth_sine(480, 48_000.0, 100.0, 5_000.0);
             guard.process_in_place(&mut wind);
         }
-        assert!(guard.wind_blend() > 0.70, "expected wind guard engaged, blend={}", guard.wind_blend());
+        assert!(
+            guard.wind_blend() > 0.70,
+            "expected wind guard engaged, blend={}",
+            guard.wind_blend()
+        );
 
         for _ in 0..35 {
             let mut speech = synth_sine(480, 48_000.0, 600.0, 5_000.0);
             guard.process_in_place(&mut speech);
         }
-        assert!(guard.wind_blend() < 0.15, "expected wind guard relaxed on speech, blend={}", guard.wind_blend());
+        assert!(
+            guard.wind_blend() < 0.15,
+            "expected wind guard relaxed on speech, blend={}",
+            guard.wind_blend()
+        );
     }
 
     #[test]
     fn pure_tone_detector_matches_beeps_and_rejects_speech_pulses() {
         let roger_beep = synth_sine(480, 48_000.0, 650.0, 2_700.0);
-        assert!(is_pure_tone_frame(&roger_beep), "650 Hz roger beep should bypass RNNoise");
+        assert!(
+            is_pure_tone_frame(&roger_beep),
+            "650 Hz roger beep should bypass RNNoise"
+        );
 
         let mut speech_like = vec![0i16; 480];
         for (i, s) in speech_like.iter_mut().enumerate() {
@@ -288,6 +308,9 @@ mod tests {
             let theta = 2.0 * std::f32::consts::PI * 300.0 * (i as f32) / 48_000.0;
             *s = (theta.sin() * 8_000.0 * env) as i16;
         }
-        assert!(!is_pure_tone_frame(&speech_like), "impulsive speech must not be treated as pure tone");
+        assert!(
+            !is_pure_tone_frame(&speech_like),
+            "impulsive speech must not be treated as pure tone"
+        );
     }
 }

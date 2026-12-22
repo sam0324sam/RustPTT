@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use crate::{
     JITTER_BUFFER_GET_AVAILABLE_COUNT, JITTER_BUFFER_MISSING, JITTER_BUFFER_OK,
-    JITTER_BUFFER_SET_MARGIN, JitterBuffer,
-    OpusDecoder, packet_get_nb_frames, packet_get_samples_per_frame, parse_mumble_varint,
+    JITTER_BUFFER_SET_MARGIN, JitterBuffer, OpusDecoder, packet_get_nb_frames,
+    packet_get_samples_per_frame, parse_mumble_varint,
     tx_dsp::{BiquadFilter, soft_limit},
 };
 
@@ -175,7 +175,8 @@ impl RxToneGenerator {
             TONE_START_HIGH_MS,
             TONE_START_AMP,
         ));
-        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+        self.queue
+            .push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
     fn enqueue_end_rx(&mut self) {
@@ -186,13 +187,12 @@ impl RxToneGenerator {
         if self.queue.len() + 3 > MAX_QUEUED_TONES {
             return;
         }
-        self.queue.push_back(ToneSegment::silence(TONE_END_PRE_GAP_MS));
-        self.queue.push_back(ToneSegment::new(
-            TONE_END_HZ,
-            TONE_END_MS,
-            TONE_END_AMP,
-        ));
-        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+        self.queue
+            .push_back(ToneSegment::silence(TONE_END_PRE_GAP_MS));
+        self.queue
+            .push_back(ToneSegment::new(TONE_END_HZ, TONE_END_MS, TONE_END_AMP));
+        self.queue
+            .push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
     fn enqueue_start_local(&mut self) {
@@ -206,25 +206,27 @@ impl RxToneGenerator {
             ToneSegment::new(TONE_START_HIGH_HZ, TONE_PERMIT_HIGH_MS, TONE_START_AMP)
                 .ending_permit_tone(),
         );
-        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+        self.queue
+            .push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
     fn enqueue_end_local(&mut self) {
         self.queue.clear();
-        self.queue.push_back(ToneSegment::new(
-            TONE_END_HZ,
-            TONE_END_MS,
-            TONE_END_AMP,
-        ));
-        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+        self.queue
+            .push_back(ToneSegment::new(TONE_END_HZ, TONE_END_MS, TONE_END_AMP));
+        self.queue
+            .push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
     fn enqueue_busy_local(&mut self) {
         self.queue.clear();
-        self.queue.push_back(ToneSegment::new(320.0, 90, TONE_START_AMP));
+        self.queue
+            .push_back(ToneSegment::new(320.0, 90, TONE_START_AMP));
         self.queue.push_back(ToneSegment::silence(30));
-        self.queue.push_back(ToneSegment::new(260.0, 120, TONE_START_AMP));
-        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+        self.queue
+            .push_back(ToneSegment::new(260.0, 120, TONE_START_AMP));
+        self.queue
+            .push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
     /// Screen/pocket lock: a fast high trill, then a low closing note, so it
@@ -233,40 +235,52 @@ impl RxToneGenerator {
         self.queue.clear();
         for idx in 0..6 {
             let hz = if idx % 2 == 0 { 1400.0 } else { 1000.0 };
-            self.queue.push_back(ToneSegment::new(hz, 40, TONE_START_AMP));
+            self.queue
+                .push_back(ToneSegment::new(hz, 40, TONE_START_AMP));
         }
         self.queue.push_back(ToneSegment::silence(30));
-        self.queue.push_back(ToneSegment::new(600.0, 120, TONE_START_AMP));
-        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+        self.queue
+            .push_back(ToneSegment::new(600.0, 120, TONE_START_AMP));
+        self.queue
+            .push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
     /// Server unreachable: a rising three-note "intercept" sequence, unlike the
     /// low two-note busy tone.
     fn enqueue_server_down_local(&mut self) {
         self.queue.clear();
-        self.queue.push_back(ToneSegment::new(950.0, 130, TONE_START_AMP));
-        self.queue.push_back(ToneSegment::new(1400.0, 130, TONE_START_AMP));
-        self.queue.push_back(ToneSegment::new(1800.0, 200, TONE_START_AMP));
-        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+        self.queue
+            .push_back(ToneSegment::new(950.0, 130, TONE_START_AMP));
+        self.queue
+            .push_back(ToneSegment::new(1400.0, 130, TONE_START_AMP));
+        self.queue
+            .push_back(ToneSegment::new(1800.0, 200, TONE_START_AMP));
+        self.queue
+            .push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
     fn enqueue_unlock_ack_local(&mut self) {
         self.queue.clear();
-        self.queue.push_back(ToneSegment::new(800.0, 60, TONE_START_AMP));
+        self.queue
+            .push_back(ToneSegment::new(800.0, 60, TONE_START_AMP));
         self.queue.push_back(ToneSegment::silence(25));
-        self.queue.push_back(ToneSegment::new(1200.0, 90, TONE_START_AMP));
-        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+        self.queue
+            .push_back(ToneSegment::new(1200.0, 90, TONE_START_AMP));
+        self.queue
+            .push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
     fn enqueue_tot_warning_local(&mut self) {
         self.queue.clear();
         for idx in 0..3 {
-            self.queue.push_back(ToneSegment::new(1000.0, 80, TONE_START_AMP));
+            self.queue
+                .push_back(ToneSegment::new(1000.0, 80, TONE_START_AMP));
             if idx < 2 {
                 self.queue.push_back(ToneSegment::silence(40));
             }
         }
-        self.queue.push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
+        self.queue
+            .push_back(ToneSegment::silence(TONE_DRAIN_TAIL_MS));
     }
 
     #[inline]
@@ -382,7 +396,10 @@ impl RxDiag {
             self.next_expected_seq = seq;
         }
         if let Some(prev) = self.last_arrival {
-            let gap = now.duration_since(prev).as_millis().min(u128::from(u32::MAX)) as u32;
+            let gap = now
+                .duration_since(prev)
+                .as_millis()
+                .min(u128::from(u32::MAX)) as u32;
             self.max_gap_ms = self.max_gap_ms.max(gap);
             if gap > 60 {
                 self.gaps_over_60ms += 1;
@@ -420,7 +437,11 @@ impl RxDiag {
             self.silent_conceal_frames,
             self.decoded_frames,
             self.max_margin_frames,
-            if by_terminator { "terminator" } else { "timeout" },
+            if by_terminator {
+                "terminator"
+            } else {
+                "timeout"
+            },
         )
     }
 }
@@ -514,7 +535,10 @@ impl RxSession {
             return;
         }
         self.diag.plc_frames += 1;
-        match self.decoder.decode_float(None, &mut self.out_scratch, FRAME_SIZE, use_fec) {
+        match self
+            .decoder
+            .decode_float(None, &mut self.out_scratch, FRAME_SIZE, use_fec)
+        {
             Ok(n) if n >= FRAME_SIZE => {}
             _ => self.out_scratch[..FRAME_SIZE].fill(0.0),
         }
@@ -579,7 +603,8 @@ impl RxSession {
     ) -> (bool, Option<u8>) {
         if self.buffer_filled > self.last_consume {
             let rem = self.buffer_filled - self.last_consume;
-            self.buffer.copy_within(self.last_consume..self.buffer_filled, 0);
+            self.buffer
+                .copy_within(self.last_consume..self.buffer_filled, 0);
             self.buffer_filled = rem;
         } else {
             self.buffer_filled = 0;
@@ -594,7 +619,8 @@ impl RxSession {
         while self.buffer_filled < requested_samples {
             let mut decoded_samples = FRAME_SIZE;
             if self.buffer.len() < self.buffer_filled + MAX_OPUS_DECODE_SAMPLES {
-                self.buffer.resize(self.buffer_filled + MAX_OPUS_DECODE_SAMPLES, 0.0);
+                self.buffer
+                    .resize(self.buffer_filled + MAX_OPUS_DECODE_SAMPLES, 0.0);
             }
 
             if !next_alive {
@@ -647,7 +673,9 @@ impl RxSession {
                             );
                         }
                         self.uc_flags = (outcome.user_data & 0xFF) as u8;
-                        if let Some((header, hdr_len)) = parse_mumble_varint(&self.get_scratch[..pkt_len]) {
+                        if let Some((header, hdr_len)) =
+                            parse_mumble_varint(&self.get_scratch[..pkt_len])
+                        {
                             let size = (header & ((1 << 13) - 1)) as usize;
                             let has_term = (header & (1 << 13)) != 0;
                             if hdr_len + size <= pkt_len {
@@ -719,7 +747,10 @@ impl RxSession {
                         }
                         if self.resume_fade_in {
                             self.resume_fade_in = false;
-                            for (s, &f) in self.out_scratch[..FRAME_SIZE].iter_mut().zip(self.fade_in.iter()) {
+                            for (s, &f) in self.out_scratch[..FRAME_SIZE]
+                                .iter_mut()
+                                .zip(self.fade_in.iter())
+                            {
                                 *s *= f;
                             }
                         }
@@ -747,7 +778,10 @@ impl RxSession {
                 if hard_stop {
                     // De-click: ramp from the last emitted sample to silence over 1 ms.
                     let tail = self.last_out_sample;
-                    for (i, s) in self.out_scratch[..TAIL_DECLICK_SAMPLES].iter_mut().enumerate() {
+                    for (i, s) in self.out_scratch[..TAIL_DECLICK_SAMPLES]
+                        .iter_mut()
+                        .enumerate()
+                    {
                         *s = tail * (1.0 - i as f32 / TAIL_DECLICK_SAMPLES as f32);
                     }
                 } else if !next_alive {
@@ -761,7 +795,10 @@ impl RxSession {
                         *s *= f;
                     }
                 } else if ts == 0 {
-                    for (s, &f) in self.out_scratch[..FRAME_SIZE].iter_mut().zip(self.fade_in.iter()) {
+                    for (s, &f) in self.out_scratch[..FRAME_SIZE]
+                        .iter_mut()
+                        .zip(self.fade_in.iter())
+                    {
                         *s *= f;
                     }
                 }
@@ -818,7 +855,9 @@ impl RxPostProcessor {
     fn process_to_i16(&mut self, mix: &[f32], out: &mut [i16]) {
         for (dst, &x) in out.iter_mut().zip(mix.iter()) {
             let y = soft_limit(self.hpf_100hz.process_sample(x));
-            *dst = (y * 32_768.0).clamp(f32::from(i16::MIN), f32::from(i16::MAX)).round() as i16;
+            *dst = (y * 32_768.0)
+                .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
+                .round() as i16;
         }
     }
 }
@@ -902,7 +941,6 @@ impl RxMixerEngine {
         }
     }
 
-
     pub fn set_rx_tones_enabled(&mut self, enabled: bool) {
         self.tone_gen.set_enabled(enabled);
     }
@@ -972,8 +1010,11 @@ impl RxMixerEngine {
             if clen == 0 || offset + clen > packed.len() {
                 break;
             }
-            voice_samples +=
-                decode_mop1_to_48k(&packed[offset..offset + clen], gain, &mut self.local_clip_pcm);
+            voice_samples += decode_mop1_to_48k(
+                &packed[offset..offset + clen],
+                gain,
+                &mut self.local_clip_pcm,
+            );
             offset += clen;
         }
         if voice_samples == 0 {
@@ -999,7 +1040,10 @@ impl RxMixerEngine {
     fn mix_local_audio_into(&mut self, out_pcm: &mut [i16], talk_events: &mut Vec<(i32, u8)>) {
         self.tone_gen.mix_into(out_pcm);
         if let Some(offset) = self.tone_gen.take_permit_tone_end() {
-            talk_events.push((i32::try_from(offset).unwrap_or(i32::MAX), TALK_EVENT_PERMIT_TONE_END));
+            talk_events.push((
+                i32::try_from(offset).unwrap_or(i32::MAX),
+                TALK_EVENT_PERMIT_TONE_END,
+            ));
         }
         if self.local_clip_pos < self.local_clip_pcm.len() {
             let rem = self.local_clip_pcm.len() - self.local_clip_pos;
@@ -1009,7 +1053,8 @@ impl RxMixerEngine {
                 .zip(self.local_clip_pcm[self.local_clip_pos..self.local_clip_pos + take].iter())
             {
                 let mixed = (i32::from(*dst) + i32::from(clip))
-                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    as i16;
                 *dst = mixed;
             }
             self.local_clip_pos += take;
@@ -1031,7 +1076,8 @@ impl RxMixerEngine {
     pub fn push_packet(&mut self, session_id: i32, flags: u8, seq: i32, payload: &[u8]) {
         if !self.sessions.contains_key(&session_id) {
             let mut suppress_start_tone = false;
-            if let Some(&(ended_at, last_seq, ended_by_term)) = self.ended_sessions.get(&session_id) {
+            if let Some(&(ended_at, last_seq, ended_by_term)) = self.ended_sessions.get(&session_id)
+            {
                 let elapsed_ms = ended_at.elapsed().as_millis();
                 if elapsed_ms < LATE_PACKET_SUPPRESS_MS
                     && seq <= last_seq
@@ -1061,7 +1107,11 @@ impl RxMixerEngine {
 
     /// Decodes active speakers and mixes into `out_pcm` (`len == requested_samples`).
     /// Returns `true` if audio (voice or pending signaling tone) was written, `false` if idle.
-    pub fn mix_next_frame(&mut self, out_pcm: &mut [i16], talk_events: &mut Vec<(i32, u8)>) -> bool {
+    pub fn mix_next_frame(
+        &mut self,
+        out_pcm: &mut [i16],
+        talk_events: &mut Vec<(i32, u8)>,
+    ) -> bool {
         talk_events.clear();
         if out_pcm.len() < self.requested_samples {
             return false;
@@ -1112,8 +1162,14 @@ impl RxMixerEngine {
             for sid in dead_ids {
                 if let Some(sess) = self.sessions.remove(&sid) {
                     rx_diag_log(&sess.diag.summary(sid, sess.ended_by_terminator));
-                    self.ended_sessions
-                        .insert(sid, (Instant::now(), sess.last_pushed_seq, sess.ended_by_terminator));
+                    self.ended_sessions.insert(
+                        sid,
+                        (
+                            Instant::now(),
+                            sess.last_pushed_seq,
+                            sess.ended_by_terminator,
+                        ),
+                    );
                 }
             }
             if self.has_local_audio() {
@@ -1130,20 +1186,30 @@ impl RxMixerEngine {
         self.mix_accum[..req].fill(0.0);
         for &sid in &active_ids {
             if let Some(sess) = self.sessions.get(&sid) {
-                for (acc, &sample) in self.mix_accum[..req].iter_mut().zip(sess.buffer[..req].iter()) {
+                for (acc, &sample) in self.mix_accum[..req]
+                    .iter_mut()
+                    .zip(sess.buffer[..req].iter())
+                {
                     *acc += sample;
                 }
             }
         }
-        self.post_proc.process_to_i16(&self.mix_accum[..req], &mut out_pcm[..req]);
+        self.post_proc
+            .process_to_i16(&self.mix_accum[..req], &mut out_pcm[..req]);
         // Mix signaling tones and local voice announcements AFTER the speaker protection stage.
         self.mix_local_audio_into(&mut out_pcm[..req], talk_events);
 
         for sid in dead_ids {
             if let Some(sess) = self.sessions.remove(&sid) {
                 rx_diag_log(&sess.diag.summary(sid, sess.ended_by_terminator));
-                self.ended_sessions
-                    .insert(sid, (Instant::now(), sess.last_pushed_seq, sess.ended_by_terminator));
+                self.ended_sessions.insert(
+                    sid,
+                    (
+                        Instant::now(),
+                        sess.last_pushed_seq,
+                        sess.ended_by_terminator,
+                    ),
+                );
             }
         }
         true
@@ -1194,7 +1260,10 @@ mod tests {
     fn rx_mixer_decodes_and_emits_talk_state_until_terminator() {
         let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
         let pcm_in: Vec<i16> = (0..960)
-            .map(|i| ((2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 48_000.0).sin() * 10_000.0) as i16)
+            .map(|i| {
+                ((2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 48_000.0).sin() * 10_000.0)
+                    as i16
+            })
             .collect();
         let mut opus_buf = [0u8; 512];
         let len = enc.encode(&pcm_in, 960, &mut opus_buf).unwrap();
@@ -1237,7 +1306,10 @@ mod tests {
 
     fn encode_tone_packet(enc: &mut OpusEncoder, terminator: bool) -> Vec<u8> {
         let pcm_in: Vec<i16> = (0..960)
-            .map(|i| ((2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 48_000.0).sin() * 10_000.0) as i16)
+            .map(|i| {
+                ((2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 48_000.0).sin() * 10_000.0)
+                    as i16
+            })
             .collect();
         let mut opus_buf = [0u8; 512];
         let len = enc.encode(&pcm_in, 960, &mut opus_buf).unwrap();
@@ -1269,8 +1341,16 @@ mod tests {
         assert!(events.contains(&(5, TALK_STATE_PASSIVE)));
         // Only the 1 ms de-click ramp and a decaying 100 Hz HPF transient may remain; a 120 ms
         // Opus PLC tail would hold a steady ~10 000 peak for the whole chunk.
-        assert!(peak(&out[192..]) < 300, "terminator chunk must decay, peak={}", peak(&out[192..]));
-        assert!(peak(&out[480..]) < 50, "terminator chunk must be silent, peak={}", peak(&out[480..]));
+        assert!(
+            peak(&out[192..]) < 300,
+            "terminator chunk must decay, peak={}",
+            peak(&out[192..])
+        );
+        assert!(
+            peak(&out[480..]) < 50,
+            "terminator chunk must be silent, peak={}",
+            peak(&out[480..])
+        );
         assert!(!mixer.mix_next_frame(&mut out, &mut events));
         assert_eq!(mixer.active_session_count(), 0);
     }
@@ -1303,7 +1383,10 @@ mod tests {
         // Misses 9+ (> 80 ms, i.e. from the 5th stalled chunk on) must be silent, not PLC-stretched.
         for (i, &p) in chunk_peaks.iter().enumerate().skip(4) {
             // Unbounded Opus PLC keeps emitting a ~100 peak buzz here; we must be truly silent.
-            assert!(p <= 2, "chunk {i} should be silent after 80 ms of loss, peak={p}");
+            assert!(
+                p <= 2,
+                "chunk {i} should be silent after 80 ms of loss, peak={p}"
+            );
         }
         // Must survive 500 ms+ 4G jitter without timing out, then time out cleanly at MAX_CONSEC_MISS (1.5 s = 75 chunks).
         let passive_chunk = passive_after.expect("session must time out to PASSIVE");
@@ -1400,18 +1483,27 @@ mod tests {
             pcm.extend_from_slice(&out);
         }
         let last_audible = pcm.iter().rposition(|&s| s != 0).unwrap();
-        assert!(last_audible < 2400, "tone must end within 50 ms, ended at {last_audible}");
+        assert!(
+            last_audible < 2400,
+            "tone must end within 50 ms, ended at {last_audible}"
+        );
         assert!(last_audible > 2300);
         // 5 ms raised-cosine ramps: the first and last samples of each half start near zero.
         let peak = f32::from(i16::MAX) * TONE_START_AMP;
         for &edge in &[0usize, 1199, 1200, 2399] {
-            assert!(f32::from(pcm[edge].unsigned_abs()) < peak * 0.05, "click at {edge}");
+            assert!(
+                f32::from(pcm[edge].unsigned_abs()) < peak * 0.05,
+                "click at {edge}"
+            );
         }
         // Rising: count zero crossings in each 25 ms half (900 Hz ~ 45, 1200 Hz ~ 60).
         let crossings = |s: &[i16]| s.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
         let low = crossings(&pcm[240..960]);
         let high = crossings(&pcm[1440..2160]);
-        assert!(high > low, "expected a rising pair, got {low} then {high} crossings");
+        assert!(
+            high > low,
+            "expected a rising pair, got {low} then {high} crossings"
+        );
     }
 
     #[test]
@@ -1499,7 +1591,10 @@ mod tests {
     fn mop1_16k_voice_clip_decodes_to_48k_and_plays() {
         let mut enc16 = OpusEncoder::new(16_000, 1, OPUS_APPLICATION_VOIP).unwrap();
         let pcm16: Vec<i16> = (0..320)
-            .map(|i| ((2.0 * std::f32::consts::PI * 500.0 * (i as f32) / 16_000.0).sin() * 12_000.0) as i16)
+            .map(|i| {
+                ((2.0 * std::f32::consts::PI * 500.0 * (i as f32) / 16_000.0).sin() * 12_000.0)
+                    as i16
+            })
             .collect();
         let mut opus_buf = [0u8; 256];
         let len = enc16.encode(&pcm16, 320, &mut opus_buf).unwrap();
@@ -1548,7 +1643,11 @@ mod tests {
         let mut last = 0u64;
         for i in 0..PKTS {
             rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            let jitter = if max_jitter_ms == 0 { 0 } else { (rng >> 33) % (max_jitter_ms + 1) };
+            let jitter = if max_jitter_ms == 0 {
+                0
+            } else {
+                (rng >> 33) % (max_jitter_ms + 1)
+            };
             let t = (i * 20 + jitter).max(last);
             arrivals.push(t);
             last = t;
