@@ -7,7 +7,7 @@ use std::collections::{HashSet, VecDeque};
 use std::io::ErrorKind;
 use std::net::{ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use mumla_audio::parse_mumble_varint;
 use ocb_aes128_rs::ocb::{AES_BLOCK_SIZE, OcbAes128Cipher};
 
 use crate::jni_realtime::push_rx_mixer_packet;
+use crate::jni_support::GenTable;
 
 const UDP_BUFFER_SIZE: usize = 2048;
 const EVENT_PING: i32 = 1;
@@ -370,23 +371,10 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
     shared.event_cv.notify_all();
 }
 
-type UdpEngineSlotTable = RwLock<Vec<Option<Arc<UdpEngineHandle>>>>;
-
-static UDP_ENGINES: OnceLock<UdpEngineSlotTable> = OnceLock::new();
-
-fn udp_table() -> &'static UdpEngineSlotTable {
-    UDP_ENGINES.get_or_init(|| RwLock::new(Vec::new()))
-}
+static UDP_ENGINES: GenTable<Arc<UdpEngineHandle>> = GenTable::new();
 
 fn with_udp_shared<R>(handle: jlong, f: impl FnOnce(&Arc<UdpEngineShared>) -> R) -> Option<R> {
-    if handle <= 0 {
-        return None;
-    }
-    let idx = usize::try_from(handle - 1).ok()?;
-    let shared = {
-        let guard = udp_table().read().ok()?;
-        guard.get(idx)?.as_ref()?.shared.clone()
-    };
+    let shared = UDP_ENGINES.get(handle)?.shared.clone();
     Some(f(&shared))
 }
 
@@ -456,17 +444,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineCon
             rx_thread: Mutex::new(Some(rx_thread)),
         });
 
-        let Ok(mut guard) = udp_table().write() else {
-            return 0;
-        };
-        for (idx, slot) in guard.iter_mut().enumerate() {
-            if slot.is_none() {
-                *slot = Some(engine);
-                return jlong::try_from(idx + 1).unwrap_or(0);
-            }
-        }
-        guard.push(Some(engine));
-        jlong::try_from(guard.len()).unwrap_or(0)
+        UDP_ENGINES.insert(engine)
     }))
     .unwrap_or(0)
 }
@@ -793,18 +771,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineDis
     handle: jlong,
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if handle <= 0 {
-            return;
-        }
-        let Ok(idx) = usize::try_from(handle - 1) else {
-            return;
-        };
-        let removed = {
-            let Ok(mut guard) = udp_table().write() else {
-                return;
-            };
-            guard.get_mut(idx).and_then(Option::take)
-        };
+        let removed = UDP_ENGINES.take(handle);
         drop(removed); // Triggers Drop -> stops running flag, wakes cv, joins RX thread
     }));
 }

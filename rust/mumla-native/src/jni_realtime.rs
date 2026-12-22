@@ -1,7 +1,7 @@
 //! Realtime RxMixerEngine and Android AAudio Input/Output JNI entry points on
 //! `se.lublin.humla.audio.NativeAudio`.
 
-use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use jni::JNIEnv;
@@ -9,7 +9,7 @@ use jni::objects::{JByteArray, JClass, JIntArray, JLongArray, JShortArray};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use mumla_audio::rx_mixer::RxMixerEngine;
 
-use crate::jni_support::{HandleTable, with_read_bytes, with_short_scratch};
+use crate::jni_support::{GenTable, HandleTable, with_read_bytes, with_short_scratch};
 
 pub(crate) struct RxMixerSlot {
     pub(crate) engine: Mutex<RxMixerEngine>,
@@ -20,19 +20,10 @@ pub(crate) struct RxMixerSlot {
 static AAUDIO_OUTPUTS: HandleTable<crate::aaudio_engine::AaudioOutputEngine> = HandleTable::new();
 static AAUDIO_INPUTS: HandleTable<crate::aaudio_engine::AaudioInputEngine> = HandleTable::new();
 
-static RX_MIXERS: OnceLock<RwLock<Vec<Option<Arc<RxMixerSlot>>>>> = OnceLock::new();
-
-fn rx_mixer_table() -> &'static RwLock<Vec<Option<Arc<RxMixerSlot>>>> {
-    RX_MIXERS.get_or_init(|| RwLock::new(Vec::new()))
-}
+static RX_MIXERS: GenTable<Arc<RxMixerSlot>> = GenTable::new();
 
 fn get_rx_mixer_slot(handle: jlong) -> Option<Arc<RxMixerSlot>> {
-    if handle <= 0 {
-        return None;
-    }
-    let idx = usize::try_from(handle - 1).ok()?;
-    let guard = rx_mixer_table().read().ok()?;
-    guard.get(idx)?.as_ref().cloned()
+    RX_MIXERS.get(handle)
 }
 
 pub(crate) fn push_rx_mixer_packet(
@@ -83,17 +74,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerCreat
             wake_lock: Mutex::new(false),
             wake_cv: Condvar::new(),
         });
-        let Ok(mut guard) = rx_mixer_table().write() else {
-            return 0;
-        };
-        for (idx, entry) in guard.iter_mut().enumerate() {
-            if entry.is_none() {
-                *entry = Some(slot);
-                return jlong::try_from(idx + 1).unwrap_or(0);
-            }
-        }
-        guard.push(Some(slot));
-        jlong::try_from(guard.len()).unwrap_or(0)
+        RX_MIXERS.insert(slot)
     }))
     .unwrap_or(0)
 }
@@ -420,15 +401,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerDestr
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         notify_rx_mixer(handle);
-        if handle <= 0 {
-            return;
-        }
-        if let Ok(idx) = usize::try_from(handle - 1)
-            && let Ok(mut guard) = rx_mixer_table().write()
-            && let Some(slot) = guard.get_mut(idx)
-        {
-            *slot = None;
-        }
+        let _ = RX_MIXERS.take(handle);
     }));
 }
 

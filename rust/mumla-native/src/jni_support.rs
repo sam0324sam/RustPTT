@@ -12,63 +12,124 @@ const STACK_SHORTS_CAP: usize = 2880;
 const STACK_FLOATS_CAP: usize = 5760;
 
 type Slot<T> = Arc<Mutex<T>>;
-type SlotTable<T> = RwLock<Vec<Option<Slot<T>>>>;
 
-pub(crate) struct HandleTable<T> {
-    slots: OnceLock<SlotTable<T>>,
+/// Largest generation; it then wraps to 1, so a handle is always positive.
+const MAX_GENERATION: u32 = 0x7FFF_FFFF;
+
+struct GenSlot<V> {
+    generation: u32,
+    value: Option<V>,
 }
 
-impl<T> HandleTable<T> {
+/// Native objects handed to Java as `jlong` handles.
+///
+/// A handle is `(generation << 32) | (index + 1)`. Freeing a slot bumps its generation, so a
+/// handle kept after its object was destroyed (an audio rebuild, a reconnect) no longer resolves,
+/// even once the slot holds a new object. Which slot an object gets is unchanged: the first free
+/// one, else a new one at the end. A poisoned lock still yields handle 0 on insert.
+pub(crate) struct GenTable<V> {
+    slots: OnceLock<RwLock<Vec<GenSlot<V>>>>,
+}
+
+impl<V: Clone> GenTable<V> {
     pub(crate) const fn new() -> Self {
         Self {
             slots: OnceLock::new(),
         }
     }
 
-    fn table(&self) -> &SlotTable<T> {
+    fn table(&self) -> &RwLock<Vec<GenSlot<V>>> {
         self.slots.get_or_init(|| RwLock::new(Vec::new()))
     }
 
-    pub(crate) fn insert(&self, val: T) -> jlong {
-        let entry = Arc::new(Mutex::new(val));
+    fn encode(idx: usize, generation: u32) -> jlong {
+        let Some(index) = idx.checked_add(1).and_then(|i| u32::try_from(i).ok()) else {
+            return 0;
+        };
+        (jlong::from(generation) << 32) | jlong::from(index)
+    }
+
+    fn decode(handle: jlong) -> Option<(usize, u32)> {
+        if handle <= 0 {
+            return None;
+        }
+        let index = u32::try_from(handle & 0xFFFF_FFFF).ok()?;
+        let generation = u32::try_from(handle >> 32).ok()?;
+        if index == 0 || generation == 0 {
+            return None;
+        }
+        Some((usize::try_from(index - 1).ok()?, generation))
+    }
+
+    pub(crate) fn insert(&self, val: V) -> jlong {
         let Ok(mut guard) = self.table().write() else {
             return 0;
         };
         for (idx, slot) in guard.iter_mut().enumerate() {
-            if slot.is_none() {
-                *slot = Some(entry);
-                return jlong::try_from(idx + 1).unwrap_or(0);
+            if slot.value.is_none() {
+                slot.value = Some(val);
+                return Self::encode(idx, slot.generation);
             }
         }
-        guard.push(Some(entry));
-        jlong::try_from(guard.len()).unwrap_or(0)
+        guard.push(GenSlot {
+            generation: 1,
+            value: Some(val),
+        });
+        Self::encode(guard.len() - 1, 1)
+    }
+
+    /// The object behind `handle`, if the handle is current.
+    pub(crate) fn get(&self, handle: jlong) -> Option<V> {
+        let (idx, generation) = Self::decode(handle)?;
+        let guard = self.table().read().ok()?;
+        let slot = guard.get(idx)?;
+        if slot.generation != generation {
+            return None;
+        }
+        slot.value.clone()
+    }
+
+    /// Frees the slot of a current `handle` and returns its object; stale handles free nothing.
+    pub(crate) fn take(&self, handle: jlong) -> Option<V> {
+        let (idx, generation) = Self::decode(handle)?;
+        let mut guard = self.table().write().ok()?;
+        let slot = guard.get_mut(idx)?;
+        if slot.generation != generation {
+            return None;
+        }
+        let value = slot.value.take()?;
+        slot.generation = if slot.generation >= MAX_GENERATION {
+            1
+        } else {
+            slot.generation + 1
+        };
+        Some(value)
+    }
+}
+
+pub(crate) struct HandleTable<T> {
+    slots: GenTable<Slot<T>>,
+}
+
+impl<T> HandleTable<T> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            slots: GenTable::new(),
+        }
+    }
+
+    pub(crate) fn insert(&self, val: T) -> jlong {
+        self.slots.insert(Arc::new(Mutex::new(val)))
     }
 
     pub(crate) fn with<R>(&self, handle: jlong, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-        if handle <= 0 {
-            return None;
-        }
-        let idx = usize::try_from(handle - 1).ok()?;
-        let arc = {
-            let guard = self.table().read().ok()?;
-            guard.get(idx)?.as_ref()?.clone()
-        };
+        let arc = self.slots.get(handle)?;
         let mut inner = arc.lock().ok()?;
         Some(f(&mut inner))
     }
 
     pub(crate) fn remove(&self, handle: jlong) {
-        if handle <= 0 {
-            return;
-        }
-        let Ok(idx) = usize::try_from(handle - 1) else {
-            return;
-        };
-        if let Ok(mut guard) = self.table().write()
-            && let Some(slot) = guard.get_mut(idx)
-        {
-            *slot = None;
-        }
+        let _ = self.slots.take(handle);
     }
 }
 
@@ -243,4 +304,109 @@ pub(crate) fn write_float_prefix(env: &JNIEnv, arr: &JFloatArray, src: &[f32]) -
         return None;
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GenTable, HandleTable, MAX_GENERATION};
+
+    #[test]
+    fn handles_resolve_to_their_object() {
+        let table: GenTable<u32> = GenTable::new();
+        let a = table.insert(10);
+        let b = table.insert(20);
+        assert!(a > 0 && b > 0 && a != b);
+        assert_eq!(table.get(a), Some(10));
+        assert_eq!(table.get(b), Some(20));
+    }
+
+    #[test]
+    fn stale_handle_is_rejected_after_the_slot_is_reused() {
+        let table: GenTable<u32> = GenTable::new();
+        let old = table.insert(1);
+        assert_eq!(table.take(old), Some(1));
+        let new = table.insert(2);
+        // Same slot as before (first free one), but a new generation.
+        assert_eq!(new & 0xFFFF_FFFF, old & 0xFFFF_FFFF);
+        assert_ne!(new, old);
+        assert_eq!(table.get(old), None);
+        assert_eq!(
+            table.take(old),
+            None,
+            "a stale handle must not free the new object"
+        );
+        assert_eq!(table.get(new), Some(2));
+    }
+
+    #[test]
+    fn take_frees_once() {
+        let table: GenTable<u32> = GenTable::new();
+        let h = table.insert(7);
+        assert_eq!(table.take(h), Some(7));
+        assert_eq!(table.take(h), None);
+        assert_eq!(table.get(h), None);
+    }
+
+    #[test]
+    fn slot_choice_is_first_free_then_append() {
+        let table: GenTable<u32> = GenTable::new();
+        let a = table.insert(1);
+        let b = table.insert(2);
+        let c = table.insert(3);
+        assert_eq!(
+            [a & 0xFFFF_FFFF, b & 0xFFFF_FFFF, c & 0xFFFF_FFFF],
+            [1, 2, 3]
+        );
+        let _ = table.take(b);
+        let d = table.insert(4);
+        assert_eq!(d & 0xFFFF_FFFF, 2);
+        let e = table.insert(5);
+        assert_eq!(e & 0xFFFF_FFFF, 4);
+    }
+
+    #[test]
+    fn malformed_handles_are_rejected() {
+        let table: GenTable<u32> = GenTable::new();
+        let h = table.insert(1);
+        for bad in [
+            0,
+            -1,
+            i64::MIN,
+            h & 0xFFFF_FFFF,
+            h | 0xFFFF,
+            (1_i64 << 32) | 99,
+        ] {
+            assert_eq!(table.get(bad), None, "handle {bad:#x}");
+            assert_eq!(table.take(bad), None, "handle {bad:#x}");
+        }
+        assert_eq!(table.get(h), Some(1));
+    }
+
+    #[test]
+    fn generation_wraps_to_one_and_handles_stay_positive() {
+        let table: GenTable<u32> = GenTable::new();
+        let first = table.insert(0);
+        let _ = table.take(first);
+        if let Ok(mut guard) = table.table().write() {
+            guard[0].generation = MAX_GENERATION;
+        }
+        let top = table.insert(1);
+        assert!(top > 0);
+        assert_eq!(top >> 32, i64::from(MAX_GENERATION));
+        assert_eq!(table.take(top), Some(1));
+        let wrapped = table.insert(2);
+        assert_eq!(wrapped >> 32, 1);
+        assert!(wrapped > 0);
+        assert_eq!(table.get(top), None);
+    }
+
+    #[test]
+    fn handle_table_rejects_stale_handles() {
+        let table: HandleTable<Vec<u8>> = HandleTable::new();
+        let old = table.insert(vec![1]);
+        table.remove(old);
+        let new = table.insert(vec![2]);
+        assert_eq!(table.with(old, |v| v.clone()), None);
+        assert_eq!(table.with(new, |v| v.clone()), Some(vec![2]));
+    }
 }

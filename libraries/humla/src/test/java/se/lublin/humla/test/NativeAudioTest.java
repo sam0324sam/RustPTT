@@ -170,4 +170,28 @@ public class NativeAudioTest {
             receiver.close();
         }
     }
+
+    @Test
+    public void staleRxMixerHandleIsRejectedAfterTheSlotIsReused() throws Exception {
+        Assume.assumeTrue("Native library mumla_native must be loaded", NativeAudio.isAvailable());
+
+        long old = RxEngineNative.rxMixerCreate(480);
+        Assert.assertNotEquals(0L, old);
+        Assert.assertTrue(RxEngineNative.rxMixerPlayLocalTone(old, RxEngineNative.RX_LOCAL_TONE_START));
+        RxEngineNative.rxMixerDestroy(old);
+
+        long fresh = RxEngineNative.rxMixerCreate(480);
+        try {
+            Assert.assertNotEquals(0L, fresh);
+            Assert.assertNotEquals("a reused slot gets a new generation", old, fresh);
+            Assert.assertFalse("the destroyed mixer's handle must not reach the new one",
+                    RxEngineNative.rxMixerPlayLocalTone(old, RxEngineNative.RX_LOCAL_TONE_START));
+            Assert.assertTrue(RxEngineNative.rxMixerPlayLocalTone(fresh, RxEngineNative.RX_LOCAL_TONE_START));
+            // A stale destroy frees nothing: the new mixer keeps working.
+            RxEngineNative.rxMixerDestroy(old);
+            Assert.assertTrue(RxEngineNative.rxMixerPlayLocalTone(fresh, RxEngineNative.RX_LOCAL_TONE_START));
+        } finally {
+            RxEngineNative.rxMixerDestroy(fresh);
+        }
+    }
 }
