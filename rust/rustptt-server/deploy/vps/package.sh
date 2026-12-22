@@ -40,7 +40,7 @@ target=$arch-unknown-linux-musl
 
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$rust_dir/rustptt-server/Cargo.toml" | head -n1)
 commit=$(cd "$repo_dir" && git rev-parse --short HEAD)
-(cd "$repo_dir" && git diff --quiet HEAD -- rust) || commit="$commit-dirty"
+(cd "$repo_dir" && git diff --quiet HEAD -- rust proto) || commit="$commit-dirty"
 version_line="rustptt-server-vps-$arch-$version-$commit"
 [ -n "$name" ] || name=$version_line
 mkdir -p "$rust_dir/dist"
