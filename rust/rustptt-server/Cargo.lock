@@ -1254,6 +1254,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "rustptt-denoise",
+ "rustptt-wire",
  "serde",
  "serde_json",
  "sha1",
@@ -1265,6 +1266,10 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
 ]
+
+[[package]]
+name = "rustptt-wire"
+version = "0.1.0"
 
 [[package]]
 name = "rustversion"

@@ -10,7 +10,7 @@ version=${1:?usage: release-notes.sh VERSION [REF]}
 ref=${2:-HEAD}
 image=ghcr.io/sam0324sam/rustptt-server-rs
 # Paths whose changes ship in the server release.
-paths=(rust/rustptt-server rust/rustptt-denoise src/Mumble.proto rust/build-env.Dockerfile rust/cargo-linux.sh)
+paths=(rust/rustptt-server rust/rustptt-denoise rust/rustptt-wire proto/Mumble.proto rust/build-env.Dockerfile rust/cargo-linux.sh)
 
 prev=$(git describe --tags --abbrev=0 --match 'server-v*' "$ref^" 2>/dev/null || true)
 if [ -n "$prev" ]; then

@@ -300,7 +300,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
         @Override
         public void messageVersion(Mumble.Version msg) {
-            mServerVersion = msg.getVersion();
+            mServerVersion = msg.getVersionV1();
             mServerRelease = msg.getRelease();
             mServerOSName = msg.getOs();
             mServerOSVersion = msg.getOsVersion();

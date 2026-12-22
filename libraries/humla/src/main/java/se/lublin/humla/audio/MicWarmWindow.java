@@ -21,7 +21,8 @@ public final class MicWarmWindow {
 
     /**
      * Longest a remote spurt keeps an expired window's mic on: covers a spurt whose end event
-     * was lost (disconnect), so the mic cannot stay on for good. Above the server's 60 s TOT.
+     * was lost (disconnect), so the mic cannot stay on for good. Above the server's floor hold limit
+     * (rustptt_wire::timing::FLOOR_MAX_HOLD_MS, 65 s); java_abi.rs checks it.
      */
     public static final long MAX_REMOTE_SPURT_HOLD_MS = 90_000L;
     /** Longest an ended spurt's output may take to drain before the mic may cool anyway. */

@@ -23,7 +23,7 @@ pub const GRANT_SILENCE: Duration = Duration::from_millis(5000);
 /// The holder sent no voice this long after its last voice packet: REVOKED "silence".
 pub const VOICE_SILENCE: Duration = Duration::from_millis(3000);
 /// Hard limit on one hold: REVOKED "tot" (the client's own TOT is 60 s).
-pub const MAX_HOLD: Duration = Duration::from_secs(65);
+pub const MAX_HOLD: Duration = Duration::from_millis(rustptt_wire::timing::FLOOR_MAX_HOLD_MS);
 /// A non-holder's packets closer together than this are one spurt (one DENIED per spurt).
 pub const SPURT_GAP: Duration = Duration::from_millis(1000);
 /// After a release, the old holder's voice still in flight (UDP voice can arrive after the

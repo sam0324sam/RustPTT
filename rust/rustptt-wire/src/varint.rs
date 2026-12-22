@@ -174,3 +174,59 @@ mod tests {
         assert_eq!(decode(&[0xF8, 0xF8, 0x05]), None);
     }
 }
+
+#[cfg(test)]
+/// Cases carried over from the server's own copy of this module.
+mod server_cases {
+    use super::*;
+
+    #[test]
+    fn roundtrip_boundaries() {
+        for v in [
+            0u64,
+            1,
+            0x7F,
+            0x80,
+            0x3FFF,
+            0x4000,
+            0x1F_FFFF,
+            0x20_0000,
+            0xFFF_FFFF,
+            0x1000_0000,
+            0xFFFF_FFFF,
+            0x1_0000_0000,
+            u64::MAX >> 1,
+        ] {
+            let mut buf = Vec::new();
+            encode(v, &mut buf);
+            assert_eq!(decode(&buf), Some((v, buf.len())), "value {v:#x}");
+        }
+    }
+
+    #[test]
+    fn known_encodings() {
+        let mut b = Vec::new();
+        encode(0x2000 | 50, &mut b); // Opus terminator + 50 bytes
+        assert_eq!(b, [0xA0, 0x32]);
+        assert_eq!(decode(&[0xFC]), Some((!0u64, 1))); // -1
+        assert_eq!(decode(&[0x80]), None); // truncated
+    }
+
+    #[test]
+    fn long_negation_prefix_run_is_rejected() {
+        assert_eq!(decode(&vec![0xF8u8; 1 << 20]), None);
+    }
+
+    #[test]
+    fn single_negation_prefix_decodes() {
+        let mut b = vec![0xF8];
+        encode(5, &mut b);
+        assert_eq!(decode(&b), Some((!5u64, 2)));
+        assert_eq!(decode(&[0xF8, 0xFC]), Some((0, 2)));
+    }
+
+    #[test]
+    fn double_negation_prefix_is_rejected() {
+        assert_eq!(decode(&[0xF8, 0xF8, 0x05]), None);
+    }
+}

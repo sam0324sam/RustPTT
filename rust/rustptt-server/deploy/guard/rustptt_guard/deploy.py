@@ -16,7 +16,7 @@ from .cloud import CloudError
 from .provision import wait_for
 
 log = logging.getLogger("rustptt_guard")
-REPO = "sam0324sam/RustPTT-Server"
+REPO = "sam0324sam/RustPTT"
 UPLOAD = "rustptt-guard-upload"  # remote, relative to the ssh user's home
 CACHE = "rustptt-guard-cache"  # remote: big files, kept between attempts so an upload resumes where it stopped
 PUSH_ATTEMPT_S = 900

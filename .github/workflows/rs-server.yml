@@ -8,7 +8,8 @@ on:
       - 'rust/rustptt-denoise/**'
       - 'rust/build-env.Dockerfile'
       - 'rust/cargo-linux.sh'
-      - 'src/Mumble.proto'
+      - 'rust/rustptt-wire/**'
+      - 'proto/Mumble.proto'
       - '.github/workflows/rs-server.yml'
   workflow_dispatch:
 

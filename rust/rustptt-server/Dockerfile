@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# Pure-Rust RustPTT-Server. Build from the repository root (needs src/Mumble.proto):
+# Pure-Rust RustPTT-Server. Build from the repository root (needs proto/Mumble.proto):
 #   docker build -f rust/rustptt-server/Dockerfile -t rustptt-server-rs .
 # Multi-arch: the build stage runs natively and cross-compiles for arm64.
 FROM --platform=$BUILDPLATFORM rust:1-bookworm AS build
@@ -15,7 +15,8 @@ RUN if [ "$TARGETARCH" = arm64 ]; then \
 ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
     CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
 WORKDIR /src
-COPY src/Mumble.proto src/Mumble.proto
+COPY proto/Mumble.proto proto/Mumble.proto
+COPY rust/rustptt-wire rust/rustptt-wire
 COPY rust/rustptt-denoise rust/rustptt-denoise
 COPY rust/rustptt-server rust/rustptt-server
 WORKDIR /src/rust/rustptt-server

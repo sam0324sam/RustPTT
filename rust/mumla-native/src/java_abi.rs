@@ -1,7 +1,9 @@
 //! What Java and Rust must agree on without a compiler to check it: the set of `NativeAudio`
 //! natives, and the numbers exchanged over JNI without a type (tone types, talk states, LED
-//! states, UDP engine events, the permit tone length). These tests read the Java sources and
-//! fail when the two sides drift, so CI catches it before a radio does.
+//! states, UDP engine events, the permit tone length), and the wire numbers and timings the
+//! Java side shares with the server through `rustptt-wire` (TCP message ids, UDP types,
+//! heartbeat margin, floor hold limit). These tests read the Java sources and fail when the
+//! sides drift, so CI catches it before a radio does.
 
 #[cfg(test)]
 mod tests {
@@ -9,23 +11,37 @@ mod tests {
     use std::path::PathBuf;
 
     use mumla_audio::rx_mixer;
+    use rustptt_wire::{tcp, timing, udp};
 
     use crate::hardware_led::LedState;
     use crate::jni_udp::{EVENT_RESYNC, EVENT_SOCKET_ERROR, EVENT_STOPPED};
 
-    /// `public static final int|long NAME = VALUE;` constants of one humla audio facade.
-    fn java_constants(class: &str) -> HashMap<String, i64> {
+    const HUMLA: &str = "libraries/humla/src/main/java/se/lublin/humla";
+    const APP: &str = "app/src/main/java/se/lublin/mumla";
+
+    /// Source of `<dir>/<class>.java`, `dir` relative to the repository root.
+    fn java_source(dir: &str, class: &str) -> String {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../libraries/humla/src/main/java/se/lublin/humla/audio")
+            .join("../..")
+            .join(dir)
             .join(format!("{class}.java"));
-        let src = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+    }
+
+    /// `[public|private|protected] static final int|long NAME = VALUE;` constants of one class.
+    fn java_constants_in(dir: &str, class: &str) -> HashMap<String, i64> {
+        let src = java_source(dir, class);
         let mut out = HashMap::new();
         for line in src.lines() {
-            let line = line.trim();
+            let line = line.split("//").next().unwrap_or_default().trim();
+            let line = ["public ", "private ", "protected "]
+                .iter()
+                .find_map(|m| line.strip_prefix(m))
+                .unwrap_or(line);
             let Some(rest) = line
-                .strip_prefix("public static final int ")
-                .or_else(|| line.strip_prefix("public static final long "))
+                .strip_prefix("static final int ")
+                .or_else(|| line.strip_prefix("static final long "))
             else {
                 continue;
             };
@@ -36,7 +52,9 @@ mod tests {
                 .trim()
                 .trim_end_matches(';')
                 .trim()
-                .trim_end_matches('L');
+                .trim_end_matches('L')
+                .replace('_', "");
+            let value = value.as_str();
             let parsed = match value.strip_prefix("0x") {
                 Some(hex) => i64::from_str_radix(hex, 16),
                 None => value.parse(),
@@ -48,8 +66,15 @@ mod tests {
         out
     }
 
+    /// One constant, panicking with the class name when it is missing or not a literal.
+    fn java_constant(dir: &str, class: &str, name: &str) -> i64 {
+        *java_constants_in(dir, class)
+            .get(name)
+            .unwrap_or_else(|| panic!("{class}.{name} is not a literal int/long constant"))
+    }
+
     fn check(class: &str, pairs: &[(&str, i64)]) {
-        let java = java_constants(class);
+        let java = java_constants_in(&format!("{HUMLA}/audio"), class);
         for (name, rust) in pairs {
             assert_eq!(
                 java.get(*name),
@@ -125,6 +150,72 @@ mod tests {
                 ("EVENT_SOCKET_ERROR", EVENT_SOCKET_ERROR.into()),
                 ("EVENT_STOPPED", EVENT_STOPPED.into()),
             ],
+        );
+    }
+
+    #[test]
+    fn tcp_message_ids_match_the_wire_crate() {
+        let src = java_source(&format!("{HUMLA}/net"), "HumlaTCPMessageType");
+        for (name, id) in [
+            ("RustpttLocation", tcp::RUSTPTT_LOCATION),
+            ("RustpttOta", tcp::RUSTPTT_OTA),
+            ("RustpttLog", tcp::RUSTPTT_LOG),
+            ("RustpttFloor", tcp::RUSTPTT_FLOOR),
+        ] {
+            assert!(
+                src.contains(&format!("{name}({id})")),
+                "HumlaTCPMessageType.{name} is not wire id {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn udp_types_match_the_wire_crate() {
+        // HumlaUDPMessageType is indexed by ordinal (the 3-bit header type).
+        let src = java_source(&format!("{HUMLA}/net"), "HumlaUDPMessageType");
+        let body = src
+            .split_once("enum HumlaUDPMessageType {")
+            .and_then(|(_, b)| b.split_once('}'))
+            .map(|(b, _)| b)
+            .expect("enum body");
+        let names: Vec<&str> = body
+            .split([',', ';'])
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .collect();
+        let ordinal = |n: &str| names.iter().position(|x| *x == n).expect(n);
+        assert_eq!(ordinal("UDPPing"), usize::from(udp::TYPE_PING));
+        assert_eq!(ordinal("UDPVoiceOpus"), usize::from(udp::TYPE_OPUS));
+    }
+
+    #[test]
+    fn heartbeat_margin_matches_the_wire_crate() {
+        let margin = java_constant(
+            &format!("{HUMLA}/net"),
+            "KeepaliveLearner",
+            "SERVER_MARGIN_S",
+        );
+        assert_eq!(margin, i64::try_from(timing::HEARTBEAT_MARGIN_S).unwrap());
+    }
+
+    #[test]
+    fn client_talk_timers_fit_the_server_floor_hold() {
+        let hold = i64::try_from(timing::FLOOR_MAX_HOLD_MS).unwrap();
+        // The radio's own TOT must end a press before the server revokes the floor.
+        let tot = java_constant(&format!("{APP}/service"), "PttController", "TOT_TIMEOUT_MS");
+        assert!(
+            tot < hold,
+            "TOT_TIMEOUT_MS {tot} must be below the server hold {hold}"
+        );
+        // The mic warm window outlives any spurt the server can let through.
+        let warm = java_constant(
+            &format!("{HUMLA}/audio"),
+            "MicWarmWindow",
+            "MAX_REMOTE_SPURT_HOLD_MS",
+        );
+        assert!(
+            warm > hold,
+            "MAX_REMOTE_SPURT_HOLD_MS {warm} must exceed the server hold {hold}"
         );
     }
 

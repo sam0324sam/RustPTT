@@ -10,7 +10,7 @@ use crate::logs::{self, RateLimiter};
 use crate::ota::{self, OtaStore};
 use crate::proto::{frame, mp, perm, MsgType};
 use crate::state::{constant_time_eq, ChannelRecord, PasswordHash, State, Store};
-use crate::voice;
+use rustptt_wire::udp;
 use crate::voice_out::VoiceOut;
 use bytes::Bytes;
 use prost::Message;
@@ -648,7 +648,7 @@ fn user_state(client: &Client, u: &UserInfo) -> mp::UserState {
 }
 
 /// One RustpttFloor, encoded once for both paths: the TCP frame (type 103) and the plaintext UDP
-/// datagram (header `TYPE_FLOOR << 5`, then the same protobuf bytes).
+/// datagram ([`udp::floor_datagram`]: header `TYPE_FLOOR << 5`, then the same protobuf bytes).
 pub(crate) struct FloorMsg {
     pub tcp: Bytes,
     pub udp: Vec<u8>,
@@ -671,10 +671,7 @@ impl FloorMsg {
             reason: reason.map(Into::into),
             seq: Some(seq),
         };
-        let mut udp = Vec::with_capacity(1 + m.encoded_len());
-        udp.push(voice::TYPE_FLOOR << 5);
-        m.encode(&mut udp).expect("a Vec grows");
-        Self { tcp: frame(MsgType::RustpttFloor, &m), udp }
+        Self { tcp: frame(MsgType::RustpttFloor, &m), udp: udp::floor_datagram(&m.encode_to_vec()) }
     }
 }
 
@@ -1740,11 +1737,11 @@ impl Server {
     /// Routes one client voice packet (legacy format, already decrypted) to its listeners.
     /// Normal channel talk goes through the floor arbiter: a non-holder's voice is dropped.
     pub fn route_voice(&self, sender: &Arc<Client>, packet: &[u8]) {
-        if voice::packet_type(packet) != Some(voice::TYPE_OPUS) {
+        if udp::packet_type(packet) != Some(udp::TYPE_OPUS) {
             return;
         }
-        let target = voice::target(packet).unwrap_or(0);
-        let terminator = voice::parse_opus(packet).is_some_and(|p| p.terminator);
+        let target = udp::target(packet).unwrap_or(0);
+        let terminator = udp::parse_opus(packet).is_some_and(|p| p.terminator);
         let (receivers, floor_actions) = {
             let mut w = self.world.lock().unwrap();
             let Some(u) = w.user(sender.session) else { return };
@@ -1753,7 +1750,7 @@ impl Server {
             }
             let channel = u.channel;
             match target {
-                voice::TARGET_NORMAL => {
+                udp::TARGET_NORMAL => {
                     let (relay, actions) = w.floor.voice(channel, sender.session, terminator, Instant::now());
                     if !relay {
                         w.emit_floor(actions);
@@ -1766,7 +1763,7 @@ impl Server {
                         .collect();
                     (receivers, actions)
                 }
-                voice::TARGET_LOOPBACK => (vec![sender.clone()], vec![]),
+                udp::TARGET_LOOPBACK => (vec![sender.clone()], vec![]),
                 _ => return, // whisper/shout targets are not supported
             }
         };
@@ -1785,7 +1782,7 @@ impl Server {
                 if terminator {
                     pool.end_utterance(sender.session);
                 }
-            } else if voice::parse_opus(packet).is_some() {
+            } else if udp::parse_opus(packet).is_some() {
                 pool.submit(sender.session, packet.to_vec(), terminator, receivers);
             }
             return;
@@ -1793,7 +1790,7 @@ impl Server {
         if receivers.is_empty() {
             return;
         }
-        let out = voice::relay(packet, 0, sender.session);
+        let out = udp::relay(packet, 0, sender.session);
         for r in &receivers {
             self.voice_out.deliver(r, &out, terminator);
         }
@@ -1801,9 +1798,10 @@ impl Server {
 
     /// Handles one UDP datagram.
     pub fn handle_udp(&self, data: &[u8], from: SocketAddr) {
-        if self.cfg.allow_ping {
+        // Checked before the world lock: every voice datagram passes here.
+        if self.cfg.allow_ping && udp::is_info_ping(data) {
             let users = self.world.lock().unwrap().authed().count() as u32;
-            if let Some(reply) = voice::info_ping_reply(data, SERVER_VERSION, users, self.cfg.max_users, self.cfg.bandwidth) {
+            if let Some(reply) = udp::info_ping_reply(data, SERVER_VERSION, users, self.cfg.max_users, self.cfg.bandwidth) {
                 let _ = self.udp.try_send_to(&reply, from);
                 return;
             }
@@ -1831,13 +1829,13 @@ impl Server {
 
         client.note_udp_rx();
         client.set_udp_active(true);
-        match voice::packet_type(&plain) {
-            Some(voice::TYPE_PING) => {
+        match udp::packet_type(&plain) {
+            Some(udp::TYPE_PING) => {
                 let enc = client.crypt.lock().unwrap().encrypt(&plain);
                 let _ = self.udp.try_send_to(&enc, from);
             }
-            Some(voice::TYPE_OPUS) => self.route_voice(&client, &plain),
-            Some(voice::TYPE_FLOOR) => match mp::RustpttFloor::decode(&plain[1..]) {
+            Some(udp::TYPE_OPUS) => self.route_voice(&client, &plain),
+            Some(udp::TYPE_FLOOR) => match mp::RustpttFloor::decode(&plain[1..]) {
                 Ok(m) => self.floor_message(&client, m, true),
                 Err(_) => debug!(session = client.session, "undecodable UDP RustpttFloor ignored"),
             },

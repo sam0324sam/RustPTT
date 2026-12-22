@@ -8,7 +8,8 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, Serve
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use rustptt_server::crypt::CryptState;
 use rustptt_server::proto::{frame, mp, MsgType};
-use rustptt_server::{voice, Config, RunningServer};
+use rustptt_server::{Config, RunningServer};
+use rustptt_wire::udp;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -291,7 +292,7 @@ impl TestClient {
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             let p = self.udp_recv_any(left).await?;
-            if p.first().map(|b| b >> 5) != Some(voice::TYPE_FLOOR) {
+            if p.first().map(|b| b >> 5) != Some(udp::TYPE_FLOOR) {
                 return Some(p);
             }
         }
@@ -307,7 +308,7 @@ impl TestClient {
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             let p = self.udp_recv_any(left).await?;
-            if p.first() == Some(&(voice::TYPE_FLOOR << 5)) {
+            if p.first() == Some(&(udp::TYPE_FLOOR << 5)) {
                 return Some(mp::RustpttFloor::decode(&p[1..]).expect("a floor datagram decodes"));
             }
         }
@@ -315,15 +316,15 @@ impl TestClient {
 
     /// Sends a floor message over UDP only (header `TYPE_FLOOR << 5`, then the protobuf).
     pub async fn udp_send_floor(&mut self, m: &mp::RustpttFloor) {
-        let mut p = vec![voice::TYPE_FLOOR << 5];
+        let mut p = vec![udp::TYPE_FLOOR << 5];
         m.encode(&mut p).unwrap();
         self.udp_send_plain(&p).await;
     }
 
     /// Sends an encrypted UDP ping and waits for its echo (switches this client to UDP).
     pub async fn udp_ping(&mut self, ts: u64) -> bool {
-        let mut p = vec![voice::TYPE_PING << 5];
-        rustptt_server::varint::encode(ts, &mut p);
+        let mut p = vec![udp::TYPE_PING << 5];
+        rustptt_wire::varint::encode(ts, &mut p);
         self.udp_send_plain(&p).await;
         matches!(self.udp_recv().await, Some(r) if r == p)
     }
@@ -358,10 +359,10 @@ impl TestClient {
 
 /// Parses a relayed packet: (sender session, seq, opus payload, terminator).
 pub fn parse_relayed(p: &[u8]) -> (u32, u64, Vec<u8>, bool) {
-    assert_eq!(p[0] >> 5, voice::TYPE_OPUS);
-    let (session, n) = rustptt_server::varint::decode(&p[1..]).unwrap();
+    assert_eq!(p[0] >> 5, udp::TYPE_OPUS);
+    let (session, n) = rustptt_wire::varint::decode(&p[1..]).unwrap();
     let mut client_form = vec![p[0]];
     client_form.extend_from_slice(&p[1 + n..]);
-    let o = voice::parse_opus(&client_form).unwrap();
+    let o = udp::parse_opus(&client_form).unwrap();
     (session as u32, o.seq, o.opus.to_vec(), o.terminator)
 }

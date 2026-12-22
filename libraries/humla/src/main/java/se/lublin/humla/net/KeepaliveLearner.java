@@ -16,7 +16,7 @@ public final class KeepaliveLearner {
     public static final int BASE_S = HumlaConnection.PING_INTERVAL_CELLULAR_TCP_STANDBY_SECONDS;
     public static final int MIN_S = 30;
     static final int STEP_S = 30;
-    /** Headroom kept below the server inactivity timeout. */
+    /** Headroom kept below the server inactivity timeout (= rustptt_wire HEARTBEAT_MARGIN_S). */
     static final int SERVER_MARGIN_S = 30;
     /** A failure is re-tested after this long, in case the carrier relaxed its NAT timer. */
     static final long FAILURE_TTL_MS = 3L * 24 * 60 * 60 * 1000;

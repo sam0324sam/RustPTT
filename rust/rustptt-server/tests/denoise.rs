@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use rustptt_server::proto::MsgType;
-use rustptt_server::voice;
+use rustptt_wire::udp;
 use std::ffi::c_int;
 use std::time::Duration;
 
@@ -105,7 +105,7 @@ async fn noise_is_suppressed_and_stream_framing_kept() {
     let last = sent.len() - 1;
     alice.take_floor().await;
     for (i, opus) in sent.iter().enumerate() {
-        alice.tunnel(&voice::build_opus(0, 2 * i as u64, opus, i == last)).await;
+        alice.tunnel(&udp::build_opus(0, 2 * i as u64, opus, i == last)).await;
     }
 
     let mut got = Vec::new();
@@ -133,10 +133,10 @@ async fn duplicates_dropped_and_empty_final_packet_relayed() {
 
     let frames = noise_frames(3);
     alice.take_floor().await;
-    alice.tunnel(&voice::build_opus(0, 10, &frames[0], false)).await;
-    alice.tunnel(&voice::build_opus(0, 12, &frames[1], false)).await;
-    alice.tunnel(&voice::build_opus(0, 10, &frames[0], false)).await; // duplicate
-    alice.tunnel(&voice::build_opus(0, 14, &[], true)).await; // PTT released: empty final packet
+    alice.tunnel(&udp::build_opus(0, 10, &frames[0], false)).await;
+    alice.tunnel(&udp::build_opus(0, 12, &frames[1], false)).await;
+    alice.tunnel(&udp::build_opus(0, 10, &frames[0], false)).await; // duplicate
+    alice.tunnel(&udp::build_opus(0, 14, &[], true)).await; // PTT released: empty final packet
 
     let mut got = Vec::new();
     for _ in 0..3 {
@@ -149,8 +149,8 @@ async fn duplicates_dropped_and_empty_final_packet_relayed() {
     // The next utterance starts clean: its sequence numbers restart below the last one.
     // (A terminator frees the floor only after voice of the same hold, so the spurt has one.)
     alice.take_floor().await;
-    alice.tunnel(&voice::build_opus(0, 0, &frames[2], false)).await;
-    alice.tunnel(&voice::build_opus(0, 2, &[], true)).await;
+    alice.tunnel(&udp::build_opus(0, 0, &frames[2], false)).await;
+    alice.tunnel(&udp::build_opus(0, 2, &[], true)).await;
     let (_, seq, opus, terminator) = parse_relayed(&bob.expect(MsgType::UdpTunnel).await);
     assert_eq!((seq, opus.is_empty(), terminator), (0, false, false));
     let (_, seq, opus, terminator) = parse_relayed(&bob.expect(MsgType::UdpTunnel).await);
@@ -170,7 +170,7 @@ async fn status_line_counts_denoised_packets() {
     let last = sent.len() - 1;
     alice.take_floor().await;
     for (i, opus) in sent.iter().enumerate() {
-        alice.tunnel(&voice::build_opus(0, 2 * i as u64, opus, i == last)).await;
+        alice.tunnel(&udp::build_opus(0, 2 * i as u64, opus, i == last)).await;
     }
     for _ in &sent {
         bob.expect(MsgType::UdpTunnel).await;

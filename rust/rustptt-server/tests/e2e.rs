@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use prost::Message;
 use rustptt_server::proto::{mp, perm, MsgType};
-use rustptt_server::voice;
+use rustptt_wire::udp;
 use std::time::Duration;
 
 async fn logged_in(addr: std::net::SocketAddr, name: &str) -> TestClient {
@@ -67,8 +67,8 @@ async fn voice_over_tcp_tunnel_reaches_channel_members_only() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     a.take_floor().await;
-    a.tunnel(&voice::build_opus(0, 10, &[7; 40], false)).await;
-    a.tunnel(&voice::build_opus(0, 12, &[], true)).await; // empty terminator must be forwarded
+    a.tunnel(&udp::build_opus(0, 10, &[7; 40], false)).await;
+    a.tunnel(&udp::build_opus(0, 12, &[], true)).await; // empty terminator must be forwarded
 
     let p1 = b.expect(MsgType::UdpTunnel).await;
     assert_eq!(parse_relayed(&p1), (a.session, 10, vec![7; 40], false));
@@ -92,7 +92,7 @@ async fn udp_voice_and_switching_back_to_tcp() {
     assert!(b.udp_ping(2).await);
     a.take_floor().await;
 
-    let mut pkt = voice::build_opus(0, 100, &[3; 60], false);
+    let mut pkt = udp::build_opus(0, 100, &[3; 60], false);
     a.udp_send_plain(&pkt).await;
     let got = b.udp_recv().await.expect("voice over UDP");
     assert_eq!(parse_relayed(&got), (a.session, 100, vec![3; 60], false));
@@ -100,7 +100,7 @@ async fn udp_voice_and_switching_back_to_tcp() {
     // Bob goes to TCP standby (3-byte UDPTunnel), so the next packet arrives tunnelled.
     b.tunnel(&[0, 0, 0]).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    pkt = voice::build_opus(0, 102, &[4; 60], true);
+    pkt = udp::build_opus(0, 102, &[4; 60], true);
     a.udp_send_plain(&pkt).await;
     let t = b.expect(MsgType::UdpTunnel).await;
     assert_eq!(parse_relayed(&t), (a.session, 102, vec![4; 60], true));
@@ -125,14 +125,14 @@ async fn muted_sender_and_deafened_receiver_get_no_voice() {
     let st: mp::UserState = a.expect_msg(MsgType::UserState).await;
     assert_eq!((st.session, st.self_deaf, st.self_mute), (Some(b.session), Some(true), Some(true)));
     a.take_floor().await;
-    a.tunnel(&voice::build_opus(0, 1, &[1; 10], false)).await;
+    a.tunnel(&udp::build_opus(0, 1, &[1; 10], false)).await;
     b.expect_none(MsgType::UdpTunnel, Duration::from_millis(300)).await;
 
     b.send(MsgType::UserState, &mp::UserState { self_mute: Some(false), ..Default::default() }).await;
     let st: mp::UserState = a.expect_msg(MsgType::UserState).await;
     assert_eq!((st.self_deaf, st.self_mute), (Some(false), Some(false)));
     a.send(MsgType::UserState, &mp::UserState { self_mute: Some(true), ..Default::default() }).await;
-    a.tunnel(&voice::build_opus(0, 2, &[1; 10], false)).await;
+    a.tunnel(&udp::build_opus(0, 2, &[1; 10], false)).await;
     b.expect_none(MsgType::UdpTunnel, Duration::from_millis(300)).await;
     srv.shutdown.cancel();
 }
@@ -546,7 +546,7 @@ async fn status_lines_report_users_paths_and_drops() {
     a.expect(MsgType::UserState).await; // Bob joined
 
     a.take_floor().await;
-    a.tunnel(&voice::build_opus(0, 1, &[7; 40], false)).await;
+    a.tunnel(&udp::build_opus(0, 1, &[7; 40], false)).await;
     b.expect(MsgType::UdpTunnel).await;
     let lines = srv.server.status_lines();
     assert!(

@@ -206,4 +206,5 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" assets/* \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "RustPTT-Server $VERSION" --notes-file release-notes.md
+            --title "RustPTT-Server $VERSION" --notes-file release-notes.md \
+            --latest=false

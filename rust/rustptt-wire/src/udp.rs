@@ -300,3 +300,68 @@ mod tests {
         assert!(parse_opus(&p).is_none());
     }
 }
+
+#[cfg(test)]
+/// Cases carried over from the server's own copy of this module.
+mod server_cases {
+    use super::*;
+
+    #[test]
+    fn opus_roundtrip_and_relay() {
+        let pkt = build_opus(0, 1234, &[1, 2, 3, 4, 5], true);
+        let p = parse_opus(&pkt).unwrap();
+        assert_eq!(
+            (p.target, p.seq, p.terminator, p.opus),
+            (0, 1234, true, &[1u8, 2, 3, 4, 5][..])
+        );
+
+        let out = relay(&pkt, 0, 300);
+        assert_eq!(out[0], TYPE_OPUS << 5);
+        let (session, n) = varint::decode(&out[1..]).unwrap();
+        assert_eq!(session, 300);
+        assert_eq!(&out[1 + n..], &pkt[1..]);
+    }
+
+    #[test]
+    fn empty_terminator_packet_parses() {
+        let pkt = build_opus(0, 7, &[], true);
+        let p = parse_opus(&pkt).unwrap();
+        assert!(p.terminator);
+        assert!(p.opus.is_empty());
+    }
+
+    #[test]
+    fn replace_opus_keeps_header_flags_and_trailer() {
+        let mut pkt = build_opus(0, 300, &[9; 20], true);
+        pkt.extend_from_slice(&[7, 7, 7]); // positional trailer
+        let p = parse_opus(&pkt).unwrap();
+        let out = replace_opus(&p, &[1, 2, 3]);
+        let q = parse_opus(&out).unwrap();
+        assert_eq!((q.target, q.seq, q.terminator), (0, 300, true));
+        assert_eq!((q.opus, q.trailer), (&[1u8, 2, 3][..], &[7u8, 7, 7][..]));
+    }
+
+    #[test]
+    fn truncated_packet_rejected() {
+        let mut pkt = build_opus(0, 7, &[9; 20], false);
+        pkt.truncate(pkt.len() - 1);
+        assert!(parse_opus(&pkt).is_none());
+    }
+
+    #[test]
+    fn info_ping() {
+        let mut req = [0u8; 12];
+        req[4..].copy_from_slice(&42u64.to_be_bytes());
+        let r = info_ping_reply(&req, 0x010205, 3, 100, 72000).unwrap();
+        assert_eq!(&r[4..12], &42u64.to_be_bytes());
+        assert_eq!(u32::from_be_bytes(r[12..16].try_into().unwrap()), 3);
+        assert!(info_ping_reply(&[1; 12], 0, 0, 0, 0).is_none());
+    }
+
+    #[test]
+    fn parse_opus_rejects_a_megabyte_of_negation_prefixes() {
+        let mut p = vec![0x80u8]; // type Opus, target 0
+        p.extend(std::iter::repeat_n(0xF8, 1 << 20));
+        assert!(parse_opus(&p).is_none());
+    }
+}

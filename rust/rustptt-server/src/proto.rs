@@ -1,6 +1,7 @@
 //! Mumble TCP control protocol: generated protobuf types and 6-byte frame header.
 
 use bytes::{BufMut, Bytes, BytesMut};
+use rustptt_wire::tcp;
 
 #[allow(clippy::all, missing_docs)]
 pub mod mp {
@@ -43,13 +44,13 @@ pub enum MsgType {
     SuggestConfig = 25,
     PluginDataTransmission = 26,
     /// RustPTT extension: location subscription and updates.
-    RustpttLocation = 100,
+    RustpttLocation = tcp::RUSTPTT_LOCATION,
     /// RustPTT extension: APK update (OTA).
-    RustpttOta = 101,
+    RustpttOta = tcp::RUSTPTT_OTA,
     /// RustPTT extension: log upload.
-    RustpttLog = 102,
+    RustpttLog = tcp::RUSTPTT_LOG,
     /// RustPTT extension: floor control (who may talk in a channel).
-    RustpttFloor = 103,
+    RustpttFloor = tcp::RUSTPTT_FLOOR,
 }
 
 impl MsgType {
@@ -83,10 +84,10 @@ impl MsgType {
             24 => ServerConfig,
             25 => SuggestConfig,
             26 => PluginDataTransmission,
-            100 => RustpttLocation,
-            101 => RustpttOta,
-            102 => RustpttLog,
-            103 => RustpttFloor,
+            tcp::RUSTPTT_LOCATION => RustpttLocation,
+            tcp::RUSTPTT_OTA => RustpttOta,
+            tcp::RUSTPTT_LOG => RustpttLog,
+            tcp::RUSTPTT_FLOOR => RustpttFloor,
             _ => return None,
         })
     }

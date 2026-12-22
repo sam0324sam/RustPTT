@@ -21,6 +21,8 @@ denoise = ["dep:rustptt-denoise"]
 
 [dependencies]
 rustptt-denoise = { path = "../rustptt-denoise", optional = true }
+# Wire layout and timings shared with the Android client (rust/mumla-*).
+rustptt-wire = { path = "../rustptt-wire" }
 aes = "0.8"
 anyhow = "1"
 bytes = "1"

@@ -57,7 +57,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             bind: "0.0.0.0:64738".parse().unwrap(),
-            timeout: Duration::from_secs(900),
+            timeout: Duration::from_secs(rustptt_wire::timing::SERVER_TIMEOUT_DEFAULT_S),
             handshake_timeout: Duration::from_secs(10),
             max_users: 100,
             bandwidth: 558_000,

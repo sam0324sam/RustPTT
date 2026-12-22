@@ -22,7 +22,7 @@ use tracing::{debug, info, warn};
 
 pub use crate::server::DenoiseCounts;
 use crate::server::Client;
-use crate::voice;
+use rustptt_wire::udp;
 use crate::voice_out::VoiceOut;
 
 const MAX_SHARD_QUEUE: usize = 64;
@@ -198,7 +198,7 @@ fn run(shard: &Shard, model: &Model, voice_out: &VoiceOut, counters: &Counters) 
                     }
                 }
                 if let Some(pkt) = forward {
-                    let relayed = voice::relay(&pkt, 0, sender);
+                    let relayed = udp::relay(&pkt, 0, sender);
                     for r in receivers.iter().filter(|r| !r.cancel.is_cancelled()) {
                         voice_out.deliver(r, &relayed, last);
                     }
@@ -218,7 +218,7 @@ fn denoise_packet<'a>(
     packet: &'a [u8],
     out: &mut [u8],
 ) -> Option<Cow<'a, [u8]>> {
-    let Some(p) = voice::parse_opus(packet) else { return Some(Cow::Borrowed(packet)) };
+    let Some(p) = udp::parse_opus(packet) else { return Some(Cow::Borrowed(packet)) };
     if p.opus.is_empty() {
         return Some(Cow::Borrowed(packet));
     }
@@ -240,7 +240,7 @@ fn denoise_packet<'a>(
             if speaker.bypassed_packets() > bypassed_before {
                 counters.bypassed.fetch_add(1, Ordering::Relaxed);
             }
-            Some(Cow::Owned(voice::replace_opus(&p, &out[..n])))
+            Some(Cow::Owned(udp::replace_opus(&p, &out[..n])))
         }
         Outcome::Drop => None,
         Outcome::Passthrough => {

@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use rustptt_server::proto::{mp, MsgType};
 use rustptt_server::server::UDP_PROOF;
-use rustptt_server::voice;
+use rustptt_wire::udp;
 use std::time::Duration;
 
 use mp::rustptt_floor::Kind;
@@ -90,16 +90,16 @@ async fn non_holder_voice_is_dropped_and_denied_and_terminator_goes_idle() {
     assert_eq!(floor_until(&mut b, &[Kind::Taken]).await.session, Some(a.session));
 
     // Bob talks over Alice: dropped, and DENIED once for the spurt.
-    b.tunnel(&voice::build_opus(0, 1, &[9; 30], false)).await;
-    b.tunnel(&voice::build_opus(0, 2, &[9; 30], false)).await;
+    b.tunnel(&udp::build_opus(0, 1, &[9; 30], false)).await;
+    b.tunnel(&udp::build_opus(0, 2, &[9; 30], false)).await;
     let denied = floor_until(&mut b, &[Kind::Denied]).await;
     assert_eq!((denied.session, denied.reason.as_deref()), (Some(a.session), Some("busy")));
     a.expect_none(MsgType::UdpTunnel, Duration::from_millis(200)).await;
     b.expect_none(MsgType::RustpttFloor, Duration::from_millis(100)).await;
 
     // The holder's voice is relayed; its terminator is relayed, then IDLE.
-    a.tunnel(&voice::build_opus(0, 10, &[7; 40], false)).await;
-    a.tunnel(&voice::build_opus(0, 11, &[], true)).await;
+    a.tunnel(&udp::build_opus(0, 10, &[7; 40], false)).await;
+    a.tunnel(&udp::build_opus(0, 11, &[], true)).await;
     assert_eq!(parse_relayed(&b.expect(MsgType::UdpTunnel).await), (a.session, 10, vec![7; 40], false));
     assert_eq!(parse_relayed(&b.expect(MsgType::UdpTunnel).await), (a.session, 11, vec![], true));
     assert_eq!(floor_until(&mut b, &[Kind::Idle]).await.session, Some(a.session));
@@ -113,8 +113,8 @@ async fn voice_without_request_is_dropped_and_silence_revokes_the_holder() {
     let (mut a, mut b) = pair(srv.addr).await;
 
     // Only an explicit REQUEST gets the floor: voice on a free floor is dropped, DENIED "no_floor".
-    a.tunnel(&voice::build_opus(0, 1, &[5; 30], false)).await;
-    a.tunnel(&voice::build_opus(0, 2, &[5; 30], false)).await;
+    a.tunnel(&udp::build_opus(0, 1, &[5; 30], false)).await;
+    a.tunnel(&udp::build_opus(0, 2, &[5; 30], false)).await;
     let d = floor_until(&mut a, &[Kind::Denied]).await;
     assert_eq!((d.reason.as_deref(), d.session), (Some("no_floor"), None));
     b.expect_none(MsgType::UdpTunnel, Duration::from_millis(200)).await;
@@ -122,7 +122,7 @@ async fn voice_without_request_is_dropped_and_silence_revokes_the_holder() {
 
     // A holder that goes quiet for 3 s: REVOKED "silence", then IDLE.
     a.take_floor().await;
-    a.tunnel(&voice::build_opus(0, 3, &[5; 30], false)).await;
+    a.tunnel(&udp::build_opus(0, 3, &[5; 30], false)).await;
     b.expect(MsgType::UdpTunnel).await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let r = floor_until(&mut a, &[Kind::Revoked]).await;
@@ -197,8 +197,8 @@ async fn terminator_over_udp_is_sent_three_times() {
     assert!(b.udp_ping(2).await);
     a.take_floor().await;
 
-    a.udp_send_plain(&voice::build_opus(0, 100, &[3; 60], false)).await;
-    a.udp_send_plain(&voice::build_opus(0, 101, &[], true)).await;
+    a.udp_send_plain(&udp::build_opus(0, 100, &[3; 60], false)).await;
+    a.udp_send_plain(&udp::build_opus(0, 101, &[], true)).await;
     let mut got = vec![];
     for _ in 0..4 {
         got.push(parse_relayed(&b.udp_recv().await.expect("voice over UDP")));
@@ -223,14 +223,14 @@ async fn receiver_without_recent_udp_gets_the_tunnel() {
     // Bob's UDP then goes silent (blocked) for longer than the proof window.
     a.take_floor().await;
     tokio::time::sleep(UDP_PROOF + Duration::from_millis(300)).await;
-    a.tunnel(&voice::build_opus(0, 1, &[1; 20], false)).await;
-    a.tunnel(&voice::build_opus(0, 2, &[], true)).await;
+    a.tunnel(&udp::build_opus(0, 1, &[1; 20], false)).await;
+    a.tunnel(&udp::build_opus(0, 2, &[], true)).await;
     assert_eq!(parse_relayed(&b.expect(MsgType::UdpTunnel).await), (a.session, 1, vec![1; 20], false));
     assert_eq!(parse_relayed(&b.expect(MsgType::UdpTunnel).await), (a.session, 2, vec![], true));
     // A fresh UDP packet from Bob proves UDP again.
     assert!(b.udp_ping(3).await);
     a.take_floor().await;
-    a.tunnel(&voice::build_opus(0, 3, &[2; 20], false)).await;
+    a.tunnel(&udp::build_opus(0, 3, &[2; 20], false)).await;
     assert_eq!(parse_relayed(&b.udp_recv().await.expect("UDP again")), (a.session, 3, vec![2; 20], false));
     srv.shutdown.cancel();
 }
@@ -313,7 +313,7 @@ async fn floor_datagram_that_fails_crypto_is_dropped() {
     let (mut a, _b) = pair(srv.addr).await;
     assert!(a.udp_ping(1).await);
     // A REQUEST in plaintext (no crypto) from Alice's own address.
-    let mut p = vec![voice::TYPE_FLOOR << 5];
+    let mut p = vec![udp::TYPE_FLOOR << 5];
     prost::Message::encode(&request(3), &mut p).unwrap();
     a.udp_socket().await.send(&p).await.unwrap();
     a.expect_none(MsgType::RustpttFloor, Duration::from_millis(300)).await;

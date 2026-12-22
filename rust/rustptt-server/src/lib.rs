@@ -19,8 +19,6 @@ pub mod server;
 pub mod spot;
 pub mod state;
 pub mod tls;
-pub mod varint;
-pub mod voice;
 pub mod voice_out;
 pub mod watchdog;
 

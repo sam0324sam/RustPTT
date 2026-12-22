@@ -64,6 +64,8 @@ android {
     }
 
     sourceSets.main.jniLibs.srcDirs = ['src/main/jniLibs/']
+    // The wire schema is shared with rust/rustptt-server; it lives at the repository root.
+    sourceSets.main.proto.srcDirs = [rootProject.file('proto')]
     sourceSets.main.jni.srcDirs = [] // Disable NDK build support until it supports multiple modules.
     sourceSets.test.java.srcDir rootProject.file('rust/ocb-aes128-ref/src/main/java')
 
