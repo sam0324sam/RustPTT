@@ -34,8 +34,66 @@ use crate::{DisconnectReason, Event, Host, VoiceSink, msg};
 /// Control frames that may wait for the writer before the link gives up on the socket.
 const CONTROL_QUEUE: usize = 1024;
 
-/// One control frame for the writer: the message type and its protobuf body.
-type Frame = (u16, Vec<u8>);
+/// TX voice packets that may wait for the TCP tunnel (20 ms each: about 1.3 s). More are
+/// dropped: the audio thread never waits for the socket, and older voice is useless anyway.
+const VOICE_QUEUE: usize = 64;
+
+/// Work for the writer thread.
+enum Frame {
+    /// A control message: its type and protobuf body.
+    Control(u16, Vec<u8>),
+    /// Tunnel voice is waiting in [`VoiceQueue`].
+    Voice,
+}
+
+/// Tunnel voice for the writer: a bounded FIFO whose buffers are reused, so queueing a
+/// packet allocates nothing once the pool is warm.
+#[derive(Default)]
+struct VoiceQueue {
+    q: Mutex<std::collections::VecDeque<Vec<u8>>>,
+    pool: Mutex<Vec<Vec<u8>>>,
+    /// A [`Frame::Voice`] wake-up is queued or the writer is about to drain.
+    pending: AtomicBool,
+    dropped: std::sync::atomic::AtomicU64,
+}
+
+impl VoiceQueue {
+    /// Queues a copy of `packet`; false when the queue is full (the packet is dropped).
+    fn push(&self, packet: &[u8]) -> bool {
+        let mut buf = lock(&self.pool).pop().unwrap_or_default();
+        buf.clear();
+        buf.extend_from_slice(packet);
+        let mut q = lock(&self.q);
+        if q.len() >= VOICE_QUEUE {
+            drop(q);
+            lock(&self.pool).push(buf);
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        q.push_back(buf);
+        true
+    }
+
+    fn pop(&self) -> Option<Vec<u8>> {
+        lock(&self.q).pop_front()
+    }
+
+    fn recycle(&self, buf: Vec<u8>) {
+        let mut pool = lock(&self.pool);
+        if pool.len() < VOICE_QUEUE {
+            pool.push(buf);
+        }
+    }
+
+    fn clear(&self) {
+        let mut q = lock(&self.q);
+        while let Some(b) = q.pop_front() {
+            drop(q);
+            self.recycle(b);
+            q = lock(&self.q);
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct LinkConfig {
@@ -120,13 +178,17 @@ impl Gate {
         Some(GateGuard(self))
     }
 
-    /// Closes the gate and waits for callbacks in flight on other threads.
+    /// Closes the gate and waits for callbacks in flight on other threads. Called from inside a
+    /// callback it only closes: two callback threads waiting for each other would never return.
     fn close(&self) {
         let id = std::ptr::from_ref(self) as usize;
         let own = ENTERED.with(|e| e.borrow().iter().filter(|x| **x == id).count());
         let mut s = lock(&self.state);
         s.0 = false;
-        while s.1 > own {
+        if own > 0 {
+            return;
+        }
+        while s.1 > 0 {
             s = self.cv.wait(s).unwrap_or_else(PoisonError::into_inner);
         }
     }
@@ -178,6 +240,7 @@ struct Inner {
     udp: Mutex<Option<Arc<UdpEngine>>>,
     sink: Mutex<Option<Arc<dyn VoiceSink>>>,
     control: Mutex<Option<SyncSender<Frame>>>,
+    voice: VoiceQueue,
     st: Mutex<St>,
     /// Wakes the timer thread (deadline changed or exit) and pong waiters.
     cv: Condvar,
@@ -216,6 +279,7 @@ impl Link {
             udp: Mutex::new(None),
             sink: Mutex::new(sink),
             control: Mutex::new(None),
+            voice: VoiceQueue::default(),
             st: Mutex::new(St {
                 connected: false,
                 synced: false,
@@ -352,6 +416,13 @@ impl Link {
         lock(&self.inner.st).ping_interval_s
     }
 
+    /// The TCP socket's read timeout (2 × ping interval + 10 s), once the socket exists.
+    pub fn tcp_read_timeout(&self) -> Option<Duration> {
+        lock(&self.inner.chan)
+            .as_ref()
+            .and_then(|c| c.read_timeout())
+    }
+
     pub fn metrics(&self) -> Metrics {
         self.inner.metrics()
     }
@@ -465,11 +536,12 @@ impl Inner {
         ));
         self.klog(&format!("FATAL {}: {message}", reason.as_str()));
         self.teardown();
-        // Delivered even though the link is now down; nothing else is after it.
+        // Closed before Disconnected, so no Message or Warning from another thread follows it.
+        self.closed.store(true, Ordering::SeqCst);
+        // Delivered even though the link is closed (the gate, not `closed`, guards it).
         if let Some(_g) = self.gate.enter() {
             self.app.on_event(Event::Disconnected { reason, message });
         }
-        self.closed.store(true, Ordering::SeqCst);
     }
 
     /// Stops every thread and socket (the old `disconnect()`).
@@ -489,6 +561,7 @@ impl Inner {
         }
         self.cv.notify_all();
         lock(&self.control).take();
+        self.voice.clear();
         if let Some(c) = lock(&self.chan).take() {
             c.shutdown();
         }
@@ -523,6 +596,11 @@ impl Inner {
             }
         };
         *lock(&self.chan) = Some(chan.clone());
+        // set_ping_interval() during the handshake could not reach the socket yet: apply the
+        // interval as it is now (later changes find the channel).
+        chan.set_read_timeout(Duration::from_millis(tcp_read_timeout_ms(
+            self.st().ping_interval_s,
+        )));
         let (tx, rx) = sync_channel::<Frame>(CONTROL_QUEUE);
         *lock(&self.control) = Some(tx);
         self.spawn_writer(chan.clone(), rx);
@@ -535,6 +613,7 @@ impl Inner {
         // Start UDP unless TCP is forced by the user. In cellular TCP standby the idle socket
         // costs nothing and lets voice promote to UDP at once. Never twice per TCP connection.
         let start_udp = !hard_tcp_only && !std::mem::replace(&mut self.st().udp_started, true);
+        let mut udp_failed = false;
         if start_udp {
             let events: Weak<dyn UdpEvents> = Arc::downgrade(&(self.clone() as Arc<dyn UdpEvents>));
             let sink = lock(&self.sink).clone();
@@ -544,6 +623,7 @@ impl Inner {
                     // The old HumlaUDP reported this as a UDP error: TCP tunnel from now on.
                     self.log(&format!("W UDP socket failed: {e}"));
                     self.st().transport.on_udp_connection_error();
+                    udp_failed = true;
                 }
             }
         }
@@ -552,6 +632,11 @@ impl Inner {
             return;
         }
         self.emit(Event::Connected);
+        if udp_failed {
+            // As the old onUDPConnectionError: tell the server to tunnel, and the user.
+            self.warning("UDP connection thread failed. Falling back to TCP.");
+            self.enable_force_tcp();
+        }
 
         loop {
             let frame = reader.next_frame();
@@ -594,15 +679,37 @@ impl Inner {
         let spawned = thread::Builder::new()
             .name("RustpttLinkTx".into())
             .spawn(move || {
-                while let Ok((ty, body)) = rx.recv() {
-                    if let Err(e) = chan.write_frame(ty, &body) {
-                        if let Some(me) = me.upgrade() {
-                            me.fatal(
-                                DisconnectReason::SocketIoError,
-                                &format!("Failed to write TCP message: {e}"),
-                            );
+                let fail = |what: &str, e: std::io::Error| {
+                    if let Some(me) = me.upgrade() {
+                        me.fatal(
+                            DisconnectReason::SocketIoError,
+                            &format!("Failed to write {what}: {e}"),
+                        );
+                    }
+                };
+                while let Ok(frame) = rx.recv() {
+                    match frame {
+                        Frame::Control(ty, body) => {
+                            if let Err(e) = chan.write_frame(ty, &body) {
+                                fail("TCP message", e);
+                                return;
+                            }
                         }
-                        return;
+                        Frame::Voice => {
+                            let Some(me) = me.upgrade() else { return };
+                            // Cleared before draining: a packet queued after the last pop
+                            // queues a new wake-up.
+                            me.voice.pending.store(false, Ordering::SeqCst);
+                            while let Some(buf) = me.voice.pop() {
+                                let r = chan.write_frame(msg::UDP_TUNNEL, &buf);
+                                me.voice.recycle(buf);
+                                if let Err(e) = r {
+                                    drop(me);
+                                    fail("TCP tunnel voice packet", e);
+                                    return;
+                                }
+                            }
+                        }
                     }
                 }
             });
@@ -636,7 +743,7 @@ impl Inner {
         let Some(tx) = lock(&self.control).clone() else {
             return;
         };
-        match tx.try_send((msg_type, body)) {
+        match tx.try_send(Frame::Control(msg_type, body)) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => self.fatal(
                 DisconnectReason::SocketIoError,
@@ -697,15 +804,7 @@ impl Inner {
             return;
         }
         if !self.voice_over_udp() {
-            let chan = lock(&self.chan).clone();
-            if let Some(chan) = chan
-                && let Err(e) = chan.write_frame(msg::UDP_TUNNEL, packet)
-            {
-                self.fatal(
-                    DisconnectReason::SocketIoError,
-                    &format!("Failed to write TCP tunnel voice packet: {e}"),
-                );
-            }
+            self.send_tunnel_voice(packet);
             return;
         }
         if self.st().transport.should_force_tcp() {
@@ -713,6 +812,24 @@ impl Inner {
         }
         if let Some(u) = self.udp() {
             u.send(packet);
+        }
+    }
+
+    /// Hands one voice packet to the writer for the TCP tunnel. Never blocks: a full queue
+    /// drops the packet.
+    fn send_tunnel_voice(&self, packet: &[u8]) {
+        let Some(tx) = lock(&self.control).clone() else {
+            return;
+        };
+        if !self.voice.push(packet) {
+            return;
+        }
+        if !self.voice.pending.swap(true, Ordering::SeqCst) {
+            // A full control queue means the writer is behind anyway; it drains the voice
+            // queue on its next wake-up.
+            if tx.try_send(Frame::Voice).is_err() {
+                self.voice.pending.store(false, Ordering::SeqCst);
+            }
         }
     }
 

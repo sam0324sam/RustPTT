@@ -16,6 +16,10 @@ prost = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 socket2 = "0.6"
 
+[dev-dependencies]
+# A local TLS server for the socket tests (tests/socket.rs).
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
+
 [build-dependencies]
 prost-build = "0.13"
 protox = "0.7"

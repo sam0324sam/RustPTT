@@ -95,15 +95,22 @@ fn client_config() -> Arc<ClientConfig> {
     Arc::new(config)
 }
 
-/// The TLS state and the scratch buffer frames are assembled in (one TLS record per frame,
-/// no allocation per voice packet).
+/// The TLS state, the scratch buffer frames are assembled in (one TLS record per frame, no
+/// allocation per voice packet) and the encrypted bytes not yet handed to the socket, in
+/// record order.
 struct Tls {
     conn: ClientConnection,
     scratch: Vec<u8>,
+    out: Vec<u8>,
 }
 
+/// One TLS connection shared by the reader and the writer. Encryption and decryption happen
+/// under `tls`; socket writes happen only under `wr`, never under `tls`, so a stalled socket
+/// write never blocks the reader's decryption.
 pub struct TlsChannel {
     tls: Mutex<Tls>,
+    /// Held for every socket write; the buffer the pending records are swapped into.
+    wr: Mutex<Vec<u8>>,
     sock: TcpStream,
 }
 
@@ -176,7 +183,9 @@ pub fn connect(host: &str, port: u16, read_timeout: Duration) -> Result<TlsChann
         tls: Mutex::new(Tls {
             conn,
             scratch: Vec::with_capacity(2048),
+            out: Vec::with_capacity(4096),
         }),
+        wr: Mutex::new(Vec::with_capacity(4096)),
         sock,
     })
 }
@@ -186,18 +195,34 @@ impl TlsChannel {
     /// write timeout).
     pub fn write_frame(&self, msg_type: u16, body: &[u8]) -> io::Result<()> {
         let len = u32::try_from(body.len()).map_err(|_| io::Error::other("frame too large"))?;
-        let mut tls = lock(&self.tls);
-        let Tls { conn, scratch } = &mut *tls;
-        scratch.clear();
-        scratch.extend_from_slice(&msg_type.to_be_bytes());
-        scratch.extend_from_slice(&len.to_be_bytes());
-        scratch.extend_from_slice(body);
-        conn.writer().write_all(scratch)?;
-        let mut s = &self.sock;
-        while conn.wants_write() {
-            conn.write_tls(&mut s)?;
+        let mut wr = lock(&self.wr);
+        {
+            let mut tls = lock(&self.tls);
+            let Tls { conn, scratch, out } = &mut *tls;
+            scratch.clear();
+            scratch.extend_from_slice(&msg_type.to_be_bytes());
+            scratch.extend_from_slice(&len.to_be_bytes());
+            scratch.extend_from_slice(body);
+            conn.writer().write_all(scratch)?;
+            while conn.wants_write() {
+                conn.write_tls(out)?;
+            }
         }
-        Ok(())
+        self.flush_locked(&mut wr)
+    }
+
+    /// Writes every pending record to the socket; `wr` is the held write lock. The TLS lock is
+    /// taken only to move the bytes out.
+    fn flush_locked(&self, wr: &mut Vec<u8>) -> io::Result<()> {
+        wr.clear();
+        std::mem::swap(wr, &mut lock(&self.tls).out);
+        let r = (&self.sock).write_all(wr);
+        wr.clear();
+        r
+    }
+
+    pub fn read_timeout(&self) -> Option<Duration> {
+        self.sock.read_timeout().ok().flatten()
     }
 
     pub fn set_read_timeout(&self, timeout: Duration) {
@@ -310,12 +335,22 @@ impl FrameReader {
                 self.eof = true;
             }
         }
-        // Alerts or key updates the reads produced.
-        let mut s = &self.chan.sock;
-        while conn.wants_write() {
-            if conn.write_tls(&mut s).is_err() {
-                break;
+        // Alerts or key updates the reads produced: queued in record order behind any frame
+        // being written, and sent now unless the writer holds the socket (it sends them with
+        // its next frame). Never waits for a socket write.
+        let mut pending = false;
+        {
+            let Tls { conn, out, .. } = &mut *tls;
+            while conn.wants_write() {
+                if conn.write_tls(out).is_err() {
+                    break;
+                }
+                pending = true;
             }
+        }
+        drop(tls);
+        if pending && let Ok(mut wr) = self.chan.wr.try_lock() {
+            let _ = self.chan.flush_locked(&mut wr);
         }
         Ok(())
     }
