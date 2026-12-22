@@ -33,6 +33,10 @@ const TAIL_DECLICK_SAMPLES: usize = 48; // 1 ms ramp from the last emitted sampl
 // Ignore duplicated / out-of-order tail packets that trail a finished talk spurt (covers 4G TCP
 // head-of-line blocking where the tail can arrive several hundred ms late).
 const LATE_PACKET_SUPPRESS_MS: u128 = 1_000;
+// Floor control: after the server's IDLE for a session that is still playing, end its spurt once
+// the jitter buffer has drained, or after this long without a packet from it, instead of waiting
+// for MAX_CONSEC_MISS (1.5 s).
+const IDLE_END_NO_PACKET_MS: u128 = 300;
 
 const TONE_START_LOW_HZ: f32 = 900.0;
 const TONE_START_LOW_MS: usize = 50;
@@ -125,6 +129,8 @@ impl ToneSegment {
 /// signaling tones directly into the post-DSP PCM output stream, with silence pre-gap and
 /// hardware FIFO drain tail so AudioTrack/AAudio never truncate the beep.
 struct RxToneGenerator {
+    #[cfg(test)]
+    end_rx_enqueued: u32,
     enabled: bool,
     queue: VecDeque<ToneSegment>,
     /// Samples into the last mixed chunk at which the permit tone's final sample was mixed.
@@ -134,6 +140,8 @@ struct RxToneGenerator {
 impl RxToneGenerator {
     fn new() -> Self {
         Self {
+            #[cfg(test)]
+            end_rx_enqueued: 0,
             enabled: true,
             queue: VecDeque::with_capacity(MAX_QUEUED_TONES),
             permit_tone_end_offset: None,
@@ -186,6 +194,10 @@ impl RxToneGenerator {
         self.strip_trailing_silence();
         if self.queue.len() + 3 > MAX_QUEUED_TONES {
             return;
+        }
+        #[cfg(test)]
+        {
+            self.end_rx_enqueued += 1;
         }
         self.queue
             .push_back(ToneSegment::silence(TONE_END_PRE_GAP_MS));
@@ -418,7 +430,7 @@ impl RxDiag {
         }
     }
 
-    fn summary(&self, session_id: i32, by_terminator: bool) -> String {
+    fn summary(&self, session_id: i32, end: &str) -> String {
         let dur_ms = self.started_at.map_or(0, |t| t.elapsed().as_millis());
         format!(
             "session={session_id} dur={dur_ms}ms pkts={} seq={}..{} seq_gap_frames={} late_or_dup={} \
@@ -437,11 +449,7 @@ impl RxDiag {
             self.silent_conceal_frames,
             self.decoded_frames,
             self.max_margin_frames,
-            if by_terminator {
-                "terminator"
-            } else {
-                "timeout"
-            },
+            end,
         )
     }
 }
@@ -475,6 +483,12 @@ struct RxSession {
     ended_by_terminator: bool,
     /// True if resumed immediately after a network-timeout hangup; suppresses duplicate start beep.
     suppress_start_tone: bool,
+    /// When the last packet of this session was pushed.
+    last_push_at: Instant,
+    /// Floor control: the server said the floor is idle; end once drained or quiet.
+    idle_requested: bool,
+    /// The spurt was ended by the server's IDLE (not by a terminator or the timeout).
+    ended_by_idle: bool,
 }
 
 impl RxSession {
@@ -519,7 +533,21 @@ impl RxSession {
             last_out_sample: 0.0,
             ended_by_terminator: false,
             suppress_start_tone: false,
+            last_push_at: Instant::now(),
+            idle_requested: false,
+            ended_by_idle: false,
         })
+    }
+
+    /// The RX diag line's end field: terminator, idle (floor control) or timeout.
+    fn end_reason(&self) -> &'static str {
+        if self.ended_by_terminator {
+            "terminator"
+        } else if self.ended_by_idle {
+            "idle"
+        } else {
+            "timeout"
+        }
     }
 
     /// Fills `out_scratch[..FRAME_SIZE]` for a lost frame following WebRTC NetEQ discipline:
@@ -560,6 +588,7 @@ impl RxSession {
         let Some((header, hdr_len)) = parse_mumble_varint(payload) else {
             return;
         };
+        self.last_push_at = Instant::now();
         let audio_len = (header & ((1 << 13) - 1)) as usize;
         if header & (1 << 13) != 0 {
             self.terminator_queued = true;
@@ -634,6 +663,29 @@ impl RxSession {
                     .ctl_get_int(JITTER_BUFFER_GET_AVAILABLE_COUNT)
                     .unwrap_or(0)
                     .max(0) as f32;
+
+                if self.idle_requested
+                    && (avail_packets < 1.0
+                        || self.last_push_at.elapsed().as_millis() >= IDLE_END_NO_PACKET_MS)
+                {
+                    // The server freed the floor and nothing more is queued (or the stream
+                    // went quiet): end the spurt now, like a terminator, with a de-clicked stop.
+                    let tail = self.last_out_sample;
+                    self.out_scratch[..FRAME_SIZE].fill(0.0);
+                    for (i, s) in self.out_scratch[..TAIL_DECLICK_SAMPLES]
+                        .iter_mut()
+                        .enumerate()
+                    {
+                        *s = tail * (1.0 - i as f32 / TAIL_DECLICK_SAMPLES as f32);
+                    }
+                    self.ended_by_idle = true;
+                    next_alive = false;
+                    self.last_out_sample = 0.0;
+                    self.buffer[self.buffer_filled..self.buffer_filled + FRAME_SIZE]
+                        .copy_from_slice(&self.out_scratch[..FRAME_SIZE]);
+                    self.buffer_filled += FRAME_SIZE;
+                    continue;
+                }
 
                 // Startup prebuffer: the AudioTrack/AAudio loop pre-fills its ~80 ms FIFO in one
                 // burst when a spurt starts. Pulling then would hit MISSING on packets that are
@@ -908,12 +960,18 @@ pub fn decode_mop1_to_48k(raw: &[u8], gain: f32, out: &mut Vec<i16>) -> usize {
     written
 }
 
+/// True if a Mumble Opus voice payload (after the session/sequence varints) has the terminator bit.
+fn is_terminator_packet(payload: &[u8]) -> bool {
+    matches!(parse_mumble_varint(payload), Some((header, _)) if header & (1 << 13) != 0)
+}
+
 /// Manages all active RX speaker jitter buffers, Opus decoders, and mixing in native Rust.
 pub struct RxMixerEngine {
     requested_samples: usize,
     sessions: HashMap<i32, RxSession>,
     active_speakers: HashSet<i32>,
-    ended_sessions: HashMap<i32, (Instant, i32, bool)>,
+    /// session -> (ended at, last pushed seq, ended by terminator, ended by IDLE)
+    ended_sessions: HashMap<i32, (Instant, i32, bool, bool)>,
     mix_accum: Vec<f32>,
     post_proc: RxPostProcessor,
     tone_gen: RxToneGenerator,
@@ -1076,7 +1134,8 @@ impl RxMixerEngine {
     pub fn push_packet(&mut self, session_id: i32, flags: u8, seq: i32, payload: &[u8]) {
         if !self.sessions.contains_key(&session_id) {
             let mut suppress_start_tone = false;
-            if let Some(&(ended_at, last_seq, ended_by_term)) = self.ended_sessions.get(&session_id)
+            if let Some(&(ended_at, last_seq, ended_by_term, ended_by_idle)) =
+                self.ended_sessions.get(&session_id)
             {
                 let elapsed_ms = ended_at.elapsed().as_millis();
                 if elapsed_ms < LATE_PACKET_SUPPRESS_MS
@@ -1085,7 +1144,15 @@ impl RxMixerEngine {
                 {
                     return;
                 }
-                if !ended_by_term && elapsed_ms < START_TONE_TIMEOUT_COOLDOWN_MS {
+                // A spurt ended by IDLE before its terminator arrived: the late terminator (and
+                // the server's resends of it) must not open a new spurt and a second end tone.
+                if ended_by_idle
+                    && elapsed_ms < LATE_PACKET_SUPPRESS_MS
+                    && is_terminator_packet(payload)
+                {
+                    return;
+                }
+                if !ended_by_term && !ended_by_idle && elapsed_ms < START_TONE_TIMEOUT_COOLDOWN_MS {
                     suppress_start_tone = true;
                 }
                 self.ended_sessions.remove(&session_id);
@@ -1102,6 +1169,19 @@ impl RxMixerEngine {
         }
         if let Some(sess) = self.sessions.get_mut(&session_id) {
             sess.push_packet(flags, seq, payload);
+        }
+    }
+
+    /// Floor control: the server says `session_id` no longer holds the floor (IDLE). If that
+    /// session is still playing, its spurt ends once its jitter buffer has drained, or after
+    /// 300 ms without a packet, instead of the 1.5 s timeout. Returns true if a session was marked.
+    pub fn end_session_on_idle(&mut self, session_id: i32) -> bool {
+        match self.sessions.get_mut(&session_id) {
+            Some(sess) => {
+                sess.idle_requested = true;
+                true
+            }
+            None => false,
         }
     }
 
@@ -1161,13 +1241,14 @@ impl RxMixerEngine {
         if active_ids.is_empty() {
             for sid in dead_ids {
                 if let Some(sess) = self.sessions.remove(&sid) {
-                    rx_diag_log(&sess.diag.summary(sid, sess.ended_by_terminator));
+                    rx_diag_log(&sess.diag.summary(sid, sess.end_reason()));
                     self.ended_sessions.insert(
                         sid,
                         (
                             Instant::now(),
                             sess.last_pushed_seq,
                             sess.ended_by_terminator,
+                            sess.ended_by_idle,
                         ),
                     );
                 }
@@ -1201,13 +1282,14 @@ impl RxMixerEngine {
 
         for sid in dead_ids {
             if let Some(sess) = self.sessions.remove(&sid) {
-                rx_diag_log(&sess.diag.summary(sid, sess.ended_by_terminator));
+                rx_diag_log(&sess.diag.summary(sid, sess.end_reason()));
                 self.ended_sessions.insert(
                     sid,
                     (
                         Instant::now(),
                         sess.last_pushed_seq,
                         sess.ended_by_terminator,
+                        sess.ended_by_idle,
                     ),
                 );
             }
@@ -1698,5 +1780,102 @@ mod tests {
                  jb_miss={misses} plc={plc}"
             );
         }
+    }
+
+    /// Mixes until idle (bounded), counting this session's talk-state events.
+    fn mix_counting(mixer: &mut RxMixerEngine, sid: i32, max_frames: usize) -> (u32, u32) {
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        let (mut talking, mut passive) = (0, 0);
+        for _ in 0..max_frames {
+            let busy = mixer.mix_next_frame(&mut out, &mut events);
+            for &(s, st) in &events {
+                if s == sid && st == TALK_STATE_PASSIVE {
+                    passive += 1;
+                } else if s == sid {
+                    talking += 1;
+                }
+            }
+            if !busy {
+                break;
+            }
+        }
+        (talking, passive)
+    }
+
+    #[test]
+    fn duplicated_terminators_from_the_server_resend_give_one_end_tone() {
+        let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
+        let mut mixer = RxMixerEngine::new(960);
+        mixer.push_packet(5, 0, 0, &encode_tone_packet(&mut enc, false));
+        let term = encode_tone_packet(&mut enc, true);
+        mixer.push_packet(5, 0, 2, &term);
+        // The server sends the same terminator datagram twice more, 20 and 40 ms later: one
+        // arrives while the spurt still plays, one after it has ended.
+        mixer.push_packet(5, 0, 2, &term);
+        let (talking, passive) = mix_counting(&mut mixer, 5, 400);
+        mixer.push_packet(5, 0, 2, &term);
+        let (talking2, passive2) = mix_counting(&mut mixer, 5, 400);
+        assert_eq!((talking, passive), (1, 1));
+        assert_eq!((talking2, passive2), (0, 0));
+        assert_eq!(mixer.tone_gen.end_rx_enqueued, 1);
+        assert_eq!(mixer.active_session_count(), 0);
+    }
+
+    #[test]
+    fn idle_ends_a_drained_spurt_at_once_instead_of_the_timeout() {
+        let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
+        let mut mixer = RxMixerEngine::new(960);
+        for seq in [0, 2, 4] {
+            mixer.push_packet(6, 0, seq, &encode_tone_packet(&mut enc, false));
+        }
+        // Play out what arrived; the terminator is lost, so the session lingers (1.5 s timeout).
+        let (talking, passive) = mix_counting(&mut mixer, 6, 20);
+        assert_eq!((talking, passive), (1, 0));
+        assert_eq!(mixer.active_session_count(), 1);
+        assert!(!mixer.end_session_on_idle(99)); // unknown session: nothing to end
+        assert!(mixer.end_session_on_idle(6));
+        // Drained: the spurt ends within a frame or two and the end tone plays once.
+        let (_, passive) = mix_counting(&mut mixer, 6, 3);
+        assert_eq!(passive, 1);
+        assert_eq!(mixer.tone_gen.end_rx_enqueued, 1);
+        mix_counting(&mut mixer, 6, 400);
+        assert_eq!(mixer.active_session_count(), 0);
+        // The lost terminator (and its resends) arriving late must not give a second end tone.
+        let term = encode_tone_packet(&mut enc, true);
+        mixer.push_packet(6, 0, 6, &term);
+        mixer.push_packet(6, 0, 6, &term);
+        let (talking, passive) = mix_counting(&mut mixer, 6, 400);
+        assert_eq!((talking, passive), (0, 0));
+        assert_eq!(mixer.tone_gen.end_rx_enqueued, 1);
+    }
+
+    #[test]
+    fn idle_lets_queued_voice_play_out_first() {
+        let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
+        let mut mixer = RxMixerEngine::new(960);
+        for seq in (0..20).step_by(2) {
+            mixer.push_packet(8, 0, seq, &encode_tone_packet(&mut enc, false));
+        }
+        assert!(mixer.end_session_on_idle(8));
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        let mut voiced_frames = 0;
+        let mut ended_at = None;
+        for frame in 0..60 {
+            if !mixer.mix_next_frame(&mut out, &mut events) {
+                break;
+            }
+            if events.contains(&(8, TALK_STATE_PASSIVE)) {
+                ended_at = Some(frame);
+            } else if ended_at.is_none() && out.iter().any(|&s| s != 0) {
+                voiced_frames += 1;
+            }
+        }
+        // All ten 20 ms packets play before the spurt ends, well before the 1.5 s timeout.
+        assert!(voiced_frames >= 8, "voiced {voiced_frames}");
+        let ended_at = ended_at.expect("the spurt ended");
+        assert!(ended_at < 30, "ended at frame {ended_at}");
+        assert_eq!(mixer.tone_gen.end_rx_enqueued, 1);
     }
 }

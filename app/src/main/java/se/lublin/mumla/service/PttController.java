@@ -567,6 +567,12 @@ final class PttController {
                         press.onRevoked(msg.getReason());
                     }
                     break;
+                case IDLE:
+                    if (msg.hasSession() && s.endRxSpurtOnFloorIdle(msg.getSession())) {
+                        Log.i("MumlaPttDiag", "floor idle: RX spurt of session " + msg.getSession()
+                                + " ends once drained");
+                    }
+                    break;
                 default:
                     break;
             }

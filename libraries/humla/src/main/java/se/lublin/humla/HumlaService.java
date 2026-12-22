@@ -1487,6 +1487,16 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         return handler != null ? handler.armTransmit(pressNanos, holdPermit) : 0;
     }
 
+    /**
+     * Floor control: the server freed the floor {@code session} held (IDLE); a spurt of it that
+     * RX still plays ends early (see {@link se.lublin.humla.audio.RxEngineNative#rxMixerEndSessionOnIdle}).
+     */
+    public boolean endRxSpurtOnFloorIdle(int session) {
+        AudioHandler handler = mAudioHandler;
+        return handler != null && se.lublin.humla.audio.RxEngineNative.rxMixerEndSessionOnIdle(
+                handler.getOutputNativeRxHandle(), session);
+    }
+
     /** Floor control: the server granted the floor; the held permit tone may play. */
     public void releasePttPermitHold() {
         AudioHandler handler = mAudioHandler;

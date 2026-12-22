@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JIntArray, JLongArray, JShortArray};
-use jni::sys::{jboolean, jfloat, jint, jlong};
+use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong};
 use mumla_audio::rx_mixer::RxMixerEngine;
 
 use crate::jni_support::{GenTable, HandleTable, with_read_bytes, with_short_scratch};
@@ -374,6 +374,34 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeLedSetState<
         u8::from(crate::hardware_led::set_state(state, force != 0))
     }))
     .unwrap_or(0)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerEndSessionOnIdle`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerEndSessionOnIdle<
+    'local,
+>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    session: jint,
+) -> jboolean {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let marked = match get_rx_mixer_slot(handle) {
+            Some(slot) => match slot.engine.lock() {
+                Ok(mut engine) => engine.end_session_on_idle(session),
+                Err(_) => false,
+            },
+            None => false,
+        };
+        if marked {
+            notify_rx_mixer(handle);
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }))
+    .unwrap_or(JNI_FALSE)
 }
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerClear`; nothing else defines it.

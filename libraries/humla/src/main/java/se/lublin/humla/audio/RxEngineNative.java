@@ -101,6 +101,18 @@ public final class RxEngineNative {
         return NativeAudio.nativeRxMixerPlayMop1(handle, packedClips, gain);
     }
 
+    /**
+     * Floor control: the server freed the floor that {@code session} held (IDLE). A spurt of it
+     * still playing ends once its jitter buffer drains, or 300 ms after its last packet, instead
+     * of the 1.5 s timeout; its end tone plays once. @return true if such a spurt was playing
+     */
+    public static boolean rxMixerEndSessionOnIdle(long handle, int session) {
+        if (NativeAudio.isAvailable() && handle != 0L) {
+            return NativeAudio.nativeRxMixerEndSessionOnIdle(handle, session);
+        }
+        return false;
+    }
+
     public static void rxMixerClear(long handle) {
         if (NativeAudio.isAvailable() && handle != 0L) {
             NativeAudio.nativeRxMixerClear(handle);

@@ -194,4 +194,21 @@ public class NativeAudioTest {
             RxEngineNative.rxMixerDestroy(fresh);
         }
     }
+
+    @Test
+    public void floorIdleEndsOnlyAPlayingSession() throws Exception {
+        Assume.assumeTrue("Native library mumla_native must be loaded", NativeAudio.isAvailable());
+
+        long mixer = RxEngineNative.rxMixerCreate(960);
+        try {
+            Assert.assertNotEquals(0L, mixer);
+            Assert.assertFalse("no spurt of session 5 is playing",
+                    RxEngineNative.rxMixerEndSessionOnIdle(mixer, 5));
+            Assert.assertFalse("a 0 handle is ignored", RxEngineNative.rxMixerEndSessionOnIdle(0L, 5));
+        } finally {
+            RxEngineNative.rxMixerDestroy(mixer);
+        }
+        Assert.assertFalse("a destroyed mixer's handle is ignored",
+                RxEngineNative.rxMixerEndSessionOnIdle(mixer, 5));
+    }
 }

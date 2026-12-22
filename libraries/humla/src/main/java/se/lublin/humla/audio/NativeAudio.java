@@ -63,6 +63,7 @@ public final class NativeAudio {
     static native boolean nativeRxMixerPlayLocalTone(long handle, int toneType);
     static native int nativeRxMixerPlayMop1(long handle, byte[] packedClips, float gain);
     static native boolean nativeLedSetState(int state, boolean force);
+    static native boolean nativeRxMixerEndSessionOnIdle(long handle, int session);
     static native void nativeRxMixerClear(long handle);
     static native void nativeRxMixerDestroy(long handle);
 
