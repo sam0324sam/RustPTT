@@ -142,6 +142,35 @@ public class FloorPressTest {
         assertEquals(List.of("REQUEST 7", "beep", "RELEASE 7"), rec.calls);
     }
 
+    /** After a no-answer, a late GRANTED (TCP delivered the stalled REQUEST) is unwanted. */
+    @Test
+    public void aLateGrantAfterNoAnswerIsNotWanted() {
+        FloorPress p = press();
+        assertTrue(p.wantsFloor());
+        p.onAnswerTimeout(3_000L);
+        assertFalse(p.wantsFloor());
+        assertFalse(p.onGranted(7, 9_000L));
+    }
+
+    @Test
+    public void aPressWaitingForItsTerminatorStillWantsTheFloor() {
+        FloorPress p = press();
+        p.onMicReady();
+        p.onGranted(7, 1_050L);
+        assertTrue(p.wantsFloor());
+        p.onKeyUp();
+        assertTrue(p.wantsFloor()); // a duplicate GRANTED must not release before the terminator
+        p.onTerminatorSent();
+        assertFalse(p.wantsFloor());
+    }
+
+    @Test
+    public void aTapReleasedBeforeTheGrantNoLongerWantsTheFloor() {
+        FloorPress p = press();
+        p.onKeyUp();
+        assertFalse(p.wantsFloor());
+    }
+
     /** A warm tap: GRANTED and the beep came, the key went up before the TX gate opened. */
     @Test
     public void keyUpBeforeTheTxGateReleasesAtOnce() {

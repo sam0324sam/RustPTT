@@ -212,6 +212,19 @@ final class FloorPress {
         return transmitted;
     }
 
+    /**
+     * Whether this press still wants (or holds) the floor: held or asked for and the key down,
+     * or after key up while its RELEASE waits for the voice terminator. A GRANTED arriving when
+     * no press wants the floor (late, after a no-answer or a network stall) must be RELEASEd
+     * at once, or the floor stays blocked until the server's dead-man frees it.
+     */
+    boolean wantsFloor() {
+        if (mKeyUp) {
+            return awaitsTerminator();
+        }
+        return mState == State.REQUESTED || mState == State.GRANTED;
+    }
+
     /** True after key up while RELEASE waits for the voice terminator. */
     boolean awaitsTerminator() {
         return mKeyUp && mState == State.GRANTED && !mReleaseSent;

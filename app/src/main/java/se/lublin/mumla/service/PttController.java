@@ -499,8 +499,17 @@ final class PttController {
             FloorPress press = mFloorPress;
             switch (msg.getKind()) {
                 case GRANTED:
-                    if (press != null) {
-                        press.onGranted(msg.getRequestId(), SystemClock.elapsedRealtime());
+                    if (press != null
+                            && press.onGranted(msg.getRequestId(), SystemClock.elapsedRealtime())) {
+                        break;
+                    }
+                    if (press == null || !press.wantsFloor()) {
+                        // A late GRANTED nobody wants (its press ended at no-answer, or TCP
+                        // delivered a stalled REQUEST after the network came back). The server
+                        // releases by session, which is safe here: no REQUEST of ours is pending.
+                        Log.w(TAG, "PTT floor: GRANTED for request " + msg.getRequestId()
+                                + " that no press wants; releasing it");
+                        sendFloor(Mumble.RustpttFloor.Kind.RELEASE, msg.getRequestId());
                     }
                     break;
                 case DENIED:
