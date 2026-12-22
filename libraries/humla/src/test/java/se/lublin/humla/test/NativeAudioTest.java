@@ -9,6 +9,8 @@ import java.net.InetAddress;
 import java.util.Arrays;
 
 import se.lublin.humla.audio.NativeAudio;
+import se.lublin.humla.audio.RxEngineNative;
+import se.lublin.humla.audio.UdpEngineNative;
 import se.lublin.humla.audio.encoder.OpusEncoder;
 import se.lublin.humla.audio.encoder.ResamplingEncoder;
 import se.lublin.humla.net.PacketBuffer;
@@ -64,7 +66,7 @@ public class NativeAudioTest {
 
         byte[] udpPkt = new byte[]{0x20, 0x2A, (byte) 0x81, 0x2C, 0x11, 0x22};
         long[] meta = new long[3];
-        Assert.assertTrue(NativeAudio.parseUdpVoiceHeader(udpPkt, udpPkt.length, meta));
+        Assert.assertTrue(RxEngineNative.parseUdpVoiceHeader(udpPkt, udpPkt.length, meta));
         Assert.assertEquals(42L, meta[0]);
         Assert.assertEquals(300L, meta[1]);
         Assert.assertEquals(4L, meta[2]);
@@ -74,7 +76,7 @@ public class NativeAudioTest {
     public void rxMixerDecodesPacketAndEmitsTalkEventsViaJni() throws Exception {
         Assume.assumeTrue("Native library mumla_native must be loaded", NativeAudio.isAvailable());
 
-        long rxHandle = NativeAudio.rxMixerCreate(AudioHandler.FRAME_SIZE * 2);
+        long rxHandle = RxEngineNative.rxMixerCreate(AudioHandler.FRAME_SIZE * 2);
         Assert.assertTrue(rxHandle != 0L);
         try {
             OpusEncoder fused = new OpusEncoder(
@@ -89,11 +91,11 @@ public class NativeAudioTest {
                 pb.rewind();
                 pb.readBytes(payload, 0, payload.length);
 
-                NativeAudio.rxMixerPushPacket(rxHandle, 9, 0, 0, payload, 0, payload.length);
+                RxEngineNative.rxMixerPushPacket(rxHandle, 9, 0, 0, payload, 0, payload.length);
                 short[] outPcm = new short[AudioHandler.FRAME_SIZE * 2];
                 int[] events = new int[32];
                 long[] stats = new long[2];
-                int eventCount = NativeAudio.rxMixerMixFrame(
+                int eventCount = RxEngineNative.rxMixerMixFrame(
                         rxHandle, outPcm, outPcm.length, events, stats);
                 Assert.assertTrue(eventCount >= 1);
                 Assert.assertEquals(9, events[0]);
@@ -110,7 +112,7 @@ public class NativeAudioTest {
                 fused.destroy();
             }
         } finally {
-            NativeAudio.rxMixerDestroy(rxHandle);
+            RxEngineNative.rxMixerDestroy(rxHandle);
         }
     }
 
@@ -127,7 +129,7 @@ public class NativeAudioTest {
         DatagramSocket receiver = new DatagramSocket(0, InetAddress.getLoopbackAddress());
         long h = 0L;
         try {
-            h = NativeAudio.udpEngineConnect("127.0.0.1", receiver.getLocalPort(), 0L);
+            h = UdpEngineNative.udpEngineConnect("127.0.0.1", receiver.getLocalPort(), 0L);
             Assert.assertTrue(h != 0L);
             byte[] key = new byte[16];
             Arrays.fill(key, (byte) 7);
@@ -135,18 +137,18 @@ public class NativeAudioTest {
             byte[] div = ivStartingWith(0x20);
             byte[] div2 = ivStartingWith(0x80);
             div2[1] = 0x05;
-            Assert.assertTrue(NativeAudio.udpEngineSetCryptKeys(h, key, eiv, div));
+            Assert.assertTrue(UdpEngineNative.udpEngineSetCryptKeys(h, key, eiv, div));
             for (int i = 0; i < 3; i++) {
-                Assert.assertTrue(NativeAudio.udpEngineSend(h, new byte[]{(byte) 0x80, 1, 2, 3}, 4));
+                Assert.assertTrue(UdpEngineNative.udpEngineSend(h, new byte[]{(byte) 0x80, 1, 2, 3}, 4));
             }
             byte[] out = new byte[16];
-            Assert.assertTrue(NativeAudio.udpEngineGetEncryptIv(h, out));
+            Assert.assertTrue(UdpEngineNative.udpEngineGetEncryptIv(h, out));
             Assert.assertEquals(0x13, out[0] & 0xff);
-            Assert.assertTrue(NativeAudio.udpEngineSetDecryptIv(h, div2));
-            Assert.assertTrue(NativeAudio.udpEngineGetEncryptIv(h, out));
+            Assert.assertTrue(UdpEngineNative.udpEngineSetDecryptIv(h, div2));
+            Assert.assertTrue(UdpEngineNative.udpEngineGetEncryptIv(h, out));
             Assert.assertEquals(0x13, out[0] & 0xff);
         } finally {
-            NativeAudio.udpEngineDisconnect(h);
+            UdpEngineNative.udpEngineDisconnect(h);
             receiver.close();
         }
     }
@@ -158,13 +160,13 @@ public class NativeAudioTest {
         DatagramSocket receiver = new DatagramSocket(0, InetAddress.getLoopbackAddress());
         long h = 0L;
         try {
-            h = NativeAudio.udpEngineConnect("127.0.0.1", receiver.getLocalPort(), 0L);
+            h = UdpEngineNative.udpEngineConnect("127.0.0.1", receiver.getLocalPort(), 0L);
             Assert.assertTrue(h != 0L);
-            Assert.assertFalse(NativeAudio.udpEngineGetEncryptIv(h, new byte[16]));
-            Assert.assertFalse(NativeAudio.udpEngineSetDecryptIv(h, new byte[16]));
-            Assert.assertFalse(NativeAudio.udpEngineGetEncryptIv(h, new byte[15]));
+            Assert.assertFalse(UdpEngineNative.udpEngineGetEncryptIv(h, new byte[16]));
+            Assert.assertFalse(UdpEngineNative.udpEngineSetDecryptIv(h, new byte[16]));
+            Assert.assertFalse(UdpEngineNative.udpEngineGetEncryptIv(h, new byte[15]));
         } finally {
-            NativeAudio.udpEngineDisconnect(h);
+            UdpEngineNative.udpEngineDisconnect(h);
             receiver.close();
         }
     }

@@ -1027,7 +1027,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             }
             long rxHandle = mPendingRxMixerHandle;
             if (rxHandle != 0L && opusVoice
-                    && se.lublin.humla.audio.NativeAudio.rxMixerPushRawVoicePacket(rxHandle, data, length)) {
+                    && se.lublin.humla.audio.RxEngineNative.rxMixerPushRawVoicePacket(rxHandle, data, length)) {
                 return;
             }
             onUDPDataReceived(data, length);

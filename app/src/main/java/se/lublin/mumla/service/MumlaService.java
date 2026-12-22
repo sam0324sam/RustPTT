@@ -524,7 +524,7 @@ public class MumlaService extends HumlaService implements
 
                     @Override
                     public void stopNative() {
-                        playNativePttTone(se.lublin.humla.audio.NativeAudio.RX_LOCAL_TONE_STOP);
+                        playNativePttTone(se.lublin.humla.audio.RxEngineNative.RX_LOCAL_TONE_STOP);
                     }
                 });
         try {

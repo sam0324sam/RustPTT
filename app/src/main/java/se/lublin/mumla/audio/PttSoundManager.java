@@ -10,7 +10,7 @@ import android.util.Log;
 
 import androidx.annotation.Nullable;
 
-import se.lublin.humla.audio.NativeAudio;
+import se.lublin.humla.audio.RxEngineNative;
 import se.lublin.mumla.util.AppExecutors;
 
 /**
@@ -60,25 +60,25 @@ public class PttSoundManager {
     public synchronized void playPermitTone() {
         if (mReleased) return;
         // Same short 25 + 25 ms rising pair as the native permit tone (rx_mixer.rs).
-        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_START, 230L)) return;
+        if (tryPlayNative(RxEngineNative.RX_LOCAL_TONE_START, 230L)) return;
         playAuxSamples(generateDualTone(900, 25, 1200, 25, FALLBACK_AMPLITUDE));
     }
 
     public synchronized void playBusyTone() {
         if (mReleased) return;
-        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_BUSY, 380L)) return;
+        if (tryPlayNative(RxEngineNative.RX_LOCAL_TONE_BUSY, 380L)) return;
         playAuxSamples(generateChirp(320, 90, 30, 260, 120, FALLBACK_AMPLITUDE));
     }
 
     public synchronized void playReleaseTone() {
         if (mReleased) return;
-        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_END, 220L)) return;
+        if (tryPlayNative(RxEngineNative.RX_LOCAL_TONE_END, 220L)) return;
         playAuxSamples(generateTone(650, 45, FALLBACK_AMPLITUDE));
     }
 
     public synchronized void playLockTone() {
         if (mReleased) return;
-        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_LOCK, 510L)) return;
+        if (tryPlayNative(RxEngineNative.RX_LOCAL_TONE_LOCK, 510L)) return;
         playAuxSamples(generateSequence(FALLBACK_AMPLITUDE,
                 1400, 40, 1000, 40, 1400, 40, 1000, 40, 1400, 40, 1000, 40,
                 0, 30, 600, 120));
@@ -87,26 +87,26 @@ public class PttSoundManager {
     /** The server did not answer: a rising three-note sequence, unlike the busy tone. */
     public synchronized void playServerDownTone() {
         if (mReleased) return;
-        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_SERVER_DOWN, 560L)) return;
+        if (tryPlayNative(RxEngineNative.RX_LOCAL_TONE_SERVER_DOWN, 560L)) return;
         playAuxSamples(generateSequence(FALLBACK_AMPLITUDE, 950, 130, 1400, 130, 1800, 200));
     }
 
     public synchronized void playUnlockAckTone() {
         if (mReleased) return;
-        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_UNLOCK_ACK, 300L)) return;
+        if (tryPlayNative(RxEngineNative.RX_LOCAL_TONE_UNLOCK_ACK, 300L)) return;
         playAuxSamples(generateChirp(800, 60, 25, 1200, 90, FALLBACK_AMPLITUDE));
     }
 
     public synchronized void playTotWarningTone() {
         if (mReleased) return;
-        if (tryPlayNative(NativeAudio.RX_LOCAL_TONE_TOT_WARNING, 450L)) return;
+        if (tryPlayNative(RxEngineNative.RX_LOCAL_TONE_TOT_WARNING, 450L)) return;
         playAuxSamples(generateTripleBeep(1000, 80, 40, FALLBACK_AMPLITUDE));
     }
 
     public synchronized void stopAllActiveTones() {
         mAuxGen++;
         if (mNativeToneRouter != null) {
-            mNativeToneRouter.playNativeTone(NativeAudio.RX_LOCAL_TONE_STOP);
+            mNativeToneRouter.playNativeTone(RxEngineNative.RX_LOCAL_TONE_STOP);
         }
         releaseTrack(mAuxTrack);
         mAuxTrack = null;

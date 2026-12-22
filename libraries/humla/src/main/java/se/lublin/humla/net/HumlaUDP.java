@@ -37,6 +37,7 @@ import javax.crypto.IllegalBlockSizeException;
 import javax.crypto.ShortBufferException;
 
 import se.lublin.humla.audio.NativeAudio;
+import se.lublin.humla.audio.UdpEngineNative;
 
 /**
  * UDP connection with native Rust UdpSocket + OCB-AES128 RX/TX fast path and zero-GC Java fallback.
@@ -130,12 +131,12 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
         Thread outgoingConsumerThread = null;
         try {
             if (NativeAudio.isAvailable() && mCryptState.isNativeSupported()) {
-                long nativeHandle = NativeAudio.udpEngineConnect(mHost, mPort, mNativeRxMixerHandle);
+                long nativeHandle = UdpEngineNative.udpEngineConnect(mHost, mPort, mNativeRxMixerHandle);
                 if (nativeHandle != 0L) {
                     mNativeUdpHandle = nativeHandle;
                     syncCryptStateKeys();
                     if (mStopping) {
-                        NativeAudio.udpEngineDisconnect(nativeHandle);
+                        UdpEngineNative.udpEngineDisconnect(nativeHandle);
                         mNativeUdpHandle = 0L;
                         return;
                     }
@@ -230,14 +231,14 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
             long nativeHandle = mNativeUdpHandle;
             if (nativeHandle != 0L) {
                 mNativeUdpHandle = 0L;
-                NativeAudio.udpEngineDisconnect(nativeHandle);
+                UdpEngineNative.udpEngineDisconnect(nativeHandle);
             }
         }
     }
 
     private void runNativeEventLoop(long handle) {
         while (mConnected && !mStopping) {
-            int evt = NativeAudio.udpEnginePollEvent(handle, mPingScratch, 250);
+            int evt = UdpEngineNative.udpEnginePollEvent(handle, mPingScratch, 250);
             if (evt > 0) {
                 if (mListener != null) {
                     mListener.onUDPDataReceived(mPingScratch, evt);
@@ -266,7 +267,7 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
         mNativeRxMixerHandle = rxHandle;
         long udpHandle = mNativeUdpHandle;
         if (udpHandle != 0L) {
-            NativeAudio.udpEngineSetRxMixer(udpHandle, rxHandle);
+            UdpEngineNative.udpEngineSetRxMixer(udpHandle, rxHandle);
         }
     }
 
@@ -283,7 +284,7 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
     public void syncCryptStateKeys() {
         long udpHandle = mNativeUdpHandle;
         if (udpHandle != 0L && mCryptState.isValid()) {
-            NativeAudio.udpEngineSetCryptKeys(
+            UdpEngineNative.udpEngineSetCryptKeys(
                     udpHandle,
                     mCryptState.getRawKeyCopy(),
                     mCryptState.getEncryptIV(),
@@ -294,7 +295,7 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
     @Override
     public boolean setNativeDecryptIv(byte[] div) {
         long udpHandle = mNativeUdpHandle;
-        return udpHandle != 0L && NativeAudio.udpEngineSetDecryptIv(udpHandle, div);
+        return udpHandle != 0L && UdpEngineNative.udpEngineSetDecryptIv(udpHandle, div);
     }
 
     @Override
@@ -305,7 +306,7 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
             return null;
         }
         byte[] encIv = new byte[CryptState.AES_BLOCK_SIZE];
-        return NativeAudio.udpEngineGetEncryptIv(udpHandle, encIv) ? encIv : null;
+        return UdpEngineNative.udpEngineGetEncryptIv(udpHandle, encIv) ? encIv : null;
     }
 
     public void syncNativeCryptStats() {
@@ -314,7 +315,7 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
             return;
         }
         synchronized (mNativeStatsScratch) {
-            NativeAudio.udpEngineGetStats(udpHandle, mNativeStatsScratch);
+            UdpEngineNative.udpEngineGetStats(udpHandle, mNativeStatsScratch);
             mCryptState.setNativeRxStats(
                     mNativeStatsScratch[0],
                     mNativeStatsScratch[1],
@@ -326,7 +327,7 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
     public void setMutedSessions(int[] sessions, int count) {
         long udpHandle = mNativeUdpHandle;
         if (udpHandle != 0L) {
-            NativeAudio.udpEngineSetMutedSessions(udpHandle, sessions, count);
+            UdpEngineNative.udpEngineSetMutedSessions(udpHandle, sessions, count);
         }
     }
 
@@ -347,7 +348,7 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
         }
         long udpHandle = mNativeUdpHandle;
         if (udpHandle != 0L) {
-            NativeAudio.udpEngineSend(udpHandle, data, length);
+            UdpEngineNative.udpEngineSend(udpHandle, data, length);
             return;
         }
         InetAddress host = mResolvedHost;
@@ -393,7 +394,7 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
         long udpHandle = mNativeUdpHandle;
         if (udpHandle != 0L) {
             mNativeUdpHandle = 0L;
-            NativeAudio.udpEngineDisconnect(udpHandle);
+            UdpEngineNative.udpEngineDisconnect(udpHandle);
         }
         DatagramSocket socket = mUDPSocket;
         if (socket != null) {

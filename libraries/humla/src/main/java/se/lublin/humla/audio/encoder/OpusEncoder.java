@@ -20,7 +20,8 @@ package se.lublin.humla.audio.encoder;
 import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
 
-import se.lublin.humla.audio.NativeAudio;
+import se.lublin.humla.audio.CodecNative;
+import se.lublin.humla.audio.TxEngineNative;
 import se.lublin.humla.exception.NativeAudioException;
 import se.lublin.humla.net.PacketBuffer;
 
@@ -51,7 +52,7 @@ public class OpusEncoder implements IEncoder {
         mEncodedLength = 0;
         mTerminated = false;
 
-        mHandle = NativeAudio.txPipelineCreate(
+        mHandle = TxEngineNative.txPipelineCreate(
                 sampleRate, channels, frameSize, framesPerPacket, bitrate, true);
         if (mHandle == 0L) {
             throw new NativeAudioException("Unified TX pipeline initialization failed");
@@ -70,7 +71,7 @@ public class OpusEncoder implements IEncoder {
         }
 
         mTerminated = false;
-        int result = NativeAudio.txPipelineEncode(mHandle, input, mFrameSize, mBuffer, mBuffer.length);
+        int result = TxEngineNative.txPipelineEncode(mHandle, input, mFrameSize, mBuffer, mBuffer.length);
         if (result < 0) {
             throw new NativeAudioException("TX pipeline encoding failed with error: " + result);
         }
@@ -86,7 +87,7 @@ public class OpusEncoder implements IEncoder {
     private int encode() throws NativeAudioException {
         if (mBufferedFrames == 0) {
             // Zero-pad one frame when terminating with an empty buffer so receiver gets terminator bit.
-            int pushRes = NativeAudio.txPipelineEncode(mHandle, mSilenceFrame, mFrameSize, mBuffer, mBuffer.length);
+            int pushRes = TxEngineNative.txPipelineEncode(mHandle, mSilenceFrame, mFrameSize, mBuffer, mBuffer.length);
             if (pushRes < 0) {
                 throw new NativeAudioException("TX pipeline silence push failed: " + pushRes);
             }
@@ -96,7 +97,7 @@ public class OpusEncoder implements IEncoder {
                 return pushRes;
             }
         }
-        int result = NativeAudio.txPipelineFlush(mHandle, mBuffer, mBuffer.length);
+        int result = TxEngineNative.txPipelineFlush(mHandle, mBuffer, mBuffer.length);
         if (result < 0) {
             throw new NativeAudioException("TX pipeline flush failed with error: " + result);
         }
@@ -144,13 +145,13 @@ public class OpusEncoder implements IEncoder {
     }
 
     public int getBitrate() {
-        return NativeAudio.txPipelineCtlGetInt(mHandle, NativeAudio.OPUS_GET_BITRATE_REQUEST);
+        return TxEngineNative.txPipelineCtlGetInt(mHandle, CodecNative.OPUS_GET_BITRATE_REQUEST);
     }
 
     @Override
     public void destroy() {
         if (mHandle != 0L) {
-            NativeAudio.txPipelineDestroy(mHandle);
+            TxEngineNative.txPipelineDestroy(mHandle);
             mHandle = 0L;
         }
     }

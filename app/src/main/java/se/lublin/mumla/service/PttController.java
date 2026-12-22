@@ -147,7 +147,7 @@ final class PttController {
             gateNanos = mPermitGateNanos;
             source = "tone end";
         } else if (mPermitToneQueuedNanos != 0L) {
-            gateNanos = mPermitToneQueuedNanos + (se.lublin.humla.audio.NativeAudio.PERMIT_TONE_DURATION_MS
+            gateNanos = mPermitToneQueuedNanos + (se.lublin.humla.audio.RxEngineNative.PERMIT_TONE_DURATION_MS
                     + PERMIT_TONE_FALLBACK_LATENCY_MS) * 1_000_000L;
             source = "timer";
         } else {
@@ -545,7 +545,7 @@ final class PttController {
         boolean wasActive = s.isTalking() || mPendingPermitTx;
         stopTalkingAndCleanup();
         if (wasActive) {
-            boolean playedNative = s.playNativePttTone(se.lublin.humla.audio.NativeAudio.RX_LOCAL_TONE_END);
+            boolean playedNative = s.playNativePttTone(se.lublin.humla.audio.RxEngineNative.RX_LOCAL_TONE_END);
             if (playedNative) {
                 s.markLocalSoundPlaying(220L);
             } else if (s.mPttSoundManager != null) {

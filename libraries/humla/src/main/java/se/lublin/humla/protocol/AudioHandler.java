@@ -35,6 +35,8 @@ import se.lublin.humla.audio.AudioInput;
 import se.lublin.humla.audio.AudioOutput;
 import se.lublin.humla.audio.MicWarmWindow;
 import se.lublin.humla.audio.NativeAudio;
+import se.lublin.humla.audio.RxEngineNative;
+import se.lublin.humla.audio.TxEngineNative;
 import se.lublin.humla.audio.PreGateRing;
 import se.lublin.humla.audio.SpurtLevelMeter;
 import se.lublin.humla.audio.PttTxPress;
@@ -406,7 +408,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 || !NativeAudio.isAvailable()) {
             return false;
         }
-        long handle = NativeAudio.aaudioInputCreate(
+        long handle = TxEngineNative.aaudioInputCreate(
                 SAMPLE_RATE,
                 mFramesPerPacket,
                 mBitrate,
@@ -444,7 +446,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     /** Sends every queued TCP-fallback voice packet (incl. the Opus terminator) right now. */
     private void drainAaudioFallbackPackets(long handle, byte[] fallbackBuf) {
         int pktLen;
-        while ((pktLen = NativeAudio.aaudioInputPollFallbackPacket(handle, fallbackBuf)) > 0) {
+        while ((pktLen = TxEngineNative.aaudioInputPollFallbackPacket(handle, fallbackBuf)) > 0) {
             mEncodeListener.onAudioEncoded(fallbackBuf, pktLen);
         }
     }
@@ -470,9 +472,9 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 continue;
             }
             long udpHandle = mEncodeListener.getActiveNativeUdpHandle();
-            NativeAudio.aaudioInputSetConfig(
+            TxEngineNative.aaudioInputSetConfig(
                     handle, true, mMuted, mTargetId, mAmplitudeBoost, udpHandle);
-            if (!NativeAudio.aaudioInputStart(handle)) {
+            if (!TxEngineNative.aaudioInputStart(handle)) {
                 Log.w(TAG, "AAudio input start failed");
                 try {
                     Thread.sleep(50);
@@ -489,12 +491,12 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             }
             while (mAaudioTxRunning && toggle.isTalkingOn() && !mMuted) {
                 long curUdp = mEncodeListener.getActiveNativeUdpHandle();
-                NativeAudio.aaudioInputSetConfig(
+                TxEngineNative.aaudioInputSetConfig(
                         handle, true, mMuted, mTargetId, mAmplitudeBoost, curUdp);
                 if (curUdp == 0L) {
                     drainAaudioFallbackPackets(handle, fallbackBuf);
                 }
-                long stat = NativeAudio.aaudioInputGetStats(handle);
+                long stat = TxEngineNative.aaudioInputGetStats(handle);
                 if (stat >= 0L) {
                     mOpusEncodeAvgUs.lazySet(stat);
                 }
@@ -508,7 +510,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             // Immediately stop encoding and flush the Opus terminator. On 4G TCP the residual
             // audio + terminator land in the fallback queue: send them NOW (0 ms), never after the
             // mic-suspend sleep, or the receiver conceals for 400 ms and then replays the late tail.
-            NativeAudio.aaudioInputSetConfig(
+            TxEngineNative.aaudioInputSetConfig(
                     handle, false, mMuted, mTargetId, mAmplitudeBoost,
                     mEncodeListener.getActiveNativeUdpHandle());
             drainAaudioFallbackPackets(handle, fallbackBuf);
@@ -523,7 +525,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 } catch (InterruptedException ignored) {
                 }
             }
-            NativeAudio.aaudioInputStop(handle);
+            TxEngineNative.aaudioInputStop(handle);
             // Defensive second drain for any packet that raced the stop.
             drainAaudioFallbackPackets(handle, fallbackBuf);
         }
@@ -578,9 +580,9 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     public boolean playNativeLocalTone(int toneType) {
         synchronized (mToneDeferLock) {
             if (mDeferredTone != TONE_DEFER_OFF && mOutput.getNativeRxHandle() != 0L) {
-                mDeferredTone = toneType == NativeAudio.RX_LOCAL_TONE_STOP
+                mDeferredTone = toneType == RxEngineNative.RX_LOCAL_TONE_STOP
                         ? TONE_DEFER_NOTHING : toneType;
-                if (toneType != NativeAudio.RX_LOCAL_TONE_STOP) {
+                if (toneType != RxEngineNative.RX_LOCAL_TONE_STOP) {
                     return true;
                 }
             }
@@ -599,14 +601,14 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         int tone;
         synchronized (mToneDeferLock) {
             tone = mDeferredTone;
-            if (holdStart && tone == NativeAudio.RX_LOCAL_TONE_START) {
+            if (holdStart && tone == RxEngineNative.RX_LOCAL_TONE_START) {
                 return false;
             }
             mDeferredTone = TONE_DEFER_OFF;
         }
         if (tone > TONE_DEFER_NOTHING) {
             mOutput.playNativeLocalTone(tone);
-            if (tone == NativeAudio.RX_LOCAL_TONE_START) {
+            if (tone == RxEngineNative.RX_LOCAL_TONE_START) {
                 onPermitToneQueued();
             }
         }
@@ -674,7 +676,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 && mInput.isRecording()
                 && mOutput.reportsPermitToneEnd();
         if (!gated) {
-            playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
+            playNativeLocalTone(RxEngineNative.RX_LOCAL_TONE_START);
             return ARM_NATIVE_TONE;
         }
         releaseDeferredTone(false);
@@ -710,12 +712,12 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         if (press.onArm(live)) {
             Log.i("MumlaPttDiag", "armed: mic already capturing, permit tone now");
             mEncodeListener.onPttMicReady(now);
-            playNativeLocalTone(NativeAudio.RX_LOCAL_TONE_START);
+            playNativeLocalTone(RxEngineNative.RX_LOCAL_TONE_START);
             onPermitToneQueued();
             return ARM_GATED | ARM_NATIVE_TONE;
         }
         synchronized (mToneDeferLock) {
-            mDeferredTone = NativeAudio.RX_LOCAL_TONE_START;
+            mDeferredTone = RxEngineNative.RX_LOCAL_TONE_START;
         }
         boolean primed = mOutput.primeForPermitTone(armMic);
         Log.i("MumlaPttDiag", "armed: mic starting, permit tone waits for its first frame");
@@ -736,7 +738,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                     || !press.isMicReadyOverdue(System.nanoTime())) {
                 return;
             }
-            if (mDeferredTone == NativeAudio.RX_LOCAL_TONE_START) {
+            if (mDeferredTone == RxEngineNative.RX_LOCAL_TONE_START) {
                 mDeferredTone = TONE_DEFER_NOTHING;
             }
         }
@@ -756,7 +758,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         final long seq;
         synchronized (mToneDeferLock) {
             seq = mArmSeq.incrementAndGet();
-            if (mDeferredTone == NativeAudio.RX_LOCAL_TONE_START) {
+            if (mDeferredTone == RxEngineNative.RX_LOCAL_TONE_START) {
                 mDeferredTone = TONE_DEFER_NOTHING;
             }
             if (mInputMode instanceof ToggleInputMode) {
@@ -996,7 +998,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             mAaudioTxThread = null;
         }
         if (mNativeAaudioInputHandle != 0L) {
-            NativeAudio.aaudioInputDestroy(mNativeAaudioInputHandle);
+            TxEngineNative.aaudioInputDestroy(mNativeAaudioInputHandle);
             mNativeAaudioInputHandle = 0L;
         }
         synchronized (mInput) {

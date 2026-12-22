@@ -16,7 +16,7 @@ import java.util.Calendar;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
-import se.lublin.humla.audio.NativeAudio;
+import se.lublin.humla.audio.CodecNative;
 import se.lublin.mumla.R;
 import se.lublin.mumla.util.AppExecutors;
 
@@ -454,14 +454,14 @@ public class VoiceAnnouncementPlayer {
         int[] err = new int[1];
         long decoderHandle;
         try {
-            decoderHandle = NativeAudio.opusDecoderCreate(VOICE_SAMPLE_RATE, 1, err);
+            decoderHandle = CodecNative.opusDecoderCreate(VOICE_SAMPLE_RATE, 1, err);
         } catch (Exception e) {
             Log.w(TAG, "Failed to create OpusDecoder for MOP1 voice clip", e);
             return;
         }
         if (decoderHandle == 0L || err[0] < 0) {
             if (decoderHandle != 0L) {
-                NativeAudio.opusDecoderDestroy(decoderHandle);
+                CodecNative.opusDecoderDestroy(decoderHandle);
             }
             return;
         }
@@ -476,7 +476,7 @@ public class VoiceAnnouncementPlayer {
                 if (frameLen <= 0 || offset + frameLen > rawData.length) {
                     break;
                 }
-                int decoded = NativeAudio.opusDecodeShort(
+                int decoded = CodecNative.opusDecodeShort(
                         decoderHandle, rawData, offset, frameLen, pcmFrame, OPUS_FRAME_SAMPLES, 0);
                 offset += frameLen;
                 if (decoded <= 0) {
@@ -492,7 +492,7 @@ public class VoiceAnnouncementPlayer {
                 remaining -= emitSamples;
             }
         } finally {
-            NativeAudio.opusDecoderDestroy(decoderHandle);
+            CodecNative.opusDecoderDestroy(decoderHandle);
         }
     }
 }

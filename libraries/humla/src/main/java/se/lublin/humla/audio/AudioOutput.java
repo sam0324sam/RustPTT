@@ -132,7 +132,7 @@ public class AudioOutput implements Runnable {
         NativeAudioException rxError = null;
         if (NativeAudio.isAvailable()) {
             try {
-                rxHandle = NativeAudio.rxMixerCreate(mMixChunkSamples);
+                rxHandle = RxEngineNative.rxMixerCreate(mMixChunkSamples);
             } catch (NativeAudioException e) {
                 rxError = e;
             }
@@ -153,7 +153,7 @@ public class AudioOutput implements Runnable {
         // the legacy AAudio path runs on top of AudioTrack and was observed dying with
         // "dead IAudioTrack"; the low-latency AudioTrack + RxMixerEngine path is stable.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            mNativeAaudioHandle = NativeAudio.aaudioOutputCreate(mNativeRxHandle, aaudioUsage);
+            mNativeAaudioHandle = RxEngineNative.aaudioOutputCreate(mNativeRxHandle, aaudioUsage);
         } else {
             Log.i(TAG, "AAudio output disabled below API 28; using low-latency AudioTrack");
         }
@@ -177,7 +177,7 @@ public class AudioOutput implements Runnable {
         mRunning = false;
         long rxHandle = mNativeRxHandle;
         if (rxHandle != 0L) {
-            NativeAudio.rxMixerNotifyAudio(rxHandle);
+            RxEngineNative.rxMixerNotifyAudio(rxHandle);
         }
         Thread thread = mThread;
         if (thread != null) {
@@ -191,11 +191,11 @@ public class AudioOutput implements Runnable {
         }
 
         if (mNativeAaudioHandle != 0L) {
-            NativeAudio.aaudioOutputDestroy(mNativeAaudioHandle);
+            RxEngineNative.aaudioOutputDestroy(mNativeAaudioHandle);
             mNativeAaudioHandle = 0L;
         }
         if (mNativeRxHandle != 0L) {
-            NativeAudio.rxMixerDestroy(mNativeRxHandle);
+            RxEngineNative.rxMixerDestroy(mNativeRxHandle);
             mNativeRxHandle = 0L;
             mNativeSpeakingCount = 0;
         }
@@ -338,23 +338,23 @@ public class AudioOutput implements Runnable {
     private boolean runNativeAaudioLoop(long rxHandle, long aaudioHandle) {
         while (mRunning) {
             // Pure event-driven sleep: 0 wakeups/hour while channel is silent.
-            NativeAudio.rxMixerWaitForAudio(rxHandle, 0L);
+            RxEngineNative.rxMixerWaitForAudio(rxHandle, 0L);
             if (!mRunning || mNativeRxHandle == 0L || mNativeAaudioHandle == 0L) {
                 return true;
             }
-            if (!NativeAudio.aaudioOutputStart(aaudioHandle)) {
-                NativeAudio.aaudioOutputDestroy(aaudioHandle);
+            if (!RxEngineNative.aaudioOutputStart(aaudioHandle)) {
+                RxEngineNative.aaudioOutputDestroy(aaudioHandle);
                 mNativeAaudioHandle = 0L;
                 return false;
             }
             while (mRunning) {
-                int res = NativeAudio.aaudioOutputPollEvents(
+                int res = RxEngineNative.aaudioOutputPollEvents(
                         aaudioHandle, 100L, mTalkEventsScratch, mRxStatsScratch);
                 mJitterMissingFrames.lazySet(mRxStatsScratch[0]);
                 mOpusDecodeAvgUs.lazySet(mRxStatsScratch[1]);
                 mAudioTrackUnderrunCount.lazySet(mRxStatsScratch[2]);
                 if (res == Integer.MIN_VALUE) {
-                    NativeAudio.aaudioOutputDestroy(aaudioHandle);
+                    RxEngineNative.aaudioOutputDestroy(aaudioHandle);
                     mNativeAaudioHandle = 0L;
                     return false;
                 } else if (res >= 0) {
@@ -369,12 +369,12 @@ public class AudioOutput implements Runnable {
                     if (eventCount > 0) {
                         dispatchNativeTalkEvents(eventCount);
                     }
-                    NativeAudio.aaudioOutputStop(aaudioHandle);
+                    RxEngineNative.aaudioOutputStop(aaudioHandle);
                     break;
                 }
             }
         }
-        NativeAudio.aaudioOutputStop(aaudioHandle);
+        RxEngineNative.aaudioOutputStop(aaudioHandle);
         return true;
     }
 
@@ -398,7 +398,7 @@ public class AudioOutput implements Runnable {
                 break;
             }
             mPermitToneEndOffset = -1;
-            int res = NativeAudio.rxMixerMixFrame(
+            int res = RxEngineNative.rxMixerMixFrame(
                     handle, mix, mMixChunkSamples, mTalkEventsScratch, mRxStatsScratch);
             mJitterMissingFrames.lazySet(mRxStatsScratch[0]);
             mOpusDecodeAvgUs.lazySet(mRxStatsScratch[1]);
@@ -479,7 +479,7 @@ public class AudioOutput implements Runnable {
                         lastHeadNs = System.nanoTime();
                     }
                     runOnPrimed();
-                    NativeAudio.rxMixerWaitForAudio(handle, Math.max(1L, primeLeftNs / 1_000_000L));
+                    RxEngineNative.rxMixerWaitForAudio(handle, Math.max(1L, primeLeftNs / 1_000_000L));
                     continue;
                 }
                 if (!paused) {
@@ -513,7 +513,7 @@ public class AudioOutput implements Runnable {
                     mTrackRefreshRequested = false;
                     refreshStoppedTrack(track);
                 }
-                NativeAudio.rxMixerWaitForAudio(handle, 0L);
+                RxEngineNative.rxMixerWaitForAudio(handle, 0L);
             }
         }
     }
@@ -562,7 +562,7 @@ public class AudioOutput implements Runnable {
                     + " ms (" + level + ")");
             RxActivityListener rx = mRxActivityListener;
             if (rx != null) {
-                rx.onPermitTonePresented(at - NativeAudio.PERMIT_TONE_DURATION_MS * 1_000_000L,
+                rx.onPermitTonePresented(at - RxEngineNative.PERMIT_TONE_DURATION_MS * 1_000_000L,
                         at, level, mPendingToneOrdinal);
             }
             mListener.onPermitToneAcousticEnd(at, mPendingToneOrdinal);
@@ -600,7 +600,7 @@ public class AudioOutput implements Runnable {
         for (int i = 0; i < count; i++) {
             int session = mTalkEventsScratch[i * 2];
             int st = mTalkEventsScratch[i * 2 + 1];
-            if (st == NativeAudio.TALK_EVENT_PERMIT_TONE_END) {
+            if (st == RxEngineNative.TALK_EVENT_PERMIT_TONE_END) {
                 // Not a talk state: "session" is the tone end's offset in the chunk just mixed.
                 mPermitToneEndOffset = session;
                 mEventToneOrdinal = mPermitToneSeq.onEnded();
@@ -654,12 +654,12 @@ public class AudioOutput implements Runnable {
         if (handle == 0L) {
             return false;
         }
-        if (toneType == NativeAudio.RX_LOCAL_TONE_START) {
+        if (toneType == RxEngineNative.RX_LOCAL_TONE_START) {
             // Numbered before it is queued, so its end can never be counted ahead of it.
             mPermitToneSeq.onQueued();
         }
-        boolean played = NativeAudio.rxMixerPlayLocalTone(handle, toneType);
-        if (toneType == NativeAudio.RX_LOCAL_TONE_STOP) {
+        boolean played = RxEngineNative.rxMixerPlayLocalTone(handle, toneType);
+        if (toneType == RxEngineNative.RX_LOCAL_TONE_STOP) {
             mPermitToneSeq.onAllDropped();
         }
         return played;
@@ -712,7 +712,7 @@ public class AudioOutput implements Runnable {
             mOnPrimed = onPrimed;
         }
         mPrimeUntilNanos = Math.max(mPrimeUntilNanos, System.nanoTime() + holdNanos);
-        NativeAudio.rxMixerNotifyAudio(handle);
+        RxEngineNative.rxMixerNotifyAudio(handle);
         return true;
     }
 
@@ -752,12 +752,12 @@ public class AudioOutput implements Runnable {
             return;
         }
         mTrackRefreshRequested = true;
-        NativeAudio.rxMixerNotifyAudio(handle);
+        RxEngineNative.rxMixerNotifyAudio(handle);
     }
 
     public int playNativeMop1(byte[] packedClips, float gain) {
         long handle = mNativeRxHandle;
-        return handle != 0L ? NativeAudio.rxMixerPlayMop1(handle, packedClips, gain) : 0;
+        return handle != 0L ? RxEngineNative.rxMixerPlayMop1(handle, packedClips, gain) : 0;
     }
 
     public void queueVoiceData(byte[] data, HumlaUDPMessageType messageType) {
@@ -772,7 +772,7 @@ public class AudioOutput implements Runnable {
         mLastVoicePacketTime = android.os.SystemClock.elapsedRealtime();
 
         byte msgFlags = (byte) (data[0] & 0x1f);
-        if (NativeAudio.parseUdpVoiceHeader(data, length, mHeaderMetaScratch)) {
+        if (RxEngineNative.parseUdpVoiceHeader(data, length, mHeaderMetaScratch)) {
             int session = (int) mHeaderMetaScratch[0];
             int seq = (int) mHeaderMetaScratch[1];
             int payloadOffset = (int) mHeaderMetaScratch[2];
@@ -782,7 +782,7 @@ public class AudioOutput implements Runnable {
             }
             long rxHandle = mNativeRxHandle;
             if (rxHandle != 0L && messageType == HumlaUDPMessageType.UDPVoiceOpus) {
-                NativeAudio.rxMixerPushPacket(
+                RxEngineNative.rxMixerPushPacket(
                         rxHandle, session, msgFlags, seq, data, payloadOffset, length - payloadOffset);
             }
         }

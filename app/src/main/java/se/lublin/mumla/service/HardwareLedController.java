@@ -49,23 +49,23 @@ final class HardwareLedController {
         long now = SystemClock.elapsedRealtime();
         int state;
         if (now < mLedBusyUntilMs) {
-            state = se.lublin.humla.audio.NativeAudio.LED_BUSY_ERROR;
+            state = se.lublin.humla.audio.HardwareLedNative.LED_BUSY_ERROR;
         } else if (s.isTalking() || s.mPtt.isPendingPermitTx()) {
-            state = se.lublin.humla.audio.NativeAudio.LED_TX_TALKING;
+            state = se.lublin.humla.audio.HardwareLedNative.LED_TX_TALKING;
         } else if (!s.mActiveRemoteSpeakers.isEmpty()) {
-            state = se.lublin.humla.audio.NativeAudio.LED_RX_RECEIVING;
+            state = se.lublin.humla.audio.HardwareLedNative.LED_RX_RECEIVING;
         } else if (!s.isConnected()) {
-            state = se.lublin.humla.audio.NativeAudio.LED_DISCONNECTED;
+            state = se.lublin.humla.audio.HardwareLedNative.LED_DISCONNECTED;
         } else if (mLowBatteryLedActive) {
-            state = se.lublin.humla.audio.NativeAudio.LED_LOW_BATTERY_IDLE;
+            state = se.lublin.humla.audio.HardwareLedNative.LED_LOW_BATTERY_IDLE;
         } else {
-            state = se.lublin.humla.audio.NativeAudio.LED_IDLE_CONNECTED;
+            state = se.lublin.humla.audio.HardwareLedNative.LED_IDLE_CONNECTED;
         }
         synchronized (mLedLock) {
             if (mLedShutdown) {
                 return; // the service is gone: LED_OFF must stay
             }
-            se.lublin.humla.audio.NativeAudio.setHardwareLedState(state, force);
+            se.lublin.humla.audio.HardwareLedNative.setHardwareLedState(state, force);
         }
     }
 
@@ -93,8 +93,8 @@ final class HardwareLedController {
     void shutdown() {
         synchronized (mLedLock) {
             mLedShutdown = true;
-            se.lublin.humla.audio.NativeAudio.setHardwareLedState(
-                    se.lublin.humla.audio.NativeAudio.LED_OFF, true);
+            se.lublin.humla.audio.HardwareLedNative.setHardwareLedState(
+                    se.lublin.humla.audio.HardwareLedNative.LED_OFF, true);
         }
         if (s.mUiHandler != null) {
             s.mUiHandler.removeCallbacks(mLedResyncRunnable);

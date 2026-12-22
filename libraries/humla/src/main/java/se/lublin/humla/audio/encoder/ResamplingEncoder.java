@@ -19,7 +19,7 @@ package se.lublin.humla.audio.encoder;
 
 import java.nio.BufferUnderflowException;
 
-import se.lublin.humla.audio.NativeAudio;
+import se.lublin.humla.audio.CodecNative;
 import se.lublin.humla.exception.NativeAudioException;
 import se.lublin.humla.net.PacketBuffer;
 
@@ -43,7 +43,7 @@ public class ResamplingEncoder implements IEncoder {
         mTargetSampleRate = targetSampleRate;
         mTargetFrameSize = targetFrameSize;
         mResampleBuffer = new short[mTargetFrameSize];
-        mResamplerHandle = NativeAudio.speexResamplerCreate(
+        mResamplerHandle = CodecNative.speexResamplerCreate(
                 channels, inputSampleRate, targetSampleRate, SPEEX_RESAMPLE_QUALITY);
     }
 
@@ -51,7 +51,7 @@ public class ResamplingEncoder implements IEncoder {
     public int encode(short[] input, int inputSize) throws NativeAudioException {
         if (mResamplerHandle != 0L) {
             int inSamples = Math.min(inputSize, input.length);
-            NativeAudio.speexResamplerProcessInt(
+            CodecNative.speexResamplerProcessInt(
                     mResamplerHandle, 0, input, inSamples, mResampleBuffer, mTargetFrameSize);
         }
         return mEncoder.encode(mResampleBuffer, mTargetFrameSize);
@@ -87,7 +87,7 @@ public class ResamplingEncoder implements IEncoder {
     @Override
     public void destroy() {
         if (mResamplerHandle != 0L) {
-            NativeAudio.speexResamplerDestroy(mResamplerHandle);
+            CodecNative.speexResamplerDestroy(mResamplerHandle);
             mResamplerHandle = 0L;
         }
         if (mEncoder != null) {
