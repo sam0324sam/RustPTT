@@ -50,12 +50,13 @@ impl Probe {
             server_timeout_s: 0,
             start: Instant::now(),
         };
+        // RustPTT servers always answer; a failed first exchange is a dead flow (retried by the
+        // caller), never "unsupported".
         let reply = match probe.exchange(timeout) {
             Ok(r) => r,
-            // Stock Mumble ignores unauthenticated pings and drops the connection later.
-            Err(ProbeError::Dead(_)) => {
+            Err(e) => {
                 probe.close();
-                return Ok(None);
+                return Err(e);
             }
         };
         match (reply.rustptt_probe, reply.rustptt_timeout_s) {
