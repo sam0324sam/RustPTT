@@ -1,62 +1,17 @@
-//! Realtime RxMixerEngine and Android AAudio Input/Output JNI entry points on
+//! JNI entry points for the RX mixer and the Android AAudio input/output engines on
 //! `se.lublin.humla.audio.NativeAudio`.
 
-use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JIntArray, JLongArray, JShortArray};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong};
-use mumla_audio::rx_mixer::RxMixerEngine;
 
-use crate::jni_support::{GenTable, HandleTable, with_read_bytes, with_short_scratch};
-
-pub(crate) struct RxMixerSlot {
-    pub(crate) engine: Mutex<RxMixerEngine>,
-    pub(crate) wake_lock: Mutex<bool>,
-    pub(crate) wake_cv: Condvar,
-}
+use crate::jni_support::{HandleTable, with_read_bytes, with_short_scratch};
+use crate::rx_mixer_registry;
 
 static AAUDIO_OUTPUTS: HandleTable<crate::aaudio_engine::AaudioOutputEngine> = HandleTable::new();
 static AAUDIO_INPUTS: HandleTable<crate::aaudio_engine::AaudioInputEngine> = HandleTable::new();
-
-static RX_MIXERS: GenTable<Arc<RxMixerSlot>> = GenTable::new();
-
-fn get_rx_mixer_slot(handle: jlong) -> Option<Arc<RxMixerSlot>> {
-    RX_MIXERS.get(handle)
-}
-
-pub(crate) fn push_rx_mixer_packet(
-    handle: jlong,
-    session: i32,
-    flags: u8,
-    seq: i32,
-    payload: &[u8],
-) -> bool {
-    let Some(slot) = get_rx_mixer_slot(handle) else {
-        return false;
-    };
-    {
-        let Ok(mut engine) = slot.engine.lock() else {
-            return false;
-        };
-        engine.push_packet(session, flags, seq, payload);
-    }
-    if let Ok(mut pending) = slot.wake_lock.lock() {
-        *pending = true;
-        slot.wake_cv.notify_all();
-    }
-    true
-}
-
-pub(crate) fn notify_rx_mixer(handle: jlong) {
-    if let Some(slot) = get_rx_mixer_slot(handle)
-        && let Ok(mut pending) = slot.wake_lock.lock()
-    {
-        *pending = true;
-        slot.wake_cv.notify_all();
-    }
-}
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerCreate`; nothing else defines it.
 #[unsafe(no_mangle)]
@@ -69,12 +24,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerCreat
         let Ok(req_usize) = usize::try_from(requested_samples) else {
             return 0;
         };
-        let slot = Arc::new(RxMixerSlot {
-            engine: Mutex::new(RxMixerEngine::new(req_usize)),
-            wake_lock: Mutex::new(false),
-            wake_cv: Condvar::new(),
-        });
-        RX_MIXERS.insert(slot)
+        rx_mixer_registry::create(req_usize)
     }))
     .unwrap_or(0)
 }
@@ -105,7 +55,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPushR
             {
                 let payload_start = 1 + u1 + u2;
                 if payload_start < bytes.len() {
-                    push_rx_mixer_packet(
+                    rx_mixer_registry::push_packet(
                         handle,
                         session_i64 as i32,
                         flags,
@@ -139,7 +89,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPushP
             return;
         }
         let _ = with_read_bytes(&env, &payload, offset, len, |bytes| {
-            push_rx_mixer_packet(handle, session, (flags & 0xFF) as u8, seq, bytes);
+            rx_mixer_registry::push_packet(handle, session, (flags & 0xFF) as u8, seq, bytes);
         });
     }));
 }
@@ -156,7 +106,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerMixFr
     out_stats: JLongArray<'local>,
 ) -> jint {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(slot) = get_rx_mixer_slot(handle) else {
+        let Some(slot) = rx_mixer_registry::get(handle) else {
             return -1;
         };
         let Ok(req_usize) = usize::try_from(requested_samples) else {
@@ -240,7 +190,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerWaitF
     timeout_ms: jlong,
 ) -> jboolean {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(slot) = get_rx_mixer_slot(handle) else {
+        let Some(slot) = rx_mixer_registry::get(handle) else {
             return 0;
         };
         let Ok(mut pending) = slot.wake_lock.lock() else {
@@ -280,7 +230,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerNotif
     handle: jlong,
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        notify_rx_mixer(handle);
+        rx_mixer_registry::notify(handle);
     }));
 }
 
@@ -295,7 +245,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerSetTo
     enabled: jboolean,
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Some(slot) = get_rx_mixer_slot(handle)
+        if let Some(slot) = rx_mixer_registry::get(handle)
             && let Ok(mut engine) = slot.engine.lock()
         {
             engine.set_rx_tones_enabled(enabled != 0);
@@ -312,7 +262,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPlayL
     tone_type: jint,
 ) -> jboolean {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(slot) = get_rx_mixer_slot(handle) else {
+        let Some(slot) = rx_mixer_registry::get(handle) else {
             return 0;
         };
         let Ok(mut engine) = slot.engine.lock() else {
@@ -323,7 +273,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPlayL
         }
         drop(engine);
         if tone_type != 0 {
-            notify_rx_mixer(handle);
+            rx_mixer_registry::notify(handle);
         }
         1
     }))
@@ -343,7 +293,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPlayM
         if packed_clips.is_null() {
             return 0;
         }
-        let Some(slot) = get_rx_mixer_slot(handle) else {
+        let Some(slot) = rx_mixer_registry::get(handle) else {
             return 0;
         };
         let Ok(bytes) = env.convert_byte_array(&packed_clips) else {
@@ -355,7 +305,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPlayM
         let dur_ms = engine.play_local_mop1_packed(&bytes, gain);
         drop(engine);
         if dur_ms > 0 {
-            notify_rx_mixer(handle);
+            rx_mixer_registry::notify(handle);
         }
         jint::try_from(dur_ms).unwrap_or(0)
     }))
@@ -387,7 +337,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerEndSe
     session: jint,
 ) -> jboolean {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let marked = match get_rx_mixer_slot(handle) {
+        let marked = match rx_mixer_registry::get(handle) {
             Some(slot) => match slot.engine.lock() {
                 Ok(mut engine) => engine.end_session_on_idle(session),
                 Err(_) => false,
@@ -395,7 +345,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerEndSe
             None => false,
         };
         if marked {
-            notify_rx_mixer(handle);
+            rx_mixer_registry::notify(handle);
             JNI_TRUE
         } else {
             JNI_FALSE
@@ -412,7 +362,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerClear
     handle: jlong,
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Some(slot) = get_rx_mixer_slot(handle)
+        if let Some(slot) = rx_mixer_registry::get(handle)
             && let Ok(mut engine) = slot.engine.lock()
         {
             engine.clear();
@@ -428,8 +378,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerDestr
     handle: jlong,
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        notify_rx_mixer(handle);
-        let _ = RX_MIXERS.take(handle);
+        rx_mixer_registry::destroy(handle);
     }));
 }
 
@@ -446,7 +395,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioOutput
     usage: jint,
 ) -> jlong {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(slot) = get_rx_mixer_slot(rx_handle) else {
+        let Some(slot) = rx_mixer_registry::get(rx_handle) else {
             return 0;
         };
         let Some(engine) = crate::aaudio_engine::AaudioOutputEngine::create(slot, usage) else {

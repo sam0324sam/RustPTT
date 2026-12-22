@@ -157,7 +157,7 @@ public class HumlaUDP implements Runnable {
                 if (mListener != null) {
                     mListener.onUDPDataReceived(mPingScratch, evt);
                 }
-            } else if (evt == -1) {
+            } else if (evt == UdpEngineNative.EVENT_RESYNC) {
                 if (mListener != null) {
                     mCallbackHandler.post(new Runnable() {
                         @Override
@@ -166,12 +166,12 @@ public class HumlaUDP implements Runnable {
                         }
                     });
                 }
-            } else if (evt == -2) {
+            } else if (evt == UdpEngineNative.EVENT_SOCKET_ERROR) {
                 if (!mStopping) {
                     reportConnectionError(new IOException("Native Rust UDP socket error"));
                 }
                 break;
-            } else if (evt == -3) {
+            } else if (evt == UdpEngineNative.EVENT_STOPPED) {
                 break;
             }
         }

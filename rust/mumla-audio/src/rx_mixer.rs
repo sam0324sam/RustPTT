@@ -54,6 +54,9 @@ const TONE_START_AMP: f32 = 0.11;
 // TX opens only once it has left the speaker and people start talking as the beep starts.
 const TONE_PERMIT_LOW_MS: usize = 25;
 const TONE_PERMIT_HIGH_MS: usize = 25;
+/// Length of the local permit tone. Java's `RxEngineNative.PERMIT_TONE_DURATION_MS` must match
+/// (checked by `mumla-native`'s `java_abi` test).
+pub const PERMIT_TONE_DURATION_MS: usize = TONE_PERMIT_LOW_MS + TONE_PERMIT_HIGH_MS;
 const TONE_END_HZ: f32 = 650.0;
 const TONE_END_MS: usize = 45;
 const TONE_END_AMP: f32 = 0.12;
@@ -367,6 +370,17 @@ pub const TALK_STATE_PASSIVE: u8 = 0xFF;
 /// permit tone's last sample is sample `offset - 1` of the chunk just mixed, so the caller can
 /// time when the tone leaves the speaker.
 pub const TALK_EVENT_PERMIT_TONE_END: u8 = 0xFE;
+
+// Local tone types for `play_local_tone`; Java's `RxEngineNative.RX_LOCAL_TONE_*` must match
+// (checked by `mumla-native`'s `java_abi` test).
+pub const LOCAL_TONE_STOP: i32 = 0;
+pub const LOCAL_TONE_START: i32 = 1;
+pub const LOCAL_TONE_END: i32 = 2;
+pub const LOCAL_TONE_BUSY: i32 = 3;
+pub const LOCAL_TONE_LOCK: i32 = 4;
+pub const LOCAL_TONE_UNLOCK_ACK: i32 = 5;
+pub const LOCAL_TONE_TOT_WARNING: i32 = 6;
+pub const LOCAL_TONE_SERVER_DOWN: i32 = 7;
 
 /// Writes one line to Android logcat (tag `MumlaRxDiag`); no-op on host builds.
 fn rx_diag_log(msg: &str) {
@@ -1026,38 +1040,38 @@ impl RxMixerEngine {
         self.tone_gen.enqueue_end_local();
     }
 
-    /// Plays a local UI/PTT tone (`0=stop`, `1=start`, `2=end`, `3=busy`, `4=lock`, `5=unlock_ack`, `6=tot_warning`, `7=server_down`).
+    /// Plays a local UI/PTT tone, one of the `LOCAL_TONE_*` types.
     pub fn play_local_tone(&mut self, tone_type: i32) -> bool {
         match tone_type {
-            0 => {
+            LOCAL_TONE_STOP => {
                 self.stop_local_playback();
                 true
             }
-            1 => {
+            LOCAL_TONE_START => {
                 self.tone_gen.enqueue_start_local();
                 true
             }
-            2 => {
+            LOCAL_TONE_END => {
                 self.tone_gen.enqueue_end_local();
                 true
             }
-            3 => {
+            LOCAL_TONE_BUSY => {
                 self.tone_gen.enqueue_busy_local();
                 true
             }
-            4 => {
+            LOCAL_TONE_LOCK => {
                 self.tone_gen.enqueue_lock_local();
                 true
             }
-            5 => {
+            LOCAL_TONE_UNLOCK_ACK => {
                 self.tone_gen.enqueue_unlock_ack_local();
                 true
             }
-            6 => {
+            LOCAL_TONE_TOT_WARNING => {
                 self.tone_gen.enqueue_tot_warning_local();
                 true
             }
-            7 => {
+            LOCAL_TONE_SERVER_DOWN => {
                 self.tone_gen.enqueue_server_down_local();
                 true
             }

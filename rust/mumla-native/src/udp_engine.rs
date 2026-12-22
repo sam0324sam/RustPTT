@@ -1,7 +1,8 @@
 //! Pure-Rust native UDP socket + OCB-AES128 RX/TX engine.
 //! Receives encrypted Mumble UDP packets directly on a native OS thread, decrypts via
 //! `OcbAes128Cipher`, parses Mumble Varint headers, and pushes Opus voice frames straight
-//! into `RxMixerEngine` without touching the Java heap or main thread.
+//! into `RxMixerEngine` without touching the Java heap or main thread. Engine-level (no JNI);
+//! the JNI wrappers are in `jni_udp`.
 
 use std::collections::VecDeque;
 use std::io::ErrorKind;
@@ -11,23 +12,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass, JLongArray, JString};
-use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong};
 use mumla_audio::parse_mumble_varint;
 use ocb_aes128_rs::ocb::{AES_BLOCK_SIZE, OcbAes128Cipher};
 
-use crate::jni_realtime::push_rx_mixer_packet;
 use crate::jni_support::GenTable;
+use crate::rx_mixer_registry;
 
 const UDP_BUFFER_SIZE: usize = 2048;
-const EVENT_PING: i32 = 1;
 /// UDP header type of a RustPTT floor message: header byte `5 << 5`, then the RustpttFloor
 /// protobuf bytes (the body of TCP type 103). Handed to Java like a ping reply.
 const UDP_TYPE_FLOOR: u8 = 5;
-const EVENT_RESYNC: i32 = -1;
-const EVENT_SOCKET_ERROR: i32 = -2;
-const EVENT_STOPPED: i32 = -3;
 
 struct CryptStateInner {
     init: bool,
@@ -360,7 +354,7 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
                                         shared
                                             .last_voice_rx_ms
                                             .store(elapsed_ms, Ordering::Relaxed);
-                                        push_rx_mixer_packet(
+                                        rx_mixer_registry::push_packet(
                                             rx_handle,
                                             session,
                                             flags,
@@ -398,7 +392,7 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
 
 static UDP_ENGINES: GenTable<Arc<UdpEngineHandle>> = GenTable::new();
 
-fn with_udp_shared<R>(handle: jlong, f: impl FnOnce(&Arc<UdpEngineShared>) -> R) -> Option<R> {
+fn with_udp_shared<R>(handle: i64, f: impl FnOnce(&Arc<UdpEngineShared>) -> R) -> Option<R> {
     // Clone only the inner `shared` Arc under the table's read guard. The `UdpEngineHandle` Arc
     // stays owned by the table, so its Drop (which joins the RX thread) runs only on the
     // disconnect caller that `take`s it, never on a real-time caller such as the AAudio callback.
@@ -406,211 +400,133 @@ fn with_udp_shared<R>(handle: jlong, f: impl FnOnce(&Arc<UdpEngineShared>) -> R)
     Some(f(&shared))
 }
 
-// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineConnect`; nothing else defines it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineConnect<'local>(
-    mut env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    host: JString<'local>,
-    port: jint,
-    rx_mixer_handle: jlong,
-) -> jlong {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if host.is_null() || !(1..=65535).contains(&port) {
-            return 0;
-        }
-        let Ok(host_java) = env.get_string(&host) else {
-            let _ = env.exception_clear();
-            return 0;
-        };
-        let host_str = host_java.to_string_lossy();
-        let Ok(mut addrs) = (host_str.as_ref(), port as u16).to_socket_addrs() else {
-            return 0;
-        };
-        let Some(remote_addr) = addrs.next() else {
-            return 0;
-        };
-        let bind_addr = if remote_addr.is_ipv6() {
-            "[::]:0"
-        } else {
-            "0.0.0.0:0"
-        };
-        let Ok(socket) = UdpSocket::bind(bind_addr) else {
-            return 0;
-        };
-        if socket.connect(remote_addr).is_err() {
-            return 0;
-        }
-        let _ = socket.set_read_timeout(Some(Duration::from_millis(250)));
+/// What `poll_event` found.
+pub(crate) enum PollEvent {
+    /// A datagram for Java: a UDP ping reply or a RustPTT floor message.
+    Datagram(Vec<u8>),
+    /// Nothing within the timeout.
+    Timeout,
+    /// Decryption keeps failing: Java should ask the server for a crypt resync.
+    Resync,
+    /// The socket failed; the engine has stopped.
+    SocketError,
+    /// The engine is stopped (or `handle` is gone).
+    Stopped,
+}
 
-        let shared = Arc::new(UdpEngineShared {
-            running: AtomicBool::new(true),
-            socket,
-            rx_mixer_handle: AtomicI64::new(rx_mixer_handle),
-            crypt: Mutex::new(CryptStateInner::new()),
-            events: Mutex::new(VecDeque::with_capacity(8)),
-            event_cv: Condvar::new(),
-            rx_decrypt_errors: AtomicU64::new(0),
-            ui_good: AtomicU64::new(0),
-            ui_late: AtomicU64::new(0),
-            ui_lost: AtomicU64::new(0),
-            start_instant: Instant::now(),
-            last_voice_rx_ms: AtomicU64::new(0),
-            last_rx: LastRx::new(),
-        });
+/// Opens a UDP socket to `host:port`, starts its RX thread, and returns the engine handle
+/// (0 on failure). Voice it receives goes to RX mixer `rx_mixer_handle` (0 = none yet).
+pub(crate) fn connect(host: &str, port: u16, rx_mixer_handle: i64) -> i64 {
+    let Ok(mut addrs) = (host, port).to_socket_addrs() else {
+        return 0;
+    };
+    let Some(remote_addr) = addrs.next() else {
+        return 0;
+    };
+    let bind_addr = if remote_addr.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let Ok(socket) = UdpSocket::bind(bind_addr) else {
+        return 0;
+    };
+    if socket.connect(remote_addr).is_err() {
+        return 0;
+    }
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(250)));
 
-        let thread_shared = shared.clone();
-        let Ok(rx_thread) = thread::Builder::new()
-            .name("MumlaRustUdpRx".to_string())
-            .spawn(move || run_udp_rx_loop(thread_shared))
-        else {
-            return 0;
-        };
+    let shared = Arc::new(UdpEngineShared {
+        running: AtomicBool::new(true),
+        socket,
+        rx_mixer_handle: AtomicI64::new(rx_mixer_handle),
+        crypt: Mutex::new(CryptStateInner::new()),
+        events: Mutex::new(VecDeque::with_capacity(8)),
+        event_cv: Condvar::new(),
+        rx_decrypt_errors: AtomicU64::new(0),
+        ui_good: AtomicU64::new(0),
+        ui_late: AtomicU64::new(0),
+        ui_lost: AtomicU64::new(0),
+        start_instant: Instant::now(),
+        last_voice_rx_ms: AtomicU64::new(0),
+        last_rx: LastRx::new(),
+    });
 
-        let engine = Arc::new(UdpEngineHandle {
-            shared,
-            rx_thread: Mutex::new(Some(rx_thread)),
-        });
+    let thread_shared = shared.clone();
+    let Ok(rx_thread) = thread::Builder::new()
+        .name("MumlaRustUdpRx".to_string())
+        .spawn(move || run_udp_rx_loop(thread_shared))
+    else {
+        return 0;
+    };
 
-        UDP_ENGINES.insert(engine)
+    UDP_ENGINES.insert(Arc::new(UdpEngineHandle {
+        shared,
+        rx_thread: Mutex::new(Some(rx_thread)),
     }))
-    .unwrap_or(0)
 }
 
-// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineSetCryptKeys`; nothing else defines it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSetCryptKeys<
-    'local,
->(
-    env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    key: JByteArray<'local>,
-    enc_iv: JByteArray<'local>,
-    dec_iv: JByteArray<'local>,
-) -> jboolean {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut k = [0i8; 16];
-        let mut e = [0i8; 16];
-        let mut d = [0i8; 16];
-        if key.is_null()
-            || enc_iv.is_null()
-            || dec_iv.is_null()
-            || env.get_byte_array_region(&key, 0, &mut k).is_err()
-            || env.get_byte_array_region(&enc_iv, 0, &mut e).is_err()
-            || env.get_byte_array_region(&dec_iv, 0, &mut d).is_err()
-        {
-            let _ = env.exception_clear();
-            return JNI_FALSE;
-        }
-        let k_u8: [u8; 16] = k.map(|v| v as u8);
-        let e_u8: [u8; 16] = e.map(|v| v as u8);
-        let d_u8: [u8; 16] = d.map(|v| v as u8);
-        let ok = with_udp_shared(handle, |shared| {
-            if let Ok(mut crypt) = shared.crypt.lock() {
-                crypt.set_keys(&k_u8, &e_u8, &d_u8);
-                true
-            } else {
-                false
-            }
-        })
-        .unwrap_or(false);
-        if ok { JNI_TRUE } else { JNI_FALSE }
-    }))
-    .unwrap_or(JNI_FALSE)
+/// Stops the engine and joins its RX thread; later calls with `handle` find nothing.
+pub(crate) fn disconnect(handle: i64) {
+    let removed = UDP_ENGINES.take(handle);
+    drop(removed); // Drop stops the running flag, wakes the cv, joins the RX thread
 }
 
-// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineSetDecryptIv`; nothing else defines it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSetDecryptIv<
-    'local,
->(
-    env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    dec_iv: JByteArray<'local>,
-) -> jboolean {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut d = [0i8; 16];
-        if dec_iv.is_null() || env.get_byte_array_region(&dec_iv, 0, &mut d).is_err() {
-            let _ = env.exception_clear();
-            return JNI_FALSE;
-        }
-        let d_u8: [u8; 16] = d.map(|v| v as u8);
-        let ok = with_udp_shared(handle, |shared| {
-            shared
-                .crypt
-                .lock()
-                .map(|mut crypt| crypt.set_decrypt_iv(&d_u8))
-                .unwrap_or(false)
-        })
-        .unwrap_or(false);
-        if ok { JNI_TRUE } else { JNI_FALSE }
-    }))
-    .unwrap_or(JNI_FALSE)
+pub(crate) fn set_crypt_keys(
+    handle: i64,
+    key: &[u8; 16],
+    enc_iv: &[u8; 16],
+    dec_iv: &[u8; 16],
+) -> bool {
+    with_udp_shared(handle, |shared| {
+        shared
+            .crypt
+            .lock()
+            .map(|mut crypt| crypt.set_keys(key, enc_iv, dec_iv))
+            .is_ok()
+    })
+    .unwrap_or(false)
 }
 
-// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineGetEncryptIv`; nothing else defines it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineGetEncryptIv<
-    'local,
->(
-    env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    out_enc_iv: JByteArray<'local>,
-) -> jboolean {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if out_enc_iv.is_null() {
-            return JNI_FALSE;
-        }
-        let Ok(len) = env.get_array_length(&out_enc_iv) else {
-            let _ = env.exception_clear();
-            return JNI_FALSE;
-        };
-        if len < 16 {
-            return JNI_FALSE;
-        }
-        let Some(enc) = with_udp_shared(handle, |shared| {
-            shared
-                .crypt
-                .lock()
-                .ok()
-                .and_then(|crypt| crypt.current_encrypt_iv())
-        })
-        .flatten() else {
-            return JNI_FALSE;
-        };
-        let e_i8: [i8; 16] = enc.map(|v| v as i8);
-        if env.set_byte_array_region(&out_enc_iv, 0, &e_i8).is_err() {
-            let _ = env.exception_clear();
-            return JNI_FALSE;
-        }
-        JNI_TRUE
-    }))
-    .unwrap_or(JNI_FALSE)
+/// Replaces only the decrypt IV; the encrypt IV and cipher stay as they are.
+pub(crate) fn set_decrypt_iv(handle: i64, dec_iv: &[u8; 16]) -> bool {
+    with_udp_shared(handle, |shared| {
+        shared
+            .crypt
+            .lock()
+            .map(|mut crypt| crypt.set_decrypt_iv(dec_iv))
+            .unwrap_or(false)
+    })
+    .unwrap_or(false)
 }
 
-// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineSetRxMixer`; nothing else defines it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSetRxMixer<'local>(
-    _env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    rx_mixer_handle: jlong,
-) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        with_udp_shared(handle, |shared| {
-            shared
-                .rx_mixer_handle
-                .store(rx_mixer_handle, Ordering::Release);
-        });
-    }));
+/// The current encrypt IV, once keys are set.
+pub(crate) fn encrypt_iv(handle: i64) -> Option<[u8; 16]> {
+    with_udp_shared(handle, |shared| {
+        shared
+            .crypt
+            .lock()
+            .ok()
+            .and_then(|crypt| crypt.current_encrypt_iv())
+    })
+    .flatten()
 }
+
+/// Points the RX thread's voice at RX mixer `rx_mixer_handle`.
+pub(crate) fn set_rx_mixer(handle: i64, rx_mixer_handle: i64) {
+    with_udp_shared(handle, |shared| {
+        shared
+            .rx_mixer_handle
+            .store(rx_mixer_handle, Ordering::Release);
+    });
+}
+
+/// Largest plaintext `send_voice_packet` takes (room for the 4-byte OCB header).
+pub(crate) const MAX_PLAIN_LEN: usize = UDP_BUFFER_SIZE - 4;
 
 /// Encrypts and sends a plaintext Mumble UDP packet directly from Rust (zero JNI).
-pub(crate) fn send_voice_packet(handle: jlong, plain_data: &[u8]) -> bool {
-    if handle <= 0 || plain_data.is_empty() || plain_data.len() + 4 > UDP_BUFFER_SIZE {
+pub(crate) fn send_voice_packet(handle: i64, plain_data: &[u8]) -> bool {
+    if handle <= 0 || plain_data.is_empty() || plain_data.len() > MAX_PLAIN_LEN {
         return false;
     }
     with_udp_shared(handle, |shared| {
@@ -629,161 +545,50 @@ pub(crate) fn send_voice_packet(handle: jlong, plain_data: &[u8]) -> bool {
     .unwrap_or(false)
 }
 
-// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineSend`; nothing else defines it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSend<'local>(
-    env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    plain_data: JByteArray<'local>,
-    len: jint,
-) -> jboolean {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Ok(plain_len) = usize::try_from(len) else {
-            return JNI_FALSE;
+/// Takes the next event, waiting up to `timeout_ms` for one.
+pub(crate) fn poll_event(handle: i64, timeout_ms: i64) -> PollEvent {
+    with_udp_shared(handle, |shared| {
+        let Ok(mut q) = shared.events.lock() else {
+            return PollEvent::Stopped;
         };
-        if plain_data.is_null() || plain_len == 0 || plain_len + 4 > UDP_BUFFER_SIZE {
-            return JNI_FALSE;
-        }
-        let mut plain_buf = [0i8; UDP_BUFFER_SIZE];
-        if env
-            .get_byte_array_region(&plain_data, 0, &mut plain_buf[..plain_len])
-            .is_err()
-        {
-            let _ = env.exception_clear();
-            return JNI_FALSE;
-        }
-        let mut plain_u8 = [0u8; UDP_BUFFER_SIZE];
-        for (dst, &src) in plain_u8[..plain_len]
-            .iter_mut()
-            .zip(plain_buf[..plain_len].iter())
-        {
-            *dst = src as u8;
-        }
-        if send_voice_packet(handle, &plain_u8[..plain_len]) {
-            JNI_TRUE
-        } else {
-            JNI_FALSE
-        }
-    }))
-    .unwrap_or(JNI_FALSE)
-}
-
-// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEnginePollEvent`; nothing else defines it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEnginePollEvent<'local>(
-    env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    out_ping_bytes: JByteArray<'local>,
-    timeout_ms: jlong,
-) -> jint {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        with_udp_shared(handle, |shared| {
-            let Ok(mut q) = shared.events.lock() else {
-                return EVENT_STOPPED;
+        if q.is_empty() && shared.running.load(Ordering::Acquire) && timeout_ms > 0 {
+            let ms = u64::try_from(timeout_ms).unwrap_or(200);
+            let (guard, _) = match shared.event_cv.wait_timeout(q, Duration::from_millis(ms)) {
+                Ok(res) => res,
+                Err(p) => p.into_inner(),
             };
-            if q.is_empty() && shared.running.load(Ordering::Acquire) && timeout_ms > 0 {
-                let ms = u64::try_from(timeout_ms).unwrap_or(200);
-                let (guard, _) = match shared.event_cv.wait_timeout(q, Duration::from_millis(ms)) {
-                    Ok(res) => res,
-                    Err(p) => p.into_inner(),
-                };
-                q = guard;
-            }
-            match q.pop_front() {
-                Some(UdpEvent::Datagram(bytes)) => {
-                    if !out_ping_bytes.is_null() {
-                        let i8_slice: Vec<i8> = bytes.iter().map(|&b| b as i8).collect();
-                        let max_len = env
-                            .get_array_length(&out_ping_bytes)
-                            .ok()
-                            .and_then(|n| usize::try_from(n).ok())
-                            .unwrap_or(0);
-                        let copy_len = i8_slice.len().min(max_len);
-                        if copy_len > 0
-                            && env
-                                .set_byte_array_region(&out_ping_bytes, 0, &i8_slice[..copy_len])
-                                .is_err()
-                        {
-                            let _ = env.exception_clear();
-                            return 0;
-                        }
-                        jint::try_from(copy_len).unwrap_or(EVENT_PING)
-                    } else {
-                        0
-                    }
-                }
-                Some(UdpEvent::Resync) => EVENT_RESYNC,
-                Some(UdpEvent::SocketError) => EVENT_SOCKET_ERROR,
-                None => {
-                    if shared.running.load(Ordering::Acquire) {
-                        0
-                    } else {
-                        EVENT_STOPPED
-                    }
-                }
-            }
-        })
-        .unwrap_or(EVENT_STOPPED)
-    }))
-    .unwrap_or(EVENT_STOPPED)
-}
-
-// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineGetStats`; nothing else defines it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineGetStats<'local>(
-    env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    out_stats: JLongArray<'local>,
-) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if out_stats.is_null() {
-            return;
+            q = guard;
         }
-        with_udp_shared(handle, |shared| {
-            let stats = [
-                shared.ui_good.load(Ordering::Relaxed) as i64,
-                shared.ui_late.load(Ordering::Relaxed) as i64,
-                shared.ui_lost.load(Ordering::Relaxed) as i64,
-                shared.rx_decrypt_errors.load(Ordering::Relaxed) as i64,
-                shared.last_voice_rx_ms.load(Ordering::Relaxed) as i64,
-            ];
-            if env.set_long_array_region(&out_stats, 0, &stats).is_err() {
-                let _ = env.exception_clear();
-            }
-        });
-    }));
+        match q.pop_front() {
+            Some(UdpEvent::Datagram(bytes)) => PollEvent::Datagram(bytes),
+            Some(UdpEvent::Resync) => PollEvent::Resync,
+            Some(UdpEvent::SocketError) => PollEvent::SocketError,
+            None if shared.running.load(Ordering::Acquire) => PollEvent::Timeout,
+            None => PollEvent::Stopped,
+        }
+    })
+    .unwrap_or(PollEvent::Stopped)
 }
 
-// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineLastRxAgeMs`; nothing else defines it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineLastRxAgeMs<'local>(
-    _env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-) -> jlong {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        with_udp_shared(handle, |shared| {
-            shared.last_rx.age_ms(shared.start_instant.elapsed())
-        })
-        .unwrap_or(-1)
-    }))
+/// `[good, late, lost, decrypt errors, last voice RX ms since start]`.
+pub(crate) fn stats(handle: i64) -> Option<[i64; 5]> {
+    with_udp_shared(handle, |shared| {
+        [
+            shared.ui_good.load(Ordering::Relaxed) as i64,
+            shared.ui_late.load(Ordering::Relaxed) as i64,
+            shared.ui_lost.load(Ordering::Relaxed) as i64,
+            shared.rx_decrypt_errors.load(Ordering::Relaxed) as i64,
+            shared.last_voice_rx_ms.load(Ordering::Relaxed) as i64,
+        ]
+    })
+}
+
+/// Milliseconds since the last authenticated datagram, or -1 if none (or no engine).
+pub(crate) fn last_rx_age_ms(handle: i64) -> i64 {
+    with_udp_shared(handle, |shared| {
+        shared.last_rx.age_ms(shared.start_instant.elapsed())
+    })
     .unwrap_or(-1)
-}
-
-// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineDisconnect`; nothing else defines it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineDisconnect<'local>(
-    _env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let removed = UDP_ENGINES.take(handle);
-        drop(removed); // Triggers Drop -> stops running flag, wakes cv, joins RX thread
-    }));
 }
 
 #[cfg(test)]

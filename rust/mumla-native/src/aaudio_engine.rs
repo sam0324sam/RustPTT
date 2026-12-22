@@ -11,7 +11,7 @@ mod android_impl {
     use std::sync::{Arc, Condvar, Mutex, OnceLock};
     use std::time::Duration;
 
-    use crate::jni_realtime::RxMixerSlot;
+    use crate::rx_mixer_registry::RxMixerSlot;
 
     const MIX_CHUNK_SAMPLES: usize = 960; // 20 ms @ 48 kHz mono
 
@@ -810,7 +810,7 @@ mod android_impl {
 
 #[cfg(not(target_os = "android"))]
 mod host_stub {
-    use crate::jni_realtime::RxMixerSlot;
+    use crate::rx_mixer_registry::RxMixerSlot;
     use std::sync::Arc;
 
     pub(crate) struct AaudioOutputEngine;

@@ -78,10 +78,13 @@ public final class RxEngineNative {
      */
     public static final int TALK_EVENT_PERMIT_TONE_END = 0xFE;
 
-    /**
-     * Length of the local permit tone; mirrors {@code TONE_PERMIT_LOW_MS + TONE_PERMIT_HIGH_MS}
-     * in {@code rx_mixer.rs}.
-     */
+    /** Talk states in {@link #rxMixerMixFrame} talk events; mirror {@code rx_mixer::TALK_STATE_*}. */
+    public static final int TALK_STATE_TALKING = 0;
+    public static final int TALK_STATE_SHOUTING = 1;
+    public static final int TALK_STATE_WHISPERING = 2;
+    public static final int TALK_STATE_PASSIVE = 0xFF;
+
+    /** Length of the local permit tone; mirrors {@code rx_mixer::PERMIT_TONE_DURATION_MS}. */
     public static final long PERMIT_TONE_DURATION_MS = 50L;
 
     public static void rxMixerSetTonesEnabled(long handle, boolean enabled) {

@@ -613,15 +613,15 @@ public class AudioOutput implements Runnable {
             boolean wasSpeaking = mNativeSpeakingCount > 0;
             TalkState talkState;
             switch (st) {
-                case 0:
+                case RxEngineNative.TALK_STATE_TALKING:
                     talkState = TalkState.TALKING;
                     mNativeSpeakingCount++;
                     break;
-                case 1:
+                case RxEngineNative.TALK_STATE_SHOUTING:
                     talkState = TalkState.SHOUTING;
                     mNativeSpeakingCount++;
                     break;
-                case 0xFF:
+                case RxEngineNative.TALK_STATE_PASSIVE:
                     talkState = TalkState.PASSIVE;
                     if (mNativeSpeakingCount > 0) {
                         mNativeSpeakingCount--;

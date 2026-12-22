@@ -4,12 +4,11 @@ use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JFloatArray, JIntArray, JShortArray};
+use jni::objects::{JByteArray, JIntArray, JShortArray};
 use jni::sys::{jbyte, jint, jlong};
 
 pub(crate) const STACK_BYTES_CAP: usize = 4096;
 const STACK_SHORTS_CAP: usize = 2880;
-const STACK_FLOATS_CAP: usize = 5760;
 
 type Slot<T> = Arc<Mutex<T>>;
 
@@ -236,18 +235,6 @@ pub(crate) fn with_short_scratch<R>(len: usize, f: impl FnOnce(&mut [i16]) -> R)
     f(buf)
 }
 
-pub(crate) fn with_float_scratch<R>(len: usize, f: impl FnOnce(&mut [f32]) -> R) -> R {
-    let mut stack = [0.0f32; STACK_FLOATS_CAP];
-    let mut heap = Vec::new();
-    let buf = if len <= STACK_FLOATS_CAP {
-        &mut stack[..len]
-    } else {
-        heap.resize(len, 0.0);
-        &mut heap[..]
-    };
-    f(buf)
-}
-
 pub(crate) fn with_byte_scratch<R>(len: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
     let mut stack = [0u8; STACK_BYTES_CAP];
     let mut heap = Vec::new();
@@ -298,21 +285,6 @@ pub(crate) fn write_short_prefix(env: &JNIEnv, arr: &JShortArray, src: &[i16]) -
         return None;
     }
     if env.set_short_array_region(arr, 0, src).is_err() {
-        let _ = env.exception_clear();
-        return None;
-    }
-    Some(())
-}
-
-pub(crate) fn write_float_prefix(env: &JNIEnv, arr: &JFloatArray, src: &[f32]) -> Option<()> {
-    if arr.is_null() {
-        return None;
-    }
-    let arr_len = usize::try_from(env.get_array_length(arr).ok()?).ok()?;
-    if arr_len < src.len() {
-        return None;
-    }
-    if env.set_float_array_region(arr, 0, src).is_err() {
         let _ = env.exception_clear();
         return None;
     }

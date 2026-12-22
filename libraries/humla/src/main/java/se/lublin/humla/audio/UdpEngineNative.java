@@ -18,6 +18,12 @@ public final class UdpEngineNative {
     private UdpEngineNative() {
     }
 
+    // udpEnginePollEvent results: > 0 is the length of a datagram for Java (ping reply or floor
+    // message), 0 is a timeout, below zero one of these. Mirror udp_engine.rs EVENT_*.
+    public static final int EVENT_RESYNC = -1;
+    public static final int EVENT_SOCKET_ERROR = -2;
+    public static final int EVENT_STOPPED = -3;
+
     public static long udpEngineConnect(String host, int port, long rxMixerHandle) {
         if (!NativeAudio.isAvailable() || host == null) {
             return 0L;
