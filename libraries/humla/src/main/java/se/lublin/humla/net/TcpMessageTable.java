@@ -104,6 +104,8 @@ final class TcpMessageTable {
                 (Dispatch<Mumble.RustpttOta>) HumlaTCPMessageListener::messageRustpttOta);
         register(HumlaTCPMessageType.RustpttLog, Mumble.RustpttLog::parseFrom,
                 (Dispatch<Mumble.RustpttLog>) HumlaTCPMessageListener::messageRustpttLog);
+        register(HumlaTCPMessageType.RustpttFloor, Mumble.RustpttFloor::parseFrom,
+                (Dispatch<Mumble.RustpttFloor>) HumlaTCPMessageListener::messageRustpttFloor);
     }
 
     private TcpMessageTable() {

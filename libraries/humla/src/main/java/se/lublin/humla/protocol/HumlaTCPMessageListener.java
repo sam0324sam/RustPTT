@@ -50,6 +50,7 @@ public interface HumlaTCPMessageListener {
     public void messageRustpttLocation(Mumble.RustpttLocation msg);
     public void messageRustpttOta(Mumble.RustpttOta msg);
     public void messageRustpttLog(Mumble.RustpttLog msg);
+    public void messageRustpttFloor(Mumble.RustpttFloor msg);
 
     /**
      * Reads incoming protobuf TCP messages and performs the necessary action(s).
@@ -88,5 +89,6 @@ public interface HumlaTCPMessageListener {
         public void messageRustpttLocation(Mumble.RustpttLocation msg) {}
         public void messageRustpttOta(Mumble.RustpttOta msg) {}
         public void messageRustpttLog(Mumble.RustpttLog msg) {}
+        public void messageRustpttFloor(Mumble.RustpttFloor msg) {}
     }
 }

@@ -54,7 +54,8 @@ public enum HumlaTCPMessageType {
     // RustPTT extensions.
     RustpttLocation(100),
     RustpttOta(101),
-    RustpttLog(102);
+    RustpttLog(102),
+    RustpttFloor(103);
 
     private static final Map<Integer, HumlaTCPMessageType> BY_WIRE_ID = new HashMap<>();
     static {

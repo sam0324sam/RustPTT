@@ -177,6 +177,11 @@ public class HumlaNetworkListener implements HumlaTCPMessageListener, HumlaUDPMe
     }
 
     @Override
+    public void messageRustpttFloor(Mumble.RustpttFloor msg) {
+
+    }
+
+    @Override
     public void messageUDPPing(byte[] data) {
 
     }

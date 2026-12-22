@@ -23,13 +23,17 @@ public class HumlaTCPMessageTypeTest {
         assertSame(HumlaTCPMessageType.RustpttLocation, HumlaTCPMessageType.fromWireId(100));
         assertSame(HumlaTCPMessageType.RustpttOta, HumlaTCPMessageType.fromWireId(101));
         assertSame(HumlaTCPMessageType.RustpttLog, HumlaTCPMessageType.fromWireId(102));
+        assertSame(HumlaTCPMessageType.RustpttFloor, HumlaTCPMessageType.fromWireId(103));
+        assertEquals(103, HumlaTCPMessageType.RustpttFloor.wireId());
     }
 
     @Test
     public void unknownIdsAreNull() {
         assertNull(HumlaTCPMessageType.fromWireId(26));
         assertNull(HumlaTCPMessageType.fromWireId(99));
-        assertNull(HumlaTCPMessageType.fromWireId(103));
+        // HumlaTCP logs an unknown wire id ("Got unsupported messageType") and reads on: that is
+        // how 88f5a999 clients skip RustpttFloor (103), and how this client skips newer types.
+        assertNull(HumlaTCPMessageType.fromWireId(104));
         assertNull(HumlaTCPMessageType.fromWireId(-1));
     }
 
