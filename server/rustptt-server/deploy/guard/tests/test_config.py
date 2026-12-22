@@ -54,6 +54,17 @@ class ConfigTest(unittest.TestCase):
         s = config.load_secrets({"RUSTPTT_SERVER_PASSWORD": "pw"})
         self.assertEqual((s.access_key_id, s.access_key_secret, s.server_password), ("", "", "pw"))
 
+    def test_cache_is_on_unless_turned_off(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "s1.conf").write_text(MIN)
+            (d / "s2.conf").write_text(MIN + "cache = off\n")
+            (d / "s3.conf").write_text(MIN + "cache = maybe\n")
+            self.assertTrue(config.load_site(d, "s1").cache)
+            self.assertFalse(config.load_site(d, "s2").cache)
+            with self.assertRaises(config.ConfigError):
+                config.load_site(d, "s3")
+
     def test_provider_defaults_to_aliyun(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)

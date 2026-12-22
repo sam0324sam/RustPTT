@@ -27,5 +27,7 @@ def client(cfg, env):
 
 def cache(cfg, cloud):
     """The same-region file cache for deploys (cos.Cache on Tencent, oss.Cache on Aliyun), or None: a cache
-    that cannot be had only means the slow path."""
+    that cannot be had, or a site with `cache = off`, only means the slow path (ssh straight from the NAS)."""
+    if not getattr(cfg, "cache", True):
+        return None
     return (cos if cfg.provider == "tencent" else oss).for_site(cloud, cfg)

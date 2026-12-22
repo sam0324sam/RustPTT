@@ -81,6 +81,20 @@ class CosTest(unittest.TestCase):
         cfg = types.SimpleNamespace(name="tokyo", region="ap-northeast-1", provider="aliyun")
         self.assertIsNone(providers.cache(cfg, object()))  # its cloud cannot even be asked: no cache, no crash
 
+    def test_a_site_with_the_cache_off_gets_none_without_asking_its_cloud(self):
+        asked = []
+
+        class Cloud:
+            env, clock = ENV, staticmethod(lambda: 1.0)
+
+            def call(self, *a, **k):
+                asked.append(a)
+                return {}
+        for provider in ("aliyun", "tencent"):
+            cfg = types.SimpleNamespace(name="hongkong", region="cn-hongkong", provider=provider, cache=False)
+            self.assertIsNone(providers.cache(cfg, Cloud()))
+        self.assertEqual(asked, [])  # no bucket is looked up or made
+
     def test_for_site_makes_the_bucket(self):
         class Cloud:
             env, clock = ENV, staticmethod(lambda: 1.0)
