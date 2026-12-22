@@ -340,10 +340,13 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
                 @Override
                 public void onTalkingStateChanged(final boolean talking) {
-                    if (talking) {
-                        final HumlaConnection activeConn = mConnection;
-                        if (activeConn != null) {
+                    final HumlaConnection activeConn = mConnection;
+                    if (activeConn != null) {
+                        if (talking) {
                             activeConn.onVoiceActivity(true);
+                            activeConn.onTxTalkStart();
+                        } else {
+                            activeConn.onTxTalkEnd();
                         }
                     }
                     mHandler.post(new Runnable() {
@@ -1484,7 +1487,14 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     /** {@link #armPttCapture(long)}; {@code holdPermit}: the tone also waits for {@link #releasePttPermitHold}. */
     public int armPttCapture(long pressNanos, boolean holdPermit) {
         AudioHandler handler = mAudioHandler;
-        return handler != null ? handler.armTransmit(pressNanos, holdPermit) : 0;
+        int armed = handler != null ? handler.armTransmit(pressNanos, holdPermit) : 0;
+        // After arming, so the capture start is not delayed: ping UDP now so its pong can
+        // prove UDP fresh before the first voice packet (see UdpTxPath).
+        HumlaConnection conn = mConnection;
+        if (conn != null) {
+            conn.onTxPress();
+        }
+        return armed;
     }
 
     /**

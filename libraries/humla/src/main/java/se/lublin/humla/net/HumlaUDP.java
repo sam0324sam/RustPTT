@@ -87,6 +87,11 @@ public class HumlaUDP implements Runnable {
         return mNativeUdpHandle;
     }
 
+    /** Milliseconds since a UDP datagram (pong or voice) last arrived, or -1 if none has. */
+    public long lastRxAgeMs() {
+        return UdpEngineNative.udpEngineLastRxAgeMs(mNativeUdpHandle);
+    }
+
     private void reportConnectionError(final Exception e) {
         if (mStopping) {
             return;

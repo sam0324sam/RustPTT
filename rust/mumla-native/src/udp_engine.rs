@@ -244,6 +244,34 @@ struct UdpEngineShared {
     ui_lost: AtomicU64,
     start_instant: Instant,
     last_voice_rx_ms: AtomicU64,
+    last_rx: LastRx,
+}
+
+/// When the last authenticated datagram (pong or voice) came from the server. The client's TX
+/// path rule sends voice over UDP only while this is fresh.
+struct LastRx(AtomicU64);
+
+impl LastRx {
+    const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    /// A datagram arrived `since_start` after the engine started.
+    fn mark(&self, since_start: Duration) {
+        // Stored as ms + 1 so that 0 means "none yet".
+        let ms = u64::try_from(since_start.as_millis()).unwrap_or(u64::MAX - 1);
+        self.0.store(ms.saturating_add(1), Ordering::Relaxed);
+    }
+
+    /// Milliseconds since the last datagram, or -1 if none has arrived.
+    fn age_ms(&self, since_start: Duration) -> i64 {
+        let stored = self.0.load(Ordering::Relaxed);
+        if stored == 0 {
+            return -1;
+        }
+        let now = u64::try_from(since_start.as_millis()).unwrap_or(u64::MAX);
+        i64::try_from(now.saturating_sub(stored - 1)).unwrap_or(i64::MAX)
+    }
 }
 
 impl UdpEngineShared {
@@ -304,6 +332,7 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
 
                 match dec_res {
                     Ok(plain_len) if plain_len > 0 => {
+                        shared.last_rx.mark(shared.start_instant.elapsed());
                         let data_type = (plain_buf[0] >> 5) & 0x7;
                         if data_type == 1 {
                             // UDPPing
@@ -422,6 +451,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineCon
             ui_lost: AtomicU64::new(0),
             start_instant: Instant::now(),
             last_voice_rx_ms: AtomicU64::new(0),
+            last_rx: LastRx::new(),
         });
 
         let thread_shared = shared.clone();
@@ -722,6 +752,22 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineGet
     }));
 }
 
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineLastRxAgeMs`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineLastRxAgeMs<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jlong {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_udp_shared(handle, |shared| {
+            shared.last_rx.age_ms(shared.start_instant.elapsed())
+        })
+        .unwrap_or(-1)
+    }))
+    .unwrap_or(-1)
+}
+
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineDisconnect`; nothing else defines it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineDisconnect<'local>(
@@ -763,6 +809,17 @@ mod tests {
         let mut other = [0u8; 16];
         other[0] = 0x55;
         (keyed(iv, iv), keyed(other, iv))
+    }
+
+    #[test]
+    fn last_rx_age_is_unknown_until_a_datagram_arrives() {
+        let last = LastRx::new();
+        assert_eq!(last.age_ms(Duration::from_millis(5_000)), -1);
+        last.mark(Duration::ZERO);
+        assert_eq!(last.age_ms(Duration::from_millis(1_200)), 1_200);
+        last.mark(Duration::from_millis(3_000));
+        assert_eq!(last.age_ms(Duration::from_millis(3_000)), 0);
+        assert_eq!(last.age_ms(Duration::from_millis(5_500)), 2_500);
     }
 
     #[test]

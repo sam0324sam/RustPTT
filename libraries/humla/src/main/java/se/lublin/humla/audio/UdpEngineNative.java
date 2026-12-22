@@ -66,6 +66,14 @@ public final class UdpEngineNative {
         }
     }
 
+    /** Milliseconds since the engine last received an authenticated datagram, or -1 if none. */
+    public static long udpEngineLastRxAgeMs(long handle) {
+        if (NativeAudio.isAvailable() && handle != 0L) {
+            return NativeAudio.nativeUdpEngineLastRxAgeMs(handle);
+        }
+        return -1L;
+    }
+
     public static void udpEngineDisconnect(long handle) {
         if (NativeAudio.isAvailable() && handle != 0L) {
             NativeAudio.nativeUdpEngineDisconnect(handle);

@@ -138,6 +138,9 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     private volatile RustpttPingAttacher mRustpttAttacher;
     private ScheduledFuture<?> mVoiceUdpIdleTask;
     private final TransportController mTransport = new TransportController();
+    /** TX voice path: UDP only while a UDP datagram arrived recently; see {@link UdpTxPath}. */
+    private final UdpTxPath mTxPath = new UdpTxPath();
+    private static final String TX_PATH_TAG = "MumlaTxPath";
     private volatile VoiceActivityChecker mVoiceActivityChecker;
     private volatile boolean mConnected;
     private volatile boolean mSynchronized;
@@ -616,6 +619,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         mError = null;
         mExceptionHandled.set(false);
         mTransport.resetForNewConnection();
+        mTxPath.reset();
         mAwaitingTcpPong = false;
         mConsecutiveMissedTcpPings.set(0);
         RustpttPingAttacher attacher = mRustpttAttacher;
@@ -721,6 +725,75 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             Log.i(TAG, "Voice active (" + (localTx ? "TX" : "RX") + "): promoting cellular transport to UDP");
             sendUdpPingPacket(getElapsed());
         }
+    }
+
+    /**
+     * A PTT press: promotes cellular standby to UDP at once (as talking would), sends a UDP ping
+     * so its pong can prove UDP before the first voice packet, and starts the spurt's path
+     * decision ({@link UdpTxPath}).
+     */
+    public void onTxPress() {
+        if (!mConnected || !mSynchronized) {
+            return;
+        }
+        boolean wasIdleStandby = mTransport.shouldForceTcp() && !mTransport.isHardTcpOnly();
+        onVoiceActivity(true); // standby IDLE -> VOICE_UDP sends its own ping
+        HumlaUDP udp = mUDP;
+        long age = udp != null ? udp.lastRxAgeMs() : -1L;
+        boolean fresh = mTxPath.onPress(SystemClock.elapsedRealtime(), age);
+        boolean promoted = wasIdleStandby && !mTransport.shouldForceTcp();
+        if (!mTransport.shouldForceTcp() && udp != null && udp.isRunning()) {
+            if (!promoted) {
+                sendUdpPingPacket(getElapsed());
+            }
+            Log.i(TX_PATH_TAG, "press: last UDP datagram " + (age < 0 ? "never" : age + " ms ago")
+                    + "; spurt starts on " + (fresh && mTransport.isUsingUdp() ? "UDP" : "the TCP tunnel")
+                    + " (transport " + mTransport.state() + ")");
+        } else {
+            Log.i(TX_PATH_TAG, "press: TCP only (transport " + mTransport.state()
+                    + (udp == null ? ", no UDP socket" : "") + ")");
+        }
+    }
+
+    /** Local talking started; opens a spurt (with a ping) when no press did (voice activation). */
+    public void onTxTalkStart() {
+        HumlaUDP udp = mUDP;
+        if (udp == null || !udp.isRunning() || mTransport.shouldForceTcp()) {
+            return;
+        }
+        if (mTxPath.onTalkStartWithoutPress(SystemClock.elapsedRealtime(), udp.lastRxAgeMs())) {
+            sendUdpPingPacket(getElapsed());
+        }
+    }
+
+    /** Local talking ended: no more spurt pings. */
+    public void onTxTalkEnd() {
+        mTxPath.onSpurtEnd();
+    }
+
+    /**
+     * Whether a TX voice packet goes over UDP now: the transport allows UDP and a UDP datagram
+     * proved it fresh. Also sends the 1 s spurt ping while on UDP.
+     */
+    private boolean voiceOverUdp() {
+        HumlaUDP udp = mUDP;
+        if (udp == null || !udp.isRunning() || mTransport.shouldForceTcp() || !mTransport.isUsingUdp()) {
+            return false;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long age = udp.lastRxAgeMs();
+        boolean useUdp = mTxPath.useUdp(now, age);
+        UdpTxPath.Switch sw = mTxPath.lastSwitch();
+        if (sw == UdpTxPath.Switch.TO_TUNNEL) {
+            Log.w(TX_PATH_TAG, "TX voice -> TCP tunnel: no UDP datagram for "
+                    + (age < 0 ? "ever" : age + " ms"));
+        } else if (sw == UdpTxPath.Switch.TO_UDP) {
+            Log.i(TX_PATH_TAG, "TX voice -> UDP: datagram " + age + " ms ago");
+        }
+        if (mTxPath.pingDue(now)) {
+            sendUdpPingPacket(getElapsed());
+        }
+        return useUdp;
     }
 
     private void rescheduleVoiceUdpIdleTaskLocked() {
@@ -912,6 +985,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         }
         cancelVoiceUdpIdleTaskLocked();
         mTransport.resetForDisconnect();
+        mTxPath.reset();
         HumlaTCP tcp = mTCP;
         mTCP = null;
         if (tcp != null) {
@@ -986,7 +1060,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         }
         HumlaTCP tcp = mTCP;
         HumlaUDP udp = mUDP;
-        if (!force && (shouldForceTCP() || !mTransport.isUsingUdp() || udp == null) && tcp != null) {
+        if (!force && tcp != null && !voiceOverUdp()) {
             if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
                 tcp.sendTunnelDirect(data, length);
             } else {
@@ -1183,7 +1257,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
     public long getActiveNativeUdpHandle() {
         HumlaUDP udp = mUDP;
-        if (isUsingUDP() && udp != null && udp.isRunning()) {
+        if (udp != null && voiceOverUdp()) {
             return udp.getNativeUdpHandle();
         }
         return 0L;

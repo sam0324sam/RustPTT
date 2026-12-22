@@ -477,11 +477,15 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     private static final long AAUDIO_TX_POLL_TCP_MS = 5L;
     private static final long AAUDIO_TX_POLL_UDP_MS = 20L;
 
-    /** Sends every queued TCP-fallback voice packet (incl. the Opus terminator) right now. */
+    /**
+     * Sends every queued TCP-fallback voice packet (incl. the Opus terminator) right now. They go
+     * through the {@link VoiceSendQueue} like the record path's packets, so they wait (3 s) while
+     * the transport is unavailable instead of being dropped.
+     */
     private void drainAaudioFallbackPackets(long handle, byte[] fallbackBuf) {
         int pktLen;
         while ((pktLen = TxEngineNative.aaudioInputPollFallbackPacket(handle, fallbackBuf)) > 0) {
-            mEncodeListener.onAudioEncoded(fallbackBuf, pktLen);
+            mSendQueue.offer(fallbackBuf, pktLen);
         }
     }
 

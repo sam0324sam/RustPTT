@@ -75,6 +75,7 @@ public final class NativeAudio {
     static native boolean nativeUdpEngineSend(long handle, byte[] plainData, int len);
     static native int nativeUdpEnginePollEvent(long handle, byte[] outPingBytes, long timeoutMs);
     static native void nativeUdpEngineGetStats(long handle, long[] outStats);
+    static native long nativeUdpEngineLastRxAgeMs(long handle);
     static native void nativeUdpEngineDisconnect(long handle);
 
     static native long nativeAaudioOutputCreate(long rxHandle, int usage);
