@@ -108,6 +108,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     private static final String STATE_PERM_NOTIF_ASKED = "state_perm_notif_asked";
     private static final String STATE_PERM_LOC_ASKED = "state_perm_loc_asked";
     private static final String STATE_AUTO_CONNECT_ATTEMPTED = "state_auto_connect_attempted";
+    private static final String STATE_USER_MANUALLY_DISCONNECTED = "state_user_manually_disconnected";
 
     private static final AtomicBoolean sColdStartRecorded = new AtomicBoolean(false);
 
@@ -221,6 +222,8 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     private boolean mPermLocationAsked = false;
 
     private boolean mAutoConnectAttempted = false;
+    /** A manual disconnect in this activity; only this, not the persisted flag, stops its start-up connect. */
+    private boolean mUserManuallyDisconnected = false;
     /** The permission requests were started for the start-up connect: the service connects at the end. */
     private boolean mStartupConnectPending = false;
 
@@ -274,11 +277,11 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
      * hand-made connect asks, then let the service connect (see {@link #connectToServerWithPerm}).
      */
     private void checkAndAttemptAutoConnect() {
-        if (mAutoConnectAttempted || mService == null) {
+        if (mAutoConnectAttempted || mUserManuallyDisconnected || mService == null) {
             return;
         }
-        mService.getStartupAutoConnector().checkDue(() -> {
-            if (mAutoConnectAttempted || isFinishing() || isDestroyed()) {
+        mService.getStartupAutoConnector().checkDueForActivity(mUserManuallyDisconnected, () -> {
+            if (mAutoConnectAttempted || mUserManuallyDisconnected || isFinishing() || isDestroyed()) {
                 return;
             }
             mAutoConnectAttempted = true;
@@ -364,6 +367,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             mPermPostNotificationsAsked = savedInstanceState.getBoolean(STATE_PERM_NOTIF_ASKED, false);
             mPermLocationAsked = savedInstanceState.getBoolean(STATE_PERM_LOC_ASKED, false);
             mAutoConnectAttempted = savedInstanceState.getBoolean(STATE_AUTO_CONNECT_ATTEMPTED, false);
+            mUserManuallyDisconnected = savedInstanceState.getBoolean(STATE_USER_MANUALLY_DISCONNECTED, false);
         }
 
         // Measure cold-start Time-To-Initial-Display (TTID) once per process
@@ -400,6 +404,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                     mDisconnectDialog = new MaterialAlertDialogBuilder(MumlaActivity.this)
                             .setMessage(getString(R.string.disconnectSure, serverName))
                             .setPositiveButton(R.string.confirm, (dialog, which) -> {
+                                mUserManuallyDisconnected = true;
                                 mRuntimeState.setUserDisconnected(true);
                                 if (mService != null) {
                                     mService.disconnect();
@@ -511,6 +516,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         outState.putBoolean(STATE_PERM_NOTIF_ASKED, mPermPostNotificationsAsked);
         outState.putBoolean(STATE_PERM_LOC_ASKED, mPermLocationAsked);
         outState.putBoolean(STATE_AUTO_CONNECT_ATTEMPTED, mAutoConnectAttempted);
+        outState.putBoolean(STATE_USER_MANUALLY_DISCONNECTED, mUserManuallyDisconnected);
     }
 
     /**
@@ -651,6 +657,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         if (mDrawerToggle.onOptionsItemSelected(item))
             return true;
         if (item.getItemId() == R.id.action_disconnect) {
+            mUserManuallyDisconnected = true;
             mRuntimeState.setUserDisconnected(true);
             IMumlaService service = getService();
             if (service != null) {
@@ -789,7 +796,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         if (mServerPendingPerm == null && mStartupConnectPending) {
             mStartupConnectPending = false;
             if (mService != null) {
-                mService.getStartupAutoConnector().connectNow("activity");
+                mService.getStartupAutoConnector().connectNowForActivity(mUserManuallyDisconnected);
             }
             return;
         }
@@ -820,6 +827,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             return;
         }
 
+        mUserManuallyDisconnected = false;
         mRuntimeState.setUserDisconnected(false);
         if (server.isSaved()) {
             mRuntimeState.setLastServer(server.getId());
