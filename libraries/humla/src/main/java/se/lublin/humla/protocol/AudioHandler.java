@@ -528,12 +528,13 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 mHalfDuplexStreamMuted = true;
             }
             while (mAaudioTxRunning && toggle.isTalkingOn() && !mMuted) {
+                // Every pass, before the path is (re)set: a packet queued for the tunnel during
+                // the last sleep must go out now, ahead of the first packet on a new UDP path,
+                // not at the spurt-end drain (the receiver would drop it as late).
+                drainAaudioFallbackPackets(handle, fallbackBuf);
                 long curUdp = mEncodeListener.getActiveNativeUdpHandle();
                 TxEngineNative.aaudioInputSetConfig(
                         handle, true, mMuted, mVoice.targetId(), mAmplitudeBoost, curUdp);
-                if (curUdp == 0L) {
-                    drainAaudioFallbackPackets(handle, fallbackBuf);
-                }
                 long stat = TxEngineNative.aaudioInputGetStats(handle);
                 if (stat >= 0L) {
                     mOpusEncodeAvgUs.lazySet(stat);
