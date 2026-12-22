@@ -126,6 +126,8 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
     private volatile RustpttPingAttacher mRustpttAttacher;
     private ScheduledFuture<?> mVoiceUdpIdleTask;
+    private final RxUdpPing mRxPing = new RxUdpPing();
+    private ScheduledFuture<?> mRxPingTask;
     private final TransportController mTransport = new TransportController();
     /** TX voice path: UDP only while a UDP datagram arrived recently; see {@link UdpTxPath}. */
     private final UdpTxPath mTxPath = new UdpTxPath();
@@ -736,6 +738,48 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         }
     }
 
+    /**
+     * A remote session's talk state changed (RX). While any remote voice plays, pings UDP every
+     * {@link RxUdpPing#INTERVAL_MS}: the server relays to this receiver over UDP only with a
+     * datagram from it in the last 5 s, and an idle receiver would otherwise fall to the tunnel.
+     */
+    public void onRemoteTalkState(int session, boolean talking) {
+        boolean any = mRxPing.onTalkState(session, talking, SystemClock.elapsedRealtime());
+        synchronized (this) {
+            if (any && mRxPingTask == null && mConnected && mSynchronized
+                    && mPingExecutorService != null && !mPingExecutorService.isShutdown()) {
+                try {
+                    mRxPingTask = mPingExecutorService.scheduleAtFixedRate(this::rxPingTick,
+                            RxUdpPing.INTERVAL_MS, RxUdpPing.INTERVAL_MS, TimeUnit.MILLISECONDS);
+                } catch (RejectedExecutionException e) {
+                    Log.w(TAG, "Failed to schedule the RX UDP ping", e);
+                }
+            } else if (!any) {
+                cancelRxPingTaskLocked();
+            }
+        }
+    }
+
+    private void rxPingTick() {
+        if (!mRxPing.active(SystemClock.elapsedRealtime()) || !mConnected || !mSynchronized) {
+            synchronized (this) {
+                cancelRxPingTaskLocked();
+            }
+            return;
+        }
+        HumlaUDP udp = mUDP;
+        if (udp != null && udp.isRunning() && !mTransport.shouldForceTcp()) {
+            sendUdpPingPacket(getElapsed());
+        }
+    }
+
+    private void cancelRxPingTaskLocked() {
+        if (mRxPingTask != null) {
+            mRxPingTask.cancel(false);
+            mRxPingTask = null;
+        }
+    }
+
     /** Local talking started; opens a spurt (with a ping) when no press did (voice activation). */
     public void onTxTalkStart() {
         HumlaUDP udp = mUDP;
@@ -965,6 +1009,8 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             mPingTask = null;
         }
         cancelVoiceUdpIdleTaskLocked();
+        cancelRxPingTaskLocked();
+        mRxPing.reset();
         mTransport.resetForDisconnect();
         mTxPath.reset();
         HumlaTCP tcp = mTCP;

@@ -383,14 +383,18 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     private final AudioOutput.AudioOutputListener mAudioOutputListener = new AudioOutput.AudioOutputListener() {
         @Override
         public void onUserTalkStateUpdated(final User user) {
+            final HumlaConnection activeConn = mConnection;
             if (user != null && user.getTalkState() != TalkState.PASSIVE) {
-                final HumlaConnection activeConn = mConnection;
                 if (activeConn != null) {
                     activeConn.onVoiceActivity(false);
                 }
                 mPower.acquireVoiceWifiBoost();
             } else {
                 mPower.scheduleVoiceWifiBoostRelease();
+            }
+            if (user != null && activeConn != null) {
+                activeConn.onRemoteTalkState(user.getSession(),
+                        user.getTalkState() != TalkState.PASSIVE);
             }
             mCallbacks.onUserTalkStateUpdated(user);
         }
