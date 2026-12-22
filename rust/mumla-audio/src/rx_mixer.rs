@@ -34,9 +34,10 @@ const TAIL_DECLICK_SAMPLES: usize = 48; // 1 ms ramp from the last emitted sampl
 // head-of-line blocking where the tail can arrive several hundred ms late).
 const LATE_PACKET_SUPPRESS_MS: u128 = 1_000;
 // Floor control: after the server's IDLE for a session that is still playing, end its spurt once
-// the jitter buffer has drained, or after this long without a packet from it, instead of waiting
-// for MAX_CONSEC_MISS (1.5 s).
-const IDLE_END_NO_PACKET_MS: u128 = 300;
+// the jitter buffer has drained AND no packet from it has arrived for this long, instead of
+// waiting for MAX_CONSEC_MISS (1.5 s). Queued voice always plays out first (Speex may have grown
+// its delay on 4G or TCP), and IDLE over TCP may overtake the last UDP packets.
+const IDLE_END_NO_PACKET_MS: u128 = 200;
 
 const TONE_START_LOW_HZ: f32 = 900.0;
 const TONE_START_LOW_MS: usize = 50;
@@ -665,11 +666,11 @@ impl RxSession {
                     .max(0) as f32;
 
                 if self.idle_requested
-                    && (avail_packets < 1.0
-                        || self.last_push_at.elapsed().as_millis() >= IDLE_END_NO_PACKET_MS)
+                    && avail_packets < 1.0
+                    && self.last_push_at.elapsed().as_millis() >= IDLE_END_NO_PACKET_MS
                 {
-                    // The server freed the floor and nothing more is queued (or the stream
-                    // went quiet): end the spurt now, like a terminator, with a de-clicked stop.
+                    // The server freed the floor, nothing more is queued and the stream has gone
+                    // quiet: end the spurt now, like a terminator, with a de-clicked stop.
                     let tail = self.last_out_sample;
                     self.out_scratch[..FRAME_SIZE].fill(0.0);
                     for (i, s) in self.out_scratch[..TAIL_DECLICK_SAMPLES]
@@ -1173,8 +1174,8 @@ impl RxMixerEngine {
     }
 
     /// Floor control: the server says `session_id` no longer holds the floor (IDLE). If that
-    /// session is still playing, its spurt ends once its jitter buffer has drained, or after
-    /// 300 ms without a packet, instead of the 1.5 s timeout. Returns true if a session was marked.
+    /// session is still playing, its spurt ends once its jitter buffer has drained and no packet
+    /// has arrived for 200 ms, instead of the 1.5 s timeout. Returns true if a session was marked.
     pub fn end_session_on_idle(&mut self, session_id: i32) -> bool {
         match self.sessions.get_mut(&session_id) {
             Some(sess) => {
@@ -1835,7 +1836,13 @@ mod tests {
         assert_eq!(mixer.active_session_count(), 1);
         assert!(!mixer.end_session_on_idle(99)); // unknown session: nothing to end
         assert!(mixer.end_session_on_idle(6));
-        // Drained: the spurt ends within a frame or two and the end tone plays once.
+        // Drained, but a packet arrived just now: the spurt waits for 200 ms of quiet.
+        let (_, passive) = mix_counting(&mut mixer, 6, 3);
+        assert_eq!(passive, 0);
+        std::thread::sleep(std::time::Duration::from_millis(
+            IDLE_END_NO_PACKET_MS as u64 + 10,
+        ));
+        // Drained and quiet: the spurt ends within a frame or two and the end tone plays once.
         let (_, passive) = mix_counting(&mut mixer, 6, 3);
         assert_eq!(passive, 1);
         assert_eq!(mixer.tone_gen.end_rx_enqueued, 1);
@@ -1851,6 +1858,37 @@ mod tests {
     }
 
     #[test]
+    fn idle_never_cuts_queued_voice_even_after_the_quiet_period() {
+        let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
+        let mut mixer = RxMixerEngine::new(960);
+        for seq in (0..40).step_by(2) {
+            mixer.push_packet(9, 0, seq, &encode_tone_packet(&mut enc, false));
+        }
+        assert!(mixer.end_session_on_idle(9));
+        // No packet for longer than the quiet period, but 20 packets are still queued.
+        std::thread::sleep(std::time::Duration::from_millis(
+            IDLE_END_NO_PACKET_MS as u64 + 50,
+        ));
+        let mut out = [0i16; 960];
+        let mut events = Vec::new();
+        let mut voiced_frames = 0;
+        let mut ended_at = None;
+        for frame in 0..80 {
+            if !mixer.mix_next_frame(&mut out, &mut events) {
+                break;
+            }
+            if events.contains(&(9, TALK_STATE_PASSIVE)) {
+                ended_at = Some(frame);
+            } else if ended_at.is_none() && out.iter().any(|&s| s != 0) {
+                voiced_frames += 1;
+            }
+        }
+        assert!(voiced_frames >= 18, "voiced {voiced_frames}");
+        assert!(ended_at.expect("the spurt ended") < 50);
+        assert_eq!(mixer.tone_gen.end_rx_enqueued, 1);
+    }
+
+    #[test]
     fn idle_lets_queued_voice_play_out_first() {
         let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
         let mut mixer = RxMixerEngine::new(960);
@@ -1858,6 +1896,10 @@ mod tests {
             mixer.push_packet(8, 0, seq, &encode_tone_packet(&mut enc, false));
         }
         assert!(mixer.end_session_on_idle(8));
+        // The stream has been quiet for the quiet period; mixing runs faster than real time.
+        std::thread::sleep(std::time::Duration::from_millis(
+            IDLE_END_NO_PACKET_MS as u64 + 10,
+        ));
         let mut out = [0i16; 960];
         let mut events = Vec::new();
         let mut voiced_frames = 0;
