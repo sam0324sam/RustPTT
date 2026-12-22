@@ -726,7 +726,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             mConnection.setForceTCP(mForceTcp);
             mConnection.setUseTor(mUseTor);
 
-            mModelHandler = new ModelHandler(this, mCallbacks, this,
+            mModelHandler = new ModelHandler(this::modelString, Log::w, mCallbacks, this,
                     mLocalMuteHistory, mLocalIgnoreHistory);
             mConnection.addTCPMessageHandlers(mModelHandler);
             mRustpttLink.applyTo(mConnection);
@@ -1114,6 +1114,11 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         if (rebuilt) {
             onAudioHandlerRebuilt();
         }
+    }
+
+    /** Chat text for ModelHandler: plain getString without arguments, as it always was. */
+    private String modelString(int resId, Object... formatArgs) {
+        return formatArgs.length == 0 ? getString(resId) : getString(resId, formatArgs);
     }
 
     /**

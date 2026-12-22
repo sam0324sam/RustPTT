@@ -4,8 +4,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
 
-import android.content.ContextWrapper;
-
 import org.junit.Test;
 
 import se.lublin.humla.model.IChannel;
@@ -22,7 +20,7 @@ public class ModelHandlerUnknownChannelTest {
     @Test
     public void userStateForUnknownChannelStillAppliesFieldsAndNotifies() {
         RecordingObserver observer = new RecordingObserver();
-        ModelHandler handler = new ModelHandler(new ContextWrapper(null), observer,
+        ModelHandler handler = new ModelHandler((id, args) -> "s" + id, (tag, message) -> { }, observer,
                 new NullLogger(), null, null);
 
         handler.messageUserState(Mumble.UserState.newBuilder()

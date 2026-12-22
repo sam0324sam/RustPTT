@@ -17,8 +17,6 @@
 
 package se.lublin.humla.protocol;
 
-import android.content.Context;
-import android.util.Log;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -47,7 +45,18 @@ import se.lublin.humla.util.MessageFormatter;
 public class ModelHandler extends HumlaTCPMessageListener.Stub {
     private static final String TAG = ModelHandler.class.getName();
 
-    private final Context mContext;
+    /** Localised chat text ({@code Context.getString} in the service). */
+    public interface Strings {
+        String get(int resId, Object... formatArgs);
+    }
+
+    /** Developer log ({@code android.util.Log} in the service). */
+    public interface DebugLog {
+        void warn(String tag, String message);
+    }
+
+    private final Strings mStrings;
+    private final DebugLog mLog;
     private final Map<Integer, Channel> mChannels;
     private final Map<Integer, User> mUsers;
     private final List<Integer> mLocalMuteHistory;
@@ -58,10 +67,11 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
     private int mPermissions;
     private int mSession;
 
-    public ModelHandler(Context context, IHumlaObserver observer, HumlaLogger logger,
+    public ModelHandler(Strings strings, DebugLog log, IHumlaObserver observer, HumlaLogger logger,
                         @Nullable List<Integer> localMuteHistory,
                         @Nullable List<Integer> localIgnoreHistory) {
-        mContext = context;
+        mStrings = strings;
+        mLog = log;
         mChannels = new ConcurrentHashMap<>();
         mUsers = new ConcurrentHashMap<>();
         mLocalMuteHistory = localMuteHistory;
@@ -268,7 +278,7 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
         }
 
         if(newUser)
-            mLogger.logInfo(mContext.getString(R.string.chat_notify_connected, MessageFormatter.highlightString(user.getName())));
+            mLogger.logInfo(mStrings.get(R.string.chat_notify_connected, MessageFormatter.highlightString(user.getName())));
 
         if(msg.hasSelfDeaf() || msg.hasSelfMute()) {
             if(msg.hasSelfMute())
@@ -280,18 +290,18 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
                 Channel userChan = user.getChannel();
                 if (user.getSession() != self.getSession() && userChan != null && userChan.equals(self.getChannel())) {
                     if (user.isSelfMuted() && user.isSelfDeafened())
-                        mLogger.logInfo(mContext.getString(R.string.chat_notify_now_muted_deafened, MessageFormatter.highlightString(user.getName())));
+                        mLogger.logInfo(mStrings.get(R.string.chat_notify_now_muted_deafened, MessageFormatter.highlightString(user.getName())));
                     else if (user.isSelfMuted())
-                        mLogger.logInfo(mContext.getString(R.string.chat_notify_now_muted, MessageFormatter.highlightString(user.getName())));
+                        mLogger.logInfo(mStrings.get(R.string.chat_notify_now_muted, MessageFormatter.highlightString(user.getName())));
                     else
-                        mLogger.logInfo(mContext.getString(R.string.chat_notify_now_unmuted, MessageFormatter.highlightString(user.getName())));
+                        mLogger.logInfo(mStrings.get(R.string.chat_notify_now_unmuted, MessageFormatter.highlightString(user.getName())));
                 } else if (user.getSession() == self.getSession()) {
                     if (user.isSelfMuted() && user.isSelfDeafened())
-                        mLogger.logInfo(mContext.getString(R.string.chat_notify_muted_deafened));
+                        mLogger.logInfo(mStrings.get(R.string.chat_notify_muted_deafened));
                     else if (user.isSelfMuted())
-                        mLogger.logInfo(mContext.getString(R.string.chat_notify_muted));
+                        mLogger.logInfo(mStrings.get(R.string.chat_notify_muted));
                     else
-                        mLogger.logInfo(mContext.getString(R.string.chat_notify_unmuted));
+                        mLogger.logInfo(mStrings.get(R.string.chat_notify_unmuted));
                 }
             }
         }
@@ -302,18 +312,18 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
             if(self != null) {
                 if(user.getSession() == self.getSession()) {
                     if(user.isRecording())
-                        mLogger.logInfo(mContext.getString(R.string.chat_notify_self_recording_started));
+                        mLogger.logInfo(mStrings.get(R.string.chat_notify_self_recording_started));
                     else
-                        mLogger.logInfo(mContext.getString(R.string.chat_notify_self_recording_stopped));
+                        mLogger.logInfo(mStrings.get(R.string.chat_notify_self_recording_stopped));
                 } else {
                     Channel selfChannel = self.getChannel();
                     // If in a linked channel OR the same channel as the current user, notify the user about recording
                     Channel userChannel = user.getChannel();
                     if (selfChannel != null && userChannel != null && (selfChannel.getLinks().contains(userChannel) || selfChannel.equals(userChannel))) {
                         if(user.isRecording())
-                            mLogger.logInfo(mContext.getString(R.string.chat_notify_user_recording_started, MessageFormatter.highlightString(user.getName())));
+                            mLogger.logInfo(mStrings.get(R.string.chat_notify_user_recording_started, MessageFormatter.highlightString(user.getName())));
                         else
-                            mLogger.logInfo(mContext.getString(R.string.chat_notify_user_recording_stopped, MessageFormatter.highlightString(user.getName())));
+                            mLogger.logInfo(mStrings.get(R.string.chat_notify_user_recording_stopped, MessageFormatter.highlightString(user.getName())));
                     }
                 }
             }
@@ -348,7 +358,7 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
             if(known == null) {
                 // UserState before its ChannelState: keep the user in a stub that the
                 // ChannelState fills in later, and still apply the rest of this message.
-                Log.w(TAG, "UserState for unknown channel " + msg.getChannelId() + ", using a stub");
+                mLog.warn(TAG, "UserState for unknown channel " + msg.getChannelId() + ", using a stub");
                 known = createStubChannel(msg.getChannelId());
             }
             final Channel channel = known;
@@ -365,24 +375,24 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
             // Notify the user of other users' current channel changes
             if (self != null && sessionChannel != null && old != null && !self.equals(user)) {
                 // TODO add logic for other user moving self
-                String actorString = actor != null ? MessageFormatter.highlightString(actor.getName()) : mContext.getString(R.string.the_server);
+                String actorString = actor != null ? MessageFormatter.highlightString(actor.getName()) : mStrings.get(R.string.the_server);
                 if(!sessionChannel.equals(channel) && sessionChannel.equals(old)) {
                     // User moved out of self's channel
                     if(actor != null && actor.getSession() == user.getSession()) {
                         // By themselves
-                        mLogger.logInfo(mContext.getString(R.string.chat_notify_user_left_channel, MessageFormatter.highlightString(user.getName()), MessageFormatter.highlightString(channel.getName())));
+                        mLogger.logInfo(mStrings.get(R.string.chat_notify_user_left_channel, MessageFormatter.highlightString(user.getName()), MessageFormatter.highlightString(channel.getName())));
                     } else {
                         // By external actor
-                        mLogger.logInfo(mContext.getString(R.string.chat_notify_user_left_channel_by, MessageFormatter.highlightString(user.getName()), MessageFormatter.highlightString(channel.getName()), actorString));
+                        mLogger.logInfo(mStrings.get(R.string.chat_notify_user_left_channel_by, MessageFormatter.highlightString(user.getName()), MessageFormatter.highlightString(channel.getName()), actorString));
                     }
                 } else if(sessionChannel.equals(channel)) {
                     // User moved into self's channel
                     if(actor != null && actor.getSession() == user.getSession()) {
                         // By themselves
-                        mLogger.logInfo(mContext.getString(R.string.chat_notify_user_joined_channel, MessageFormatter.highlightString(user.getName())));
+                        mLogger.logInfo(mStrings.get(R.string.chat_notify_user_joined_channel, MessageFormatter.highlightString(user.getName())));
                     } else {
                         // By external actor
-                        mLogger.logInfo(mContext.getString(R.string.chat_notify_user_joined_channel_by, MessageFormatter.highlightString(user.getName()), MessageFormatter.highlightString(old.getName()), actorString));
+                        mLogger.logInfo(mStrings.get(R.string.chat_notify_user_joined_channel_by, MessageFormatter.highlightString(user.getName()), MessageFormatter.highlightString(old.getName()), actorString));
                     }
                 }
             }
@@ -435,11 +445,11 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
         final String userName = user != null ? user.getName() : "unknown";
         final String actorName = actor != null ? actor.getName() : "unknown";
         if(msg.getSession() == mSession)
-            mLogger.logWarning(mContext.getString(msg.getBan() ? R.string.chat_notify_kick_ban_self : R.string.chat_notify_kick_self, MessageFormatter.highlightString(actorName), reason));
+            mLogger.logWarning(mStrings.get(msg.getBan() ? R.string.chat_notify_kick_ban_self : R.string.chat_notify_kick_self, MessageFormatter.highlightString(actorName), reason));
         else if(actor != null)
-            mLogger.logWarning(mContext.getString(msg.getBan() ? R.string.chat_notify_kick_ban : R.string.chat_notify_kick, MessageFormatter.highlightString(actorName), reason, MessageFormatter.highlightString(userName)));
+            mLogger.logWarning(mStrings.get(msg.getBan() ? R.string.chat_notify_kick_ban : R.string.chat_notify_kick, MessageFormatter.highlightString(actorName), reason, MessageFormatter.highlightString(userName)));
         else
-            mLogger.logInfo(mContext.getString(R.string.chat_notify_disconnected, MessageFormatter.highlightString(userName)));
+            mLogger.logInfo(mStrings.get(R.string.chat_notify_disconnected, MessageFormatter.highlightString(userName)));
 
         if (user != null) {
             user.setChannel(null);
@@ -453,29 +463,29 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
         final String reason;
         switch (msg.getType()) {
             case ChannelName:
-                reason = mContext.getString(R.string.deny_reason_channel_name);
+                reason = mStrings.get(R.string.deny_reason_channel_name);
                 break;
             case TextTooLong:
-                reason = mContext.getString(R.string.deny_reason_text_too_long);
+                reason = mStrings.get(R.string.deny_reason_text_too_long);
                 break;
             case TemporaryChannel:
-                reason = mContext.getString(R.string.deny_reason_no_operation_temp);
+                reason = mStrings.get(R.string.deny_reason_no_operation_temp);
                 break;
             case MissingCertificate:
-                reason = mContext.getString(R.string.deny_reason_no_certificate);
+                reason = mStrings.get(R.string.deny_reason_no_certificate);
                 break;
             case UserName:
-                reason = mContext.getString(R.string.deny_reason_invalid_username);
+                reason = mStrings.get(R.string.deny_reason_invalid_username);
                 break;
             case ChannelFull:
-                reason = mContext.getString(R.string.deny_reason_channel_full);
+                reason = mStrings.get(R.string.deny_reason_channel_full);
                 break;
             case NestingLimit:
-                reason = mContext.getString(R.string.deny_reason_channel_nesting);
+                reason = mStrings.get(R.string.deny_reason_channel_nesting);
                 break;
             default:
-                if(msg.hasReason()) reason = mContext.getString(R.string.deny_reason_other, msg.getReason());
-                else reason = mContext.getString(R.string.perm_denied);
+                if(msg.hasReason()) reason = mStrings.get(R.string.deny_reason_other, msg.getReason());
+                else reason = mStrings.get(R.string.perm_denied);
 
         }
         mObserver.onPermissionDenied(reason);
@@ -495,7 +505,7 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
         List<User> users = new ArrayList<User>(msg.getSessionCount());
         for(int userId : msg.getSessionList()) users.add(mUsers.get(userId));
 
-        String actorName = sender != null ? sender.getName() : mContext.getString(R.string.server);
+        String actorName = sender != null ? sender.getName() : mStrings.get(R.string.server);
 
         Message message = new Message(msg.getActor(), actorName, channels, trees, users, msg.getMessage());
         mObserver.onMessageLogged(message);
