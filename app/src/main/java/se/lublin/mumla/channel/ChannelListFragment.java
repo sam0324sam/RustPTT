@@ -119,6 +119,15 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
         }
 
         @Override
+        public void onChannelPermissionsUpdated(IChannel channel) {
+            // A user row shows its menu only when it has items, and items depend on permissions.
+            if (!isAdded() || mChannelListAdapter == null) {
+                return;
+            }
+            mChannelListAdapter.notifyDataSetChanged();
+        }
+
+        @Override
         public void onChannelAdded(IChannel channel) {
             if (!isAdded() || mChannelListAdapter == null) {
                 return;

@@ -11,6 +11,7 @@ import org.junit.Test;
 import java.lang.reflect.Proxy;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import se.lublin.humla.net.Permissions;
 import se.lublin.mumla.R;
 
 /**
@@ -35,6 +36,34 @@ public class UserMenuTest {
         UserMenu menu = new UserMenu(null, null, null, picked::incrementAndGet);
         assertTrue(menu.onMenuItemClick(item(R.id.context_private_message)));
         assertEquals(1, picked.get());
+    }
+
+    @Test
+    public void ownRowAsNonAdminHasNoMenu() {
+        assertFalse(UserMenu.hasVisibleItems(true, 0));
+        assertFalse(UserMenu.showsPrivateMessage(true));
+    }
+
+    @Test
+    public void otherRowOffersPrivateMessage() {
+        assertTrue(UserMenu.hasVisibleItems(false, 0));
+        assertTrue(UserMenu.showsPrivateMessage(false));
+        assertFalse(UserMenu.showsMove(0, false));
+    }
+
+    @Test
+    public void adminOwnRowStillHasNoItems() {
+        // Move never applies to your own row and private message is hidden there, so even an
+        // admin's own row has no menu.
+        int admin = Permissions.Move | Permissions.MakeChannel;
+        assertFalse(UserMenu.showsMove(admin, true));
+        assertFalse(UserMenu.hasVisibleItems(true, admin));
+    }
+
+    @Test
+    public void adminOtherRowOffersMove() {
+        assertTrue(UserMenu.showsMove(Permissions.Move, false));
+        assertTrue(UserMenu.hasVisibleItems(false, Permissions.Move));
     }
 
     @Test

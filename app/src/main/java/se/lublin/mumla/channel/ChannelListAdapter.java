@@ -237,15 +237,12 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
         } else if (node.isUser()) {
             final IUser user = node.getUser();
             final UserViewHolder uvh = (UserViewHolder) viewHolder;
-            // A tap or D-pad OK opens the same menu as the more button; its "private message"
-            // item makes the user the chat target.
-            uvh.itemView.setOnClickListener(v -> uvh.mMoreButton.performClick());
 
             uvh.mUserName.setText(user.getName());
 
             int selfSession = SessionGateway.of(mService).selfSessionId();
-            int typefaceStyle = (selfSession != -1 && user.getSession() == selfSession)
-                    ? Typeface.BOLD : Typeface.NORMAL;
+            final boolean self = selfSession != -1 && user.getSession() == selfSession;
+            int typefaceStyle = self ? Typeface.BOLD : Typeface.NORMAL;
             applyCachedTypefaceStyle(uvh.mUserName, typefaceStyle);
 
             uvh.mUserTalkHighlight.setImageDrawable(getTalkStateDrawable(user));
@@ -256,10 +253,30 @@ public class ChannelListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
                     uvh.mUserHolder.getPaddingRight(),
                     uvh.mUserHolder.getPaddingBottom());
 
-            uvh.mMoreButton.setOnClickListener(v -> mCallbacks.onUserMore(v, user));
+            IChannel userChannel = user.getChannel();
+            int permissions = userChannel != null
+                    ? SessionGateway.of(mService).effectivePermissions(userChannel) : 0;
+            // Never open an empty menu: a row without items has no more button (so D-pad focus
+            // cannot land on a dead button) and its tap, OK and long press do nothing.
+            final boolean hasMenu = UserMenu.hasVisibleItems(self, permissions);
+            uvh.mMoreButton.setVisibility(hasMenu ? View.VISIBLE : View.INVISIBLE);
+            uvh.mMoreButton.setOnClickListener(v -> {
+                if (hasMenu) {
+                    mCallbacks.onUserMore(v, user);
+                }
+            });
 
+            // A tap, D-pad OK or long press opens the same menu as the more button; its
+            // "private message" item makes the user the chat target.
+            uvh.itemView.setOnClickListener(v -> {
+                if (hasMenu) {
+                    mCallbacks.onUserMore(uvh.mMoreButton, user);
+                }
+            });
             uvh.itemView.setOnLongClickListener(v -> {
-                uvh.mMoreButton.performClick();
+                if (hasMenu) {
+                    mCallbacks.onUserMore(uvh.mMoreButton, user);
+                }
                 return true;
             });
         }

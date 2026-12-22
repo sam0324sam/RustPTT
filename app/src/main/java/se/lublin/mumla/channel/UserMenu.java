@@ -61,8 +61,26 @@ public class UserMenu implements PermissionsPopupMenu.IOnMenuPrepareListener, Po
             return;
         }
         boolean self = mUser.getSession() == selfSession;
-        menu.findItem(R.id.context_private_message).setVisible(!self);
-        menu.findItem(R.id.context_move_user).setVisible(ChannelAdmin.canMoveUser(permissions, self));
+        menu.findItem(R.id.context_private_message).setVisible(showsPrivateMessage(self));
+        menu.findItem(R.id.context_move_user).setVisible(showsMove(permissions, self));
+    }
+
+    /** "Private message" is offered on every row but your own. */
+    static boolean showsPrivateMessage(boolean self) {
+        return !self;
+    }
+
+    /** "Move to channel" needs the Move permission in the user's channel, and never on your own row. */
+    static boolean showsMove(int permissions, boolean self) {
+        return ChannelAdmin.canMoveUser(permissions, self);
+    }
+
+    /**
+     * Whether the menu of a row has any item to show. A row whose menu would be empty gets no menu:
+     * its tap, D-pad OK and long press do nothing and its more button is hidden.
+     */
+    public static boolean hasVisibleItems(boolean self, int permissions) {
+        return showsPrivateMessage(self) || showsMove(permissions, self);
     }
 
     @Override
