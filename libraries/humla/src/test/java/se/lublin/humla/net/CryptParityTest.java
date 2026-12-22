@@ -20,8 +20,8 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The old and new crypt paths on the same packets: the Java OCB in {@link CryptState} (javax
- * AES, the Java UDP path) against the Rust UDP engine that {@link CryptSession} drives.
+ * The old and new crypt paths on the same packets: the Java OCB of the removed Java UDP path
+ * ({@link LegacyCryptState}, javax AES) against the Rust UDP engine that {@link CryptSession} drives.
  *
  * <ul>
  *     <li>TX: the same plaintexts must produce byte-identical datagrams, with the same nonce
@@ -57,8 +57,8 @@ public class CryptParityTest {
         return p;
     }
 
-    private static CryptState javaCrypt(byte[] eiv, byte[] div) throws Exception {
-        CryptState c = new CryptState(false); // javax AES/ECB OCB, the Java UDP path
+    private static LegacyCryptState javaCrypt(byte[] eiv, byte[] div) throws Exception {
+        LegacyCryptState c = new LegacyCryptState(false); // javax AES/ECB OCB, the Java UDP path
         c.setKeys(KEY, eiv, div);
         return c;
     }
@@ -78,8 +78,8 @@ public class CryptParityTest {
             session.syncKeysToEngine();
 
             // --- TX: Rust engine vs Java client, same plaintexts ---
-            CryptState javaClient = javaCrypt(CLIENT_NONCE, SERVER_NONCE);
-            CryptState javaServerRx = javaCrypt(SERVER_NONCE, CLIENT_NONCE);
+            LegacyCryptState javaClient = javaCrypt(CLIENT_NONCE, SERVER_NONCE);
+            LegacyCryptState javaServerRx = javaCrypt(SERVER_NONCE, CLIENT_NONCE);
             SocketAddress engineAddr = null;
             byte[] buf = new byte[2048];
             for (int n = 0; n < 300; n++) { // past one IV byte wrap
@@ -98,20 +98,20 @@ public class CryptParityTest {
                     javaClient.getEncryptIV(), session.applyCryptSetup(true, null, null, null));
 
             // --- RX: one server sender, lost / late / replay / resync ---
-            CryptState serverTx = javaCrypt(SERVER_NONCE, CLIENT_NONCE);
+            LegacyCryptState serverTx = javaCrypt(SERVER_NONCE, CLIENT_NONCE);
             List<byte[]> sealed = new ArrayList<>();
             for (int n = 0; n < 12; n++) {
                 byte[] plain = ping(100 + n);
                 sealed.add(serverTx.encrypt(plain, plain.length));
             }
-            CryptState javaRx = javaCrypt(CLIENT_NONCE, SERVER_NONCE);
+            LegacyCryptState javaRx = javaCrypt(CLIENT_NONCE, SERVER_NONCE);
             int[] order = {0, 1, 3, 2, 2, 4, 7, 5, 5, 8, 6, 9, 11}; // 10 never arrives (lost)
             for (int idx : order) {
                 deliver(server, engineAddr, engine, javaRx, sealed.get(idx), "packet " + idx);
             }
 
             // Server-nonce resync: the server restarts its TX IV, the client takes it as decrypt IV.
-            CryptState serverTx2 = javaCrypt(SERVER_NONCE_2, CLIENT_NONCE);
+            LegacyCryptState serverTx2 = javaCrypt(SERVER_NONCE_2, CLIENT_NONCE);
             session.applyCryptSetup(true, null, null, SERVER_NONCE_2);
             javaRx.setDecryptIV(SERVER_NONCE_2);
             deliver(server, engineAddr, engine, javaRx, sealed.get(10), "old-IV packet after resync");
@@ -141,7 +141,7 @@ public class CryptParityTest {
 
     /** Sends one datagram to the engine and checks it does what the Java receiver does with it. */
     private static void deliver(DatagramSocket server, SocketAddress engineAddr, long engine,
-                                CryptState javaRx, byte[] packet, String what) throws Exception {
+                                LegacyCryptState javaRx, byte[] packet, String what) throws Exception {
         byte[] javaPlain = new byte[packet.length];
         int javaLen = javaRx.decryptInto(packet, packet.length, javaPlain);
         server.send(new DatagramPacket(packet, packet.length, engineAddr));

@@ -21,10 +21,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.security.InvalidKeyException;
 
-import javax.crypto.BadPaddingException;
-import javax.crypto.IllegalBlockSizeException;
-import javax.crypto.ShortBufferException;
-
 import se.lublin.humla.audio.UdpEngineNative;
 
 /**
@@ -35,9 +31,9 @@ import se.lublin.humla.audio.UdpEngineNative;
  *     <li>the key and nonces from CryptSetup, and the counters (held in {@link CryptState});</li>
  *     <li>the link to the native UDP engine that shares them.</li>
  * </ul>
- * While the engine runs, Rust encrypts and decrypts and owns the live nonces: this class
- * installs the keys there once and forwards every later change. Without an engine, the Java
- * cipher in CryptState does the work.
+ * The cipher runs only in the Rust UDP engine, which owns the live nonces while it runs. This
+ * class installs the keys there once and forwards every later change. Without the engine there
+ * is no UDP voice: HumlaUDP reports it and the connection uses the TCP tunnel.
  *
  * <p>Everything that used to touch the crypt state from several places goes through here:
  * <ul>
@@ -206,7 +202,7 @@ public final class CryptSession {
             return null;
         } else if (serverNonce != null) {
             if (serverNonce.length == AES_BLOCK_SIZE) {
-                // Java copy stays current for the fallback path and the resync statistics.
+                // Java copy stays current for the resync statistics and a later full sync.
                 mState.setDecryptIV(serverNonce);
                 if (!udpStarted) {
                     Log.i(TAG, "server nonce resync: java");
@@ -215,7 +211,7 @@ public final class CryptSession {
                 } else {
                     // Engine has no keys yet; the Java IVs are the right values to push.
                     syncKeysToEngine();
-                    // Without a native handle Java did the encrypting; the label must say so.
+                    // Without a native handle there is no engine to update; the label must say so.
                     Log.i(TAG, hasEngine()
                             ? "server nonce resync: full-sync fallback"
                             : "server nonce resync: java");
@@ -234,41 +230,11 @@ public final class CryptSession {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Java UDP path and statistics (delegated to CryptState, unchanged)
+    // Statistics (delegated to CryptState, unchanged)
     // ---------------------------------------------------------------------------------------
 
     public boolean isValid() {
         return mState.isValid();
-    }
-
-    boolean isNativeSupported() {
-        return mState.isNativeSupported();
-    }
-
-    int decryptInto(byte[] source, int length, byte[] dst)
-            throws BadPaddingException, IllegalBlockSizeException, ShortBufferException {
-        return mState.decryptInto(source, length, dst);
-    }
-
-    int encryptInto(byte[] source, int length, byte[] dst)
-            throws BadPaddingException, IllegalBlockSizeException, ShortBufferException {
-        return mState.encryptInto(source, length, dst);
-    }
-
-    void recordDecryptError() {
-        mState.recordDecryptError();
-    }
-
-    long getLastGoodElapsed() {
-        return mState.getLastGoodElapsed();
-    }
-
-    long getLastRequestElapsed() {
-        return mState.getLastRequestElapsed();
-    }
-
-    void resetLastRequestTime() {
-        mState.resetLastRequestTime();
     }
 
     public long getGood() {

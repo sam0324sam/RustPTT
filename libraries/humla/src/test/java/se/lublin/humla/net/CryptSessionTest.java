@@ -61,12 +61,12 @@ public class CryptSessionTest {
 
     /** Verbatim copy of CryptSetupHandler.apply and HumlaUDP's sync methods before the move. */
     private static final class Legacy {
-        final CryptState crypt;
+        final LegacyCryptState crypt;
         final FakeEngine engine;
         volatile long mNativeUdpHandle;
         private final long[] mNativeStatsScratch = new long[5];
 
-        Legacy(CryptState crypt, FakeEngine engine) {
+        Legacy(LegacyCryptState crypt, FakeEngine engine) {
             this.crypt = crypt;
             this.engine = engine;
         }
@@ -255,8 +255,8 @@ public class CryptSessionTest {
             e.encryptIv = engineIv;
             e.stats = new long[]{11, 2, 3, 4, 5};
         }
-        CryptState oldState = new CryptState(false);
-        CryptState newState = new CryptState(false);
+        LegacyCryptState oldState = new LegacyCryptState(false);
+        CryptState newState = new CryptState();
         Legacy legacy = new Legacy(oldState, oldEngine);
         CryptSession session = new CryptSession(newState, newEngine);
 
@@ -278,7 +278,7 @@ public class CryptSessionTest {
     }
 
     private CryptSession keyedSession(FakeEngine engine) throws Exception {
-        CryptSession session = new CryptSession(new CryptState(false), engine);
+        CryptSession session = new CryptSession(new CryptState(), engine);
         assertNull(session.applyCryptSetup(true, key, cn, sn));
         session.attachEngine(1L);
         session.syncKeysToEngine();
@@ -289,7 +289,7 @@ public class CryptSessionTest {
     @Test
     public void fullSetupSyncsTheRunningEngine() throws Exception {
         FakeEngine engine = new FakeEngine();
-        CryptSession session = new CryptSession(new CryptState(false), engine);
+        CryptSession session = new CryptSession(new CryptState(), engine);
         session.attachEngine(3L);
 
         assertNull(session.applyCryptSetup(true, key, cn, sn));

@@ -8,12 +8,12 @@ import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 
-import se.lublin.humla.net.CryptState;
+import se.lublin.humla.net.LegacyCryptState;
 import se.lublin.humla.net.OcbAes128Core;
 import se.lublin.humla.net.OcbAes128Native;
 
 /**
- * Unit tests for {@link CryptState} OCB-AES128 encryption, decryption,
+ * Unit tests for {@link LegacyCryptState} OCB-AES128 encryption, decryption,
  * Rust fast-JNI equivalence with Java JCA and {@link OcbAes128Core},
  * out-of-order replay detection, unsigned-byte loss accounting, resync, and TX/RX concurrency.
  */
@@ -41,7 +41,7 @@ public class CryptStateTest extends TestCase {
         return out;
     }
 
-    private static void initPair(CryptState client, CryptState server, byte[] key, byte[] clientNonce, byte[] serverNonce) throws Exception {
+    private static void initPair(LegacyCryptState client, LegacyCryptState server, byte[] key, byte[] clientNonce, byte[] serverNonce) throws Exception {
         client.setKeys(key, clientNonce, serverNonce);
         server.setKeys(key, serverNonce, clientNonce);
     }
@@ -66,10 +66,10 @@ public class CryptStateTest extends TestCase {
         }
         assertTrue("Expected OcbAes128Native to load when java.library.path contains native library",
                 OcbAes128Native.isAvailable());
-        CryptState cs = new CryptState(true);
+        LegacyCryptState cs = new LegacyCryptState(true);
         try {
             cs.setKeys(makeBytes(16, 501), makeBytes(16, 502), makeBytes(16, 503));
-            assertTrue("CryptState should enable native Rust backend", cs.isNativeEnabled());
+            assertTrue("LegacyCryptState should enable native Rust backend", cs.isNativeEnabled());
         } finally {
             cs.close();
         }
@@ -84,8 +84,8 @@ public class CryptStateTest extends TestCase {
         nonce[0] = (byte) 0xFE;
         nonce[15] = (byte) 0x81;
 
-        CryptState javaState = new CryptState(false);
-        CryptState rustState = new CryptState(true);
+        LegacyCryptState javaState = new LegacyCryptState(false);
+        LegacyCryptState rustState = new LegacyCryptState(true);
         javaState.setKeys(key, nonce, nonce);
         rustState.setKeys(key, nonce, nonce);
 
@@ -102,20 +102,20 @@ public class CryptStateTest extends TestCase {
                 int[] refEncOut = OcbAes128Core.ocbEncrypt(
                         toUnsignedInts(key), toUnsignedInts(nonce), toUnsignedInts(plain));
                 byte[] refCipher = toByteSlice(refEncOut, 0, len);
-                byte[] refTag = toByteSlice(refEncOut, len, CryptState.AES_BLOCK_SIZE);
+                byte[] refTag = toByteSlice(refEncOut, len, LegacyCryptState.AES_BLOCK_SIZE);
 
-                // 2. Java JCA CryptState
+                // 2. Java JCA LegacyCryptState
                 byte[] javaCipher = new byte[len];
-                byte[] javaTag = new byte[CryptState.AES_BLOCK_SIZE];
+                byte[] javaTag = new byte[LegacyCryptState.AES_BLOCK_SIZE];
                 javaState.ocbEncrypt(plain, javaCipher, len, nonce, javaTag);
                 assertTrue("JCA cipher mismatch vs OcbAes128Core at len=" + len,
                         Arrays.equals(refCipher, javaCipher));
                 assertTrue("JCA tag mismatch vs OcbAes128Core at len=" + len,
                         Arrays.equals(refTag, javaTag));
 
-                // 3. Rust fast-JNI CryptState (or fallback if native not present)
+                // 3. Rust fast-JNI LegacyCryptState (or fallback if native not present)
                 byte[] rustCipher = new byte[len];
-                byte[] rustTag = new byte[CryptState.AES_BLOCK_SIZE];
+                byte[] rustTag = new byte[LegacyCryptState.AES_BLOCK_SIZE];
                 rustState.ocbEncrypt(plain, rustCipher, len, nonce, rustTag);
                 assertTrue("Rust cipher mismatch vs OcbAes128Core at len=" + len,
                         Arrays.equals(refCipher, rustCipher));
@@ -126,18 +126,18 @@ public class CryptStateTest extends TestCase {
                 int[] refDecOut = OcbAes128Core.ocbDecrypt(
                         toUnsignedInts(key), toUnsignedInts(nonce), toUnsignedInts(refCipher));
                 byte[] refPlain = toByteSlice(refDecOut, 0, len);
-                byte[] refDecTag = toByteSlice(refDecOut, len, CryptState.AES_BLOCK_SIZE);
+                byte[] refDecTag = toByteSlice(refDecOut, len, LegacyCryptState.AES_BLOCK_SIZE);
                 assertTrue(Arrays.equals(plain, refPlain));
                 assertTrue(Arrays.equals(refTag, refDecTag));
 
                 byte[] javaPlain = new byte[len];
-                byte[] javaDecTag = new byte[CryptState.AES_BLOCK_SIZE];
+                byte[] javaDecTag = new byte[LegacyCryptState.AES_BLOCK_SIZE];
                 javaState.ocbDecrypt(refCipher, javaPlain, nonce, javaDecTag);
                 assertTrue(Arrays.equals(plain, javaPlain));
                 assertTrue(Arrays.equals(refTag, javaDecTag));
 
                 byte[] rustPlain = new byte[len];
-                byte[] rustDecTag = new byte[CryptState.AES_BLOCK_SIZE];
+                byte[] rustDecTag = new byte[LegacyCryptState.AES_BLOCK_SIZE];
                 rustState.ocbDecrypt(refCipher, rustPlain, nonce, rustDecTag);
                 assertTrue(Arrays.equals(plain, rustPlain));
                 assertTrue(Arrays.equals(refTag, rustDecTag));
@@ -146,10 +146,10 @@ public class CryptStateTest extends TestCase {
             // 5. Full packet-level Rust <-> Java cross-decryption
             byte[] cNonce = makeBytes(16, 710);
             byte[] sNonce = makeBytes(16, 711);
-            CryptState rustClient = new CryptState(true);
-            CryptState javaServer = new CryptState(false);
-            CryptState javaClient = new CryptState(false);
-            CryptState rustServer = new CryptState(true);
+            LegacyCryptState rustClient = new LegacyCryptState(true);
+            LegacyCryptState javaServer = new LegacyCryptState(false);
+            LegacyCryptState javaClient = new LegacyCryptState(false);
+            LegacyCryptState rustServer = new LegacyCryptState(true);
             initPair(rustClient, javaServer, key, cNonce, sNonce);
             initPair(javaClient, rustServer, key, cNonce, sNonce);
             try {
@@ -178,8 +178,8 @@ public class CryptStateTest extends TestCase {
     }
 
     public void testRekeyAndCloseLifecycle() throws Exception {
-        CryptState client = new CryptState(true);
-        CryptState server = new CryptState(true);
+        LegacyCryptState client = new LegacyCryptState(true);
+        LegacyCryptState server = new LegacyCryptState(true);
         byte[] k1 = makeBytes(16, 1101);
         byte[] k2 = makeBytes(16, 1102);
         byte[] ivA = makeBytes(16, 1103);
@@ -229,12 +229,12 @@ public class CryptStateTest extends TestCase {
         for (int payloadLen : new int[] {128, 512}) {
             byte[] plain = makeBytes(payloadLen, 1300 + payloadLen);
 
-            CryptState javaTx = new CryptState(false);
-            CryptState javaRx = new CryptState(false);
+            LegacyCryptState javaTx = new LegacyCryptState(false);
+            LegacyCryptState javaRx = new LegacyCryptState(false);
             initPair(javaTx, javaRx, key, cNonce, sNonce);
 
-            CryptState rustTx = new CryptState(true);
-            CryptState rustRx = new CryptState(true);
+            LegacyCryptState rustTx = new LegacyCryptState(true);
+            LegacyCryptState rustRx = new LegacyCryptState(true);
             initPair(rustTx, rustRx, key, cNonce, sNonce);
 
             try {
@@ -287,8 +287,8 @@ public class CryptStateTest extends TestCase {
     }
 
     public void testEncryptDecryptRoundTripVariousLengths() throws Exception {
-        CryptState client = new CryptState();
-        CryptState server = new CryptState();
+        LegacyCryptState client = new LegacyCryptState();
+        LegacyCryptState server = new LegacyCryptState();
         initPair(client, server, makeBytes(16, 1), makeBytes(16, 2), makeBytes(16, 3));
 
         int[] lengths = {0, 1, 5, 15, 16, 17, 31, 32, 33, 64, 128, 512};
@@ -315,8 +315,8 @@ public class CryptStateTest extends TestCase {
      * falsely dropped as replays.
      */
     public void testOutOfOrderNotBlockedByEncryptIVCollision() throws Exception {
-        CryptState sender = new CryptState();
-        CryptState receiver = new CryptState();
+        LegacyCryptState sender = new LegacyCryptState();
+        LegacyCryptState receiver = new LegacyCryptState();
 
         byte[] key = makeBytes(16, 42);
         byte[] senderIv = new byte[16];
@@ -366,8 +366,8 @@ public class CryptStateTest extends TestCase {
      * lost packet calculation must mask (mDecryptIV[0] & 0xFF) instead of sign-extending and adding +256.
      */
     public void testPacketLossHighByteUnsignedAccounting() throws Exception {
-        CryptState sender = new CryptState();
-        CryptState receiver = new CryptState();
+        LegacyCryptState sender = new LegacyCryptState();
+        LegacyCryptState receiver = new LegacyCryptState();
 
         byte[] key = makeBytes(16, 77);
         byte[] iv = new byte[16];
@@ -395,8 +395,8 @@ public class CryptStateTest extends TestCase {
      * Verifies lost-packet accounting across 0xFF -> 0x00 IV wraparound.
      */
     public void testPacketLossWraparoundAccounting() throws Exception {
-        CryptState sender = new CryptState();
-        CryptState receiver = new CryptState();
+        LegacyCryptState sender = new LegacyCryptState();
+        LegacyCryptState receiver = new LegacyCryptState();
 
         byte[] key = makeBytes(16, 88);
         byte[] iv = new byte[16];
@@ -424,8 +424,8 @@ public class CryptStateTest extends TestCase {
      * Verifies setDecryptIV() thread-safely resynchronizes IV and increments resync counter.
      */
     public void testSetDecryptIVResync() throws Exception {
-        CryptState sender = new CryptState();
-        CryptState receiver = new CryptState();
+        LegacyCryptState sender = new LegacyCryptState();
+        LegacyCryptState receiver = new LegacyCryptState();
 
         byte[] key = makeBytes(16, 99);
         byte[] initialIv = makeBytes(16, 100);
@@ -451,8 +451,8 @@ public class CryptStateTest extends TestCase {
     }
 
     public void testTamperedPacketIncrementsDecryptErrorsAndRestoresIV() throws Exception {
-        CryptState sender = new CryptState();
-        CryptState receiver = new CryptState();
+        LegacyCryptState sender = new LegacyCryptState();
+        LegacyCryptState receiver = new LegacyCryptState();
         initPair(sender, receiver, makeBytes(16, 11), makeBytes(16, 12), makeBytes(16, 13));
 
         byte[] origIv = receiver.getDecryptIV();
@@ -468,8 +468,8 @@ public class CryptStateTest extends TestCase {
      * Verifies TX encrypt and RX decrypt run concurrently on separate locks/ciphers without errors.
      */
     public void testConcurrentEncryptDecrypt() throws Exception {
-        final CryptState nodeA = new CryptState();
-        final CryptState nodeB = new CryptState();
+        final LegacyCryptState nodeA = new LegacyCryptState();
+        final LegacyCryptState nodeB = new LegacyCryptState();
         initPair(nodeA, nodeB, makeBytes(16, 55), makeBytes(16, 56), makeBytes(16, 57));
 
         final int iterations = 300;
