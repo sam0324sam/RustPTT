@@ -65,7 +65,6 @@
 它以純 Rust 重寫，衍生自 [Mumble](https://github.com/mumble-voip/mumble)，只實作 RustPTT 用到的部分：TLS 控制通道、OCB2 加密 UDP 語音、UDP 不通時改走 TCP。
 協定定義 [`proto/Mumble.proto`](../proto/Mumble.proto) 是 client 與 server 共用的唯一一份；
 封包格式、訊息編號與雙方共同遵守的時間常數在共用 crate [`rust/rustptt-wire`](../rust/rustptt-wire)。
-早期的 C++ 衍生版保留在已封存的 [RustPTT-Server](https://github.com/sam0324sam/RustPTT-Server) 儲存庫，不再維護。
 
 ### 和原版 Mumble Server 的差別
 

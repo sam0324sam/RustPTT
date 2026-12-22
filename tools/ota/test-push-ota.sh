@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tests push-ota.sh against the real rustptt-ota-receive from the RustPTT-Server repo, inside a
+# Tests push-ota.sh against the real rustptt-ota-receive (rust/rustptt-server/deploy/ota), inside a
 # throwaway debian:trixie container (nothing on this PC is touched):
-#   bash tools/ota/test-push-ota.sh [path/to/RustPTT-Server/rust/rustptt-server/deploy/ota]
+#   bash tools/ota/test-push-ota.sh [path/to/deploy/ota]
 # The receiver directory can also come from RUSTPTT_OTA_DEPLOY_DIR.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)
-recv_dir=${1:-${RUSTPTT_OTA_DEPLOY_DIR:-$here/../../../RustPTT-Server/rust/rustptt-server/deploy/ota}}
+recv_dir=${1:-${RUSTPTT_OTA_DEPLOY_DIR:-$here/../../rust/rustptt-server/deploy/ota}}
 [ -f "$recv_dir/rustptt-ota-receive" ] || { echo "rustptt-ota-receive not found in $recv_dir" >&2; exit 2; }
 winpath() { (cd "$1" && (pwd -W 2>/dev/null || pwd)); }
 
