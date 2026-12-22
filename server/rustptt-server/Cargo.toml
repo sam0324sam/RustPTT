@@ -48,6 +48,8 @@ prost-build = "0.13"
 protox = "0.7"
 
 [dev-dependencies]
+# The Android client's connection core, driven against this server in tests/client_link.rs.
+rustptt-link = { path = "../../client/native/rustptt-link" }
 tempfile = "3"
 
 # Build dependencies like release in debug/test builds: tract (DPDFNet) is unusably slow
