@@ -72,10 +72,14 @@ public class AudioOutput implements Runnable {
     private final long[] mRxStatsScratch = new long[3];
 
     /**
-     * How long a primed output (see {@link #primeForPermitTone()}) keeps its track playing
-     * while it waits for the permit tone; the mic normally starts within ~10 ms.
+     * How long a primed output (see {@link #primeForPermitTone}) keeps its track playing while
+     * the permit tone waits for the mic and the server's GRANTED. Covers the client's 2 s floor
+     * answer timeout: a grant over a slow link (300+ ms) must not find the speaker path in
+     * standby, whose restart costs ~70-100 ms on the G393. Cut short by {@link #endPermitPrime}.
      */
-    private static final long PRIME_HOLD_NANOS = 150_000_000L;
+    private static final long PERMIT_PRIME_HOLD_NANOS = 2_500_000_000L;
+    /** What a prime keeps after {@link #endPermitPrime}: room for the tone about to be queued. */
+    private static final long PRIME_TAIL_NANOS = 150_000_000L;
     /** Silent frames written to a stopped track to make it re-create itself; see refreshIdleTrack. */
     private static final int TRACK_REFRESH_FRAMES = 48;
     private volatile long mPrimeUntilNanos = 0L;
@@ -683,15 +687,26 @@ public class AudioOutput implements Runnable {
 
     /**
      * Starts the idle AudioTrack (without audio) so the output HAL powers up now, ahead of the
-     * mic, and keeps it playing for {@link #PRIME_HOLD_NANOS} while the permit tone is queued.
-     * Only the native-mixer AudioTrack path supports this.
+     * mic, and keeps it playing for up to {@link #PERMIT_PRIME_HOLD_NANOS} while the permit tone
+     * waits (mic, floor). Only the native-mixer AudioTrack path supports this.
      *
      * @param onPrimed runs on the playback thread once the track is playing (not if this
-     *                 returns false)
+     *                 returns false); null if the caller needs no callback
      * @return false if there is nothing to prime (AAudio output, no native mixer)
      */
     public boolean primeForPermitTone(Runnable onPrimed) {
-        return prime(onPrimed, PRIME_HOLD_NANOS);
+        return prime(onPrimed, PERMIT_PRIME_HOLD_NANOS);
+    }
+
+    /**
+     * The permit tone was released (queued next) or dropped: the prime keeps only a short tail,
+     * so the track never plays empty through the spurt, and stops as usual once idle.
+     */
+    public void endPermitPrime() {
+        long tail = System.nanoTime() + PRIME_TAIL_NANOS;
+        if (mPrimeUntilNanos > tail) {
+            mPrimeUntilNanos = tail;
+        }
     }
 
     /**

@@ -770,6 +770,9 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             synchronized (mToneDeferLock) {
                 mPermitHold.arm(false);
             }
+            // Keep the speaker path up until the grant: a key pre-warm alone lapses after
+            // 150 ms, and a later grant would pay the HAL's standby exit before the beep.
+            mOutput.primeForPermitTone(null);
             mEncodeListener.onPttMicReady(now);
             return ARM_GATED | ARM_NATIVE_TONE | ARM_MIC_READY;
         }
@@ -803,6 +806,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         synchronized (mToneDeferLock) {
             release = mPermitHold.onGranted();
         }
+        mOutput.endPermitPrime();
         if (release == PermitToneHold.Release.PLAY) {
             playPermitTone();
         }
@@ -826,6 +830,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             }
             mPermitHold.cancel();
         }
+        mOutput.endPermitPrime();
         // The beep never played; end the deferral so the caller's error tone can.
         releaseDeferredTone();
         Log.w("MumlaPttDiag", "mic delivered no frame within "
@@ -849,6 +854,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 ((ToggleInputMode) mInputMode).setArmed(false);
             }
         }
+        mOutput.endPermitPrime();
         PttTxPress press = mPress;
         if (press != null) {
             press.onRelease(System.nanoTime());
