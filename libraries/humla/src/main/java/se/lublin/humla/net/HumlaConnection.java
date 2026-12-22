@@ -1197,6 +1197,10 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             return;
         }
         int dataType = udpMessageTypeOrdinal(data[0]);
+        if (dataType == UDP_TYPE_FLOOR) {
+            onFloorDatagram(data, length);
+            return;
+        }
         if (dataType < 0 || dataType >= UDP_MESSAGE_TYPES.length) return; // Discard invalid data types
         HumlaUDPMessageType udpDataType = UDP_MESSAGE_TYPES[dataType];
 
@@ -1229,6 +1233,59 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             Mumble.CryptSetup.Builder csb = Mumble.CryptSetup.newBuilder();
             tcp.sendMessage(csb.build(), HumlaTCPMessageType.CryptSetup);
         }
+    }
+
+    /**
+     * UDP header type of a RustPTT floor message: header byte {@code 5 << 5}, then the
+     * RustpttFloor protobuf bytes (the body of TCP type 103), in the UDP crypto like voice. The
+     * server sends each floor message on TCP and, when UDP works, on UDP too; the app drops the
+     * second copy (request_id, seq).
+     */
+    public static final int UDP_TYPE_FLOOR = 5;
+
+    /**
+     * A floor message that came over UDP (the UDP thread; {@code data} is a reused buffer):
+     * parsed here, then handed to the TCP message handlers on the main thread, exactly as its
+     * TCP copy would be.
+     */
+    private void onFloorDatagram(byte[] data, int length) {
+        final Mumble.RustpttFloor msg;
+        try {
+            msg = Mumble.RustpttFloor.parseFrom(com.google.protobuf.CodedInputStream.newInstance(data, 1, length - 1));
+        } catch (IOException e) {
+            Log.w(TAG, "Undecodable UDP floor message ignored");
+            return;
+        }
+        mMainHandler.post(() -> {
+            for (HumlaTCPMessageListener handler : mTCPHandlers) {
+                broadcastTCPMessage(handler, msg, HumlaTCPMessageType.RustpttFloor);
+            }
+        });
+    }
+
+    /**
+     * Sends {@code msg} once over UDP (type {@link #UDP_TYPE_FLOOR}), whatever the voice path:
+     * the copy is cheap, and a blocked UDP just loses it while the TCP copy still goes through.
+     *
+     * @return false when there is no UDP engine (TCP only) or no valid crypt
+     */
+    public boolean sendFloorDatagram(Mumble.RustpttFloor msg) {
+        HumlaUDP udp = mUDP;
+        if (!mConnected || udp == null || !udp.isRunning() || !mCryptState.isValid()) {
+            return false;
+        }
+        byte[] packet = new byte[1 + msg.getSerializedSize()];
+        packet[0] = (byte) (UDP_TYPE_FLOOR << 5);
+        try {
+            com.google.protobuf.CodedOutputStream out =
+                    com.google.protobuf.CodedOutputStream.newInstance(packet, 1, packet.length - 1);
+            msg.writeTo(out);
+            out.checkNoSpaceLeft();
+        } catch (IOException e) {
+            return false;
+        }
+        udp.sendMessage(packet, packet.length);
+        return true;
     }
 
     /** The {@link HumlaUDPMessageType} ordinal held in the top 3 bits of a voice/ping header byte. */

@@ -109,6 +109,12 @@ final class PttController {
     /** PTT thread: the current press (the server judges every press), or null before the first. */
     private FloorPress mFloorPress;
     private int mFloorRequestSeq = 0;
+    /** PTT thread: drops the second (TCP or UDP) copy of every floor message. */
+    private final FloorDedupe mFloorDedupe = new FloorDedupe();
+    /** While a REQUEST waits for its answer, its UDP copy is sent again this often. */
+    static final long REQUEST_UDP_REPEAT_MS = 300L;
+    /** A RELEASE's UDP copy goes out twice: at once and this much later. */
+    static final long RELEASE_UDP_REPEAT_MS = 100L;
     /** PTT thread: {@link HumlaService#armPttCapture} result of the current press. */
     private int mFloorArm = 0;
 
@@ -485,12 +491,63 @@ final class PttController {
         }
     };
 
+    /**
+     * Sends a REQUEST or RELEASE on TCP and, whenever the UDP engine exists, on UDP too (one lost
+     * TCP segment costs an RTO and blocks every floor message behind it; a blocked UDP just loses
+     * its copy). A REQUEST's UDP copy is repeated every {@link #REQUEST_UDP_REPEAT_MS} until it is
+     * answered, the key goes up or the answer timeout; a RELEASE's goes out twice. The server
+     * answers a repeated request_id with the same answer and never re-arbitrates it.
+     */
     private void sendFloor(Mumble.RustpttFloor.Kind kind, int requestId) {
-        boolean sent = s.sendRustpttFloor(Mumble.RustpttFloor.newBuilder()
-                .setKind(kind).setRequestId(requestId).build());
+        Mumble.RustpttFloor msg = Mumble.RustpttFloor.newBuilder()
+                .setKind(kind).setRequestId(requestId).build();
+        boolean sent = s.sendRustpttFloor(msg);
         if (!sent) {
             Log.w(TAG, "PTT floor " + kind + " " + requestId + " not sent: not synchronized");
+            return;
         }
+        s.sendRustpttFloorDatagram(msg);
+        Handler h = mPttHandler;
+        if (h == null) {
+            return;
+        }
+        if (kind == Mumble.RustpttFloor.Kind.RELEASE) {
+            h.postDelayed(() -> s.sendRustpttFloorDatagram(msg), RELEASE_UDP_REPEAT_MS);
+        } else if (kind == Mumble.RustpttFloor.Kind.REQUEST) {
+            h.postDelayed(new RequestRepeat(msg, SystemClock.elapsedRealtime()), REQUEST_UDP_REPEAT_MS);
+        }
+    }
+
+    /** The UDP copy of a REQUEST, again, while that press still waits for its answer. */
+    private final class RequestRepeat implements Runnable {
+        private final Mumble.RustpttFloor mMsg;
+        private final long mSentMs;
+
+        RequestRepeat(Mumble.RustpttFloor msg, long sentMs) {
+            mMsg = msg;
+            mSentMs = sentMs;
+        }
+
+        @Override
+        public void run() {
+            FloorPress press = mFloorPress;
+            long now = SystemClock.elapsedRealtime();
+            if (press == null || press.requestId() != mMsg.getRequestId()
+                    || press.state() != FloorPress.State.REQUESTED || press.isKeyUp()
+                    || now - mSentMs >= FloorPress.ANSWER_TIMEOUT_MS) {
+                return;
+            }
+            s.sendRustpttFloorDatagram(mMsg);
+            Handler h = mPttHandler;
+            if (h != null) {
+                h.postDelayed(this, REQUEST_UDP_REPEAT_MS);
+            }
+        }
+    }
+
+    /** A new connection: the server may have restarted, and its floor seq with it (PTT thread). */
+    void onConnectionReset() {
+        mFloorDedupe.onConnectionReset();
     }
 
     /** A RustpttFloor from the server (main thread). */
@@ -499,14 +556,39 @@ final class PttController {
             FloorPress press = mFloorPress;
             switch (msg.getKind()) {
                 case GRANTED:
+                case DENIED:
+                    if (!mFloorDedupe.firstAnswer(msg.getRequestId())) {
+                        // The other path's copy of an answer already handled: never a second
+                        // beep, busy tone or RELEASE.
+                        Log.d(TAG, "PTT floor: repeated " + msg.getKind() + " for request "
+                                + msg.getRequestId() + " ignored");
+                        return;
+                    }
+                    break;
+                case TAKEN:
+                case IDLE:
+                case REVOKED:
+                    if (!mFloorDedupe.newerState(msg.getChannelId(), msg.hasSeq(), msg.getSeq())) {
+                        Log.d(TAG, "PTT floor: " + msg.getKind() + " seq " + msg.getSeq()
+                                + " is not newer; ignored");
+                        return;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            switch (msg.getKind()) {
+                case GRANTED:
+                    mFloorDedupe.noteGranted(msg.getChannelId(), msg.hasSeq(), msg.getSeq());
                     if (press != null
                             && press.onGranted(msg.getRequestId(), SystemClock.elapsedRealtime())) {
                         break;
                     }
                     if (press == null || !press.wantsFloor()) {
-                        // A late GRANTED nobody wants (its press ended at no-answer, or TCP
-                        // delivered a stalled REQUEST after the network came back). The server
-                        // releases by session, which is safe here: no REQUEST of ours is pending.
+                        // A first GRANTED nobody wants (its press ended at no-answer, or TCP
+                        // delivered a stalled REQUEST after the network came back; repeated copies
+                        // never get here). The RELEASE names this request_id, so the server frees
+                        // only this grant, never a newer one.
                         Log.w(TAG, "PTT floor: GRANTED for request " + msg.getRequestId()
                                 + " that no press wants; releasing it");
                         sendFloor(Mumble.RustpttFloor.Kind.RELEASE, msg.getRequestId());

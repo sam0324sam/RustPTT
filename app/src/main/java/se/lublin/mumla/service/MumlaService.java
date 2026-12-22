@@ -802,6 +802,7 @@ public class MumlaService extends HumlaService implements
     @Override
     public void onConnectionDisconnected(HumlaException e) {
         mPtt.runOnPtt(mPtt::stopTalkingAndCleanup);
+        mPtt.runOnPtt(mPtt::onConnectionReset);
         super.onConnectionDisconnected(e);
         AppUpdaterManager.onDisconnected();
         logUploader().onDisconnected();
@@ -949,6 +950,11 @@ public class MumlaService extends HumlaService implements
     /** Sends a floor message (REQUEST, RELEASE) to the server; false when not synchronized. */
     public boolean sendRustpttFloor(Mumble.RustpttFloor msg) {
         return getRustpttLink().send(msg, HumlaTCPMessageType.RustpttFloor);
+    }
+
+    /** The UDP copy of a floor message; false without a synchronized connection or UDP engine. */
+    public boolean sendRustpttFloorDatagram(Mumble.RustpttFloor msg) {
+        return getRustpttLink().sendFloorDatagram(msg);
     }
 
     /** Sends a location message (subscribe, locate-now) to the server; false when not synchronized. */

@@ -109,6 +109,7 @@ RustPTT 是開源 Android 語音 App [Mumla](https://gitlab.com/quite/mumla) 的
   * 修復對講機頻繁按壓 PTT 時的 **ALSA 錄音裝置忙碌死鎖（capture busy deadlock）**。
 * **搶 MIC 排他機制（Exclusive Floor Control）＋ BCLO 防衝突**：
   * 當頻道內已有隊友正在發話時，其他人按下 PTT 會被自動阻擋並播放「頻道忙碌拒絕音（Bonk）」，避免多人同時疊音聽不清楚。
+  * 伺服器是唯一裁判（RustpttFloor，TCP 103）。每則發話權訊息同時走 TCP 與加密 UDP（UDP 類型 5，內容是同一份 protobuf）：遺失一個 TCP 封包要等約 1.6 秒重傳，而 UDP 副本不會被卡住。REQUEST 在等待回覆期間每 300 ms 重送一次 UDP 副本，RELEASE 的 UDP 副本送兩次。重複的回覆以 request_id 去重，TAKEN／IDLE／REVOKED 則以每頻道遞增的 seq 去重，所以重複副本不會造成第二聲嗶聲、忙碌音或誤送 RELEASE。
 * **TOT（Time-Out Timer）60 秒發話超時保護**：
   * 單次連續發話達 60 秒前發出警示音並自動切斷發射，防止誤壓 PTT 導致整組頻道被長時間鎖死。
 

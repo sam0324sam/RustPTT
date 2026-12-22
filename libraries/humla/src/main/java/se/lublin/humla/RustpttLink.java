@@ -20,6 +20,12 @@ public interface RustpttLink {
     /** Sends {@code message} on a synchronized connection; false when there is none. */
     boolean send(@NotNull MessageLite message, @NotNull HumlaTCPMessageType type);
 
+    /**
+     * Sends a floor message once more over UDP (in addition to its TCP copy), whatever the voice
+     * path; false when the connection is not synchronized or has no UDP engine.
+     */
+    boolean sendFloorDatagram(@NotNull se.lublin.humla.protobuf.Mumble.RustpttFloor message);
+
     /** Sends a TCP ping (with its heartbeat payload) now; nothing when not connected. */
     void requestHeartbeatNow();
 

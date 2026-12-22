@@ -55,7 +55,8 @@ public class HumlaUDP implements Runnable {
 
     private volatile long mNativeUdpHandle = 0L;
     private volatile long mNativeRxMixerHandle = 0L;
-    private final byte[] mPingScratch = new byte[64];
+    /** Receives ping replies and floor messages (each well under 256 bytes). */
+    private final byte[] mPingScratch = new byte[256];
 
     /**
      * Sets up a new UDP connection context.

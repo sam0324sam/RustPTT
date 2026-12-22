@@ -22,6 +22,9 @@ use crate::jni_support::GenTable;
 
 const UDP_BUFFER_SIZE: usize = 2048;
 const EVENT_PING: i32 = 1;
+/// UDP header type of a RustPTT floor message: header byte `5 << 5`, then the RustpttFloor
+/// protobuf bytes (the body of TCP type 103). Handed to Java like a ping reply.
+const UDP_TYPE_FLOOR: u8 = 5;
 const EVENT_RESYNC: i32 = -1;
 const EVENT_SOCKET_ERROR: i32 = -2;
 const EVENT_STOPPED: i32 = -3;
@@ -226,7 +229,8 @@ impl CryptStateInner {
 }
 
 enum UdpEvent {
-    Ping(Vec<u8>),
+    /// A datagram Java handles: a UDP ping reply, or a RustPTT floor message (type 5).
+    Datagram(Vec<u8>),
     Resync,
     SocketError,
 }
@@ -334,9 +338,10 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
                     Ok(plain_len) if plain_len > 0 => {
                         shared.last_rx.mark(shared.start_instant.elapsed());
                         let data_type = (plain_buf[0] >> 5) & 0x7;
-                        if data_type == 1 {
-                            // UDPPing
-                            shared.push_event(UdpEvent::Ping(plain_buf[..plain_len].to_vec()));
+                        if data_type == 1 || data_type == UDP_TYPE_FLOOR {
+                            // UDPPing, or a floor message (same RustpttFloor bytes as TCP 103):
+                            // both go to Java, which owns the ping and floor logic.
+                            shared.push_event(UdpEvent::Datagram(plain_buf[..plain_len].to_vec()));
                         } else if data_type == 4 && plain_len >= 3 {
                             // UDPVoiceOpus: route directly into Rust RxMixerEngine
                             let flags = plain_buf[0] & 0x1F;
@@ -687,7 +692,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEnginePol
                 q = guard;
             }
             match q.pop_front() {
-                Some(UdpEvent::Ping(bytes)) => {
+                Some(UdpEvent::Datagram(bytes)) => {
                     if !out_ping_bytes.is_null() {
                         let i8_slice: Vec<i8> = bytes.iter().map(|&b| b as i8).collect();
                         let max_len = env

@@ -685,6 +685,13 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         }
 
         @Override
+        public boolean sendFloorDatagram(@NotNull Mumble.RustpttFloor message) {
+            HumlaConnection connection = mConnection;
+            return connection != null && connection.isSynchronized()
+                    && connection.sendFloorDatagram(message);
+        }
+
+        @Override
         public void requestHeartbeatNow() {
             HumlaConnection connection = mConnection;
             if (connection != null) {
