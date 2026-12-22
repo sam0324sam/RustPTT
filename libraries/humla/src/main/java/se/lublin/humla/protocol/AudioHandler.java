@@ -41,7 +41,6 @@ import se.lublin.humla.audio.PttTxPress;
 import se.lublin.humla.audio.VoiceSendQueue;
 import se.lublin.humla.audio.encoder.IEncoder;
 import se.lublin.humla.audio.encoder.OpusEncoder;
-import se.lublin.humla.audio.encoder.PreprocessingEncoder;
 import se.lublin.humla.audio.encoder.ResamplingEncoder;
 import se.lublin.humla.audio.inputmode.IInputMode;
 import se.lublin.humla.audio.inputmode.ToggleInputMode;
@@ -847,28 +846,22 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             return;
         }
 
-        boolean useFusedTxPipeline = NativeAudio.isAvailable() && !mInput.isHardwarePreprocessingActive();
         IEncoder encoder;
         switch (codec) {
             case UDPVoiceOpus:
-                encoder = new OpusEncoder(SAMPLE_RATE, 1, FRAME_SIZE, mFramesPerPacket, mBitrate,
-                        MAX_BUFFER_SIZE, useFusedTxPipeline);
-                if (useFusedTxPipeline) {
-                    Log.i(TAG, "Enabled fused native TX pipeline (HPF + wind guard + peak limiter + Opus).");
+                // The fused Rust TX pipeline is the only TX encoder: without the native library
+                // there is no Opus, so fail instead of transmitting nothing.
+                if (!NativeAudio.isAvailable()) {
+                    Log.e(TAG, "Native audio library not loaded; cannot create the TX encoder");
+                    throw new NativeAudioException("Native audio library not loaded");
                 }
+                encoder = new OpusEncoder(SAMPLE_RATE, 1, FRAME_SIZE, mFramesPerPacket, mBitrate,
+                        MAX_BUFFER_SIZE);
+                Log.i(TAG, "Enabled fused native TX pipeline (HPF + wind guard + peak limiter + Opus).");
                 break;
             default:
                 Log.w(TAG, "Unsupported codec (" + codec + "), Opus-only client.");
                 return;
-        }
-
-        if (mPreprocessorEnabled && !useFusedTxPipeline) {
-            if (mInput.isHardwarePreprocessingActive()) {
-                Log.i(TAG, "Skipping software PreprocessingEncoder (hardware NS + AGC active).");
-            } else {
-                Log.i(TAG, "Enabling software PreprocessingEncoder (RNNoise AI denoiser).");
-                encoder = new PreprocessingEncoder(encoder, FRAME_SIZE, SAMPLE_RATE);
-            }
         }
 
         if (mInput.getSampleRate() != SAMPLE_RATE) {
