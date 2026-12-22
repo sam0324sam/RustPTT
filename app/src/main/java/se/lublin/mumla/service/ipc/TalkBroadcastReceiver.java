@@ -22,10 +22,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 
-import se.lublin.humla.IHumlaSession;
 import se.lublin.mumla.service.IMumlaService;
 import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.service.PttEventDebouncer;
+import se.lublin.mumla.service.SessionGateway;
 
 public class TalkBroadcastReceiver extends BroadcastReceiver {
     private static final String TAG = "TalkBroadcastReceiver";
@@ -65,8 +65,7 @@ public class TalkBroadcastReceiver extends BroadcastReceiver {
             } else if (TALK_STATUS_TOGGLE.equals(status)) {
                 if (mService.isConnected()) {
                     try {
-                        IHumlaSession session = mService.HumlaSession();
-                        if (session != null && session.isTalking()) {
+                        if (SessionGateway.of(mService).isTalking()) {
                             dispatchUp();
                         } else {
                             dispatchDown();

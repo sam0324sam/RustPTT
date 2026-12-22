@@ -66,7 +66,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import se.lublin.humla.IHumlaService;
 import se.lublin.humla.model.Server;
-import se.lublin.humla.util.HumlaDisconnectedException;
 import se.lublin.humla.util.HumlaException;
 import se.lublin.humla.util.HumlaObserver;
 import se.lublin.humla.util.MumbleURLParser;
@@ -93,6 +92,7 @@ import se.lublin.mumla.RuntimeState;
 import se.lublin.mumla.util.AppExecutors;
 import se.lublin.mumla.telemetry.TelemetryCodes;
 import se.lublin.mumla.db.ServerStore;
+import se.lublin.mumla.service.SessionGateway;
 
 public class MumlaActivity extends BaseClarityActivity implements ListView.OnItemClickListener,
         ServerListFragment.ServerConnectHandler, HumlaServiceProvider, DatabaseProvider,
@@ -454,14 +454,9 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 }
                 // Prevent push to talk from getting stuck on when the drawer is opened.
                 IMumlaService service = getService();
-                if (service != null && service.isConnected() && !mSettings.isPushToTalkToggle()) {
-                    try {
-                        if (service.HumlaSession().isTalking()) {
-                            service.onTalkKeyUp();
-                        }
-                    } catch (HumlaDisconnectedException | IllegalStateException e) {
-                        Log.d(TAG, "Ignored talk stop during drawer drag: " + e.getMessage());
-                    }
+                if (service != null && service.isConnected() && !mSettings.isPushToTalkToggle()
+                        && SessionGateway.of(service).isTalking()) {
+                    service.onTalkKeyUp();
                 }
             }
 

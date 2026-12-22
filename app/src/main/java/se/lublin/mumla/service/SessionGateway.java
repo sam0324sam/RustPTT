@@ -66,6 +66,11 @@ public final class SessionGateway {
         return query(IHumlaSession::getSessionId, -1);
     }
 
+    /** True while we are transmitting; false when disconnected. */
+    public boolean isTalking() {
+        return query(IHumlaSession::isTalking, false);
+    }
+
     @Nullable
     public IUser selfUser() {
         return query(IHumlaSession::getSessionUser, null);
