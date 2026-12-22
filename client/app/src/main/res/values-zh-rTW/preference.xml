@@ -43,13 +43,11 @@
     <string name="hidePttSum">只有在使用按鍵發話熱點或實體鍵時有用處。</string>
     <string name="echoCancellationSystem">系統</string>
     <string name="hidePtt">隱藏發話按鍵</string>
-    <string name="useTor">透過 Tor 連線</string>
     <string name="togglePtt">切換式發話按鍵</string>
     <string name="version">版本</string>
     <string name="togglePttSum">發話按鍵切換是否發話。不需按住才能發話。</string>
     <string name="autoReconnect">自動重新連線</string>
     <string name="autoReconnectSum">與伺服器斷線後自動重新連線。</string>
-    <string name="useTorSum">需要 Orbot app。</string>
     <string name="inputQuality">麥克風輸入品質</string>
     <string name="inputQualitySum">偏好的通話位元率 (單位: bps )。</string>
     <string name="pttButtonHeight">發話按鍵高度</string>

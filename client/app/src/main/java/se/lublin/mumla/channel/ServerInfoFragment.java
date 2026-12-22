@@ -101,8 +101,8 @@ public class ServerInfoFragment extends HumlaServiceFragment {
         mUDPLatencyView.setText(getString(R.string.server_info_latency, (float) session.getUDPLatency() * 1e-3f));
         if (target != null) {
             mHostView.setText(getString(R.string.server_info_host,
-                    target.getSrvHost(),
-                    target.getSrvPort()));
+                    target.getHost(),
+                    target.getEffectivePort()));
         }
 
         String codecName = "<null>";
