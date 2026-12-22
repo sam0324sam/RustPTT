@@ -1193,15 +1193,6 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         }
     }
 
-    @Override
-    public void messageVoiceData(byte[] data, HumlaUDPMessageType messageType) {
-        mOutput.queueVoiceData(data, data != null ? data.length : 0, messageType);
-    }
-
-    @Override
-    public void messageVoiceData(byte[] data, int length, HumlaUDPMessageType messageType) {
-        mOutput.queueVoiceData(data, length, messageType);
-    }
 
     @Override
     public void onAudioInputReceived(short[] frame, int frameSize) {

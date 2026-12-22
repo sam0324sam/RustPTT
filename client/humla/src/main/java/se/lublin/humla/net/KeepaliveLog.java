@@ -41,8 +41,23 @@ public final class KeepaliveLog {
         sPowerManager = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
     }
 
-    /** Called on every scheduled ping tick. */
-    static synchronized void onPingTick(int intervalS, boolean tcpStandby, boolean forceTcp, int missed) {
+    /**
+     * One keepalive line from the Rust link ({@code LinkCallbacks.onLog} with keepalive = true).
+     * {@code "PING <detail>"} gets the real and awake time since the previous tick prepended (so
+     * a suspended device shows up as a late tick), {@code "SESSION <detail>"} restarts that gap
+     * tracking; anything else is written as is.
+     */
+    public static void fromLink(String line) {
+        if (line.startsWith("PING ")) {
+            onPingTick(line.substring(5));
+        } else if (line.startsWith("SESSION ")) {
+            onSessionStart(line.substring(8));
+        } else {
+            write(line);
+        }
+    }
+
+    private static synchronized void onPingTick(String detail) {
         long elapsed = SystemClock.elapsedRealtime();
         long uptime = SystemClock.uptimeMillis();
         String gap;
@@ -51,20 +66,15 @@ public final class KeepaliveLog {
         } else {
             long realS = (elapsed - sLastPingElapsedMs) / 1000L;
             long awakeS = (uptime - sLastPingUptimeMs) / 1000L;
-            gap = "real=" + realS + "s awake=" + awakeS + "s late=" + (realS - intervalS) + "s";
+            gap = "real=" + realS + "s awake=" + awakeS + "s";
         }
         sLastPingElapsedMs = elapsed;
         sLastPingUptimeMs = uptime;
-        write("PING " + gap + " cfg=" + intervalS + "s standby=" + tcpStandby
-                + " forceTcp=" + forceTcp + " missed=" + missed);
-    }
-
-    static void onPong(long rttUs) {
-        write("PONG rtt=" + (rttUs / 1000L) + "ms");
+        write("PING " + gap + " " + detail);
     }
 
     /** Resets gap tracking so the first ping of a new session is not compared to the last one. */
-    public static synchronized void onSessionStart(String detail) {
+    private static synchronized void onSessionStart(String detail) {
         sLastPingElapsedMs = -1L;
         sLastPingUptimeMs = -1L;
         write("SESSION " + detail);

@@ -10,7 +10,6 @@ import java.util.Arrays;
 
 import se.lublin.humla.audio.NativeAudio;
 import se.lublin.humla.audio.RxEngineNative;
-import se.lublin.humla.audio.UdpEngineNative;
 import se.lublin.humla.audio.encoder.OpusEncoder;
 import se.lublin.humla.audio.encoder.ResamplingEncoder;
 import se.lublin.humla.protocol.AudioHandler;
@@ -124,55 +123,6 @@ public class NativeAudioTest {
         byte[] iv = new byte[16];
         iv[0] = (byte) first;
         return iv;
-    }
-
-    @Test
-    public void udpEngineKeepsEncryptIvAcrossDecryptIvUpdate() throws Exception {
-        Assume.assumeTrue("Native library mumla_native must be loaded", NativeAudio.isAvailable());
-
-        DatagramSocket receiver = new DatagramSocket(0, InetAddress.getLoopbackAddress());
-        long h = 0L;
-        try {
-            h = UdpEngineNative.udpEngineConnect("127.0.0.1", receiver.getLocalPort(), 0L);
-            Assert.assertTrue(h != 0L);
-            byte[] key = new byte[16];
-            Arrays.fill(key, (byte) 7);
-            byte[] eiv = ivStartingWith(0x10);
-            byte[] div = ivStartingWith(0x20);
-            byte[] div2 = ivStartingWith(0x80);
-            div2[1] = 0x05;
-            Assert.assertTrue(UdpEngineNative.udpEngineSetCryptKeys(h, key, eiv, div));
-            for (int i = 0; i < 3; i++) {
-                Assert.assertTrue(UdpEngineNative.udpEngineSend(h, new byte[]{(byte) 0x80, 1, 2, 3}, 4));
-            }
-            byte[] out = new byte[16];
-            Assert.assertTrue(UdpEngineNative.udpEngineGetEncryptIv(h, out));
-            Assert.assertEquals(0x13, out[0] & 0xff);
-            Assert.assertTrue(UdpEngineNative.udpEngineSetDecryptIv(h, div2));
-            Assert.assertTrue(UdpEngineNative.udpEngineGetEncryptIv(h, out));
-            Assert.assertEquals(0x13, out[0] & 0xff);
-        } finally {
-            UdpEngineNative.udpEngineDisconnect(h);
-            receiver.close();
-        }
-    }
-
-    @Test
-    public void udpEngineGetEncryptIvFailsBeforeKeys() throws Exception {
-        Assume.assumeTrue("Native library mumla_native must be loaded", NativeAudio.isAvailable());
-
-        DatagramSocket receiver = new DatagramSocket(0, InetAddress.getLoopbackAddress());
-        long h = 0L;
-        try {
-            h = UdpEngineNative.udpEngineConnect("127.0.0.1", receiver.getLocalPort(), 0L);
-            Assert.assertTrue(h != 0L);
-            Assert.assertFalse(UdpEngineNative.udpEngineGetEncryptIv(h, new byte[16]));
-            Assert.assertFalse(UdpEngineNative.udpEngineSetDecryptIv(h, new byte[16]));
-            Assert.assertFalse(UdpEngineNative.udpEngineGetEncryptIv(h, new byte[15]));
-        } finally {
-            UdpEngineNative.udpEngineDisconnect(h);
-            receiver.close();
-        }
     }
 
     @Test
