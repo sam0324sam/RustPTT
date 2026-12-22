@@ -29,7 +29,7 @@ When the user runs an AI agent (such as Antigravity CLI `agy`) from **Android Te
    - OTA updates also run over the Mumble connection: join a channel, then use "Check for Update Now" in Settings.
 
 ### 2. Fix Code & Push to Trigger Cloud Build
-1. Inspect the relevant source files in `app/src/main/...`, apply a minimal, clean fix.
+1. Inspect the relevant source files in `client/app/src/main/...`, apply a minimal, clean fix.
 2. Commit and push to `master`:
    ```bash
    git add -A
@@ -38,7 +38,7 @@ When the user runs an AI agent (such as Antigravity CLI `agy`) from **Android Te
    ```
 
 ### 3. Wait for GitHub Actions Cloud Build & Download APK
-The workflow `.github/workflows/build-apk.yml` automatically builds `:app:assembleFossDebug` on every push to `master` and publishes:
+The workflow `.github/workflows/build-apk.yml` automatically builds `:app:assembleFossDebug` (Gradle project root: `client/`) on every push to `master` and publishes:
 - Artifact name: `mumla-debug-apk`
 - Rolling pre-release tag: `dev-latest` (asset: `RustPTT-latest-debug.apk`)
 - Versioned release tags (`v*`): `RustPTT-<tag>.apk` (Release build, no `-debug` suffix) with changelog notes
@@ -76,5 +76,5 @@ Staging vs production OTA: every push to `master` pushes the APK only to the sta
 ## Hardware & UI Gotchas (Anysecu G393 / msm8909go)
 - **Display override quirk**: Physical panel is `128x160`, but firmware overrides it to `200x240 @ 80dpi` (`smallestScreenWidthDp` reports `400dp`). Never use `sw300dp` resource qualifiers to detect this screen; always use `DisplayClarityHelper` (`densityDpi <= 120 || shortSidePx <= 240`), and never hardcode large raw pixel heights (e.g., `150px` PTT button fills 75% of the screen).
 - **Adreno 304 GPU corruption**: On overridden low-res displays, HWUI OpenGL rendering of `RecyclerView` / transparent containers causes stride misalignment & snow corruption. Every user-facing `Activity` should call `DisplayClarityHelper.applySafeRendering(this)` (forces Skia `LAYER_TYPE_SOFTWARE` on low-res hardware only) and set an opaque `?android:attr/colorBackground`.
-- **Locale sync**: `app/build.gradle` restricts `resourceConfigurations` to `['zh-rTW', 'en']`. Keep `language_notranslate.xml` and `local_config.xml` aligned with packed locales.
+- **Locale sync**: `client/app/build.gradle` restricts `resourceConfigurations` to `['zh-rTW', 'en']`. Keep `language_notranslate.xml` and `local_config.xml` aligned with packed locales.
 - **3-Screen UI Verification SOP**: After any UI/theme change, capture and inspect all three screens via `adb screencap` before shipping: **Favourites list**, **In-room channel list**, and **Settings**.

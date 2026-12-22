@@ -7,8 +7,8 @@ on:
   push:
     branches: [master]
     paths:
-      - 'rust/rustptt-denoise/**'
-      - 'rust/build-env.Dockerfile'
+      - 'server/rustptt-denoise/**'
+      - 'server/build-env.Dockerfile'
       - '.github/workflows/denoise-bench.yml'
 
 permissions:
@@ -24,12 +24,12 @@ jobs:
           lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Hypervisor)'
           grep -o -w -E 'avx2|fma|avx512f' /proc/cpuinfo | sort | uniq -c
       - name: Build
-        run: rust/cargo-linux.sh rustptt-denoise build --release --example dpdfnet_bench
+        run: server/cargo-linux.sh rustptt-denoise build --release --example dpdfnet_bench
       - name: Run pinned to one vCPU (3 rounds)
         run: |
           for i in 1 2 3; do
             EXTRA_DOCKER_ARGS="--cpuset-cpus=0" \
-              rust/cargo-linux.sh rustptt-denoise run --release --quiet --example dpdfnet_bench -- \
+              server/cargo-linux.sh rustptt-denoise run --release --quiet --example dpdfnet_bench -- \
               2000 | tee -a bench.txt
           done
           { echo '```'; lscpu | grep 'Model name'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

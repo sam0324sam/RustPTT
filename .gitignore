@@ -20,9 +20,9 @@ local.properties
 __pycache__/
 
 # Rust crates & Android NDK outputs
-rust/*/target/
-rust/dist/
-rust/*/.rust-anything/
-rust/*/rust/audit.jsonl
-app/src/main/jniLibs/*/libocb_aes128_rs.so
-app/src/main/jniLibs/*/libmumla_native.so
+client/native/*/target/
+shared/*/target/
+server/*/target/
+server/dist/
+client/app/src/main/jniLibs/*/libocb_aes128_rs.so
+client/app/src/main/jniLibs/*/libmumla_native.so

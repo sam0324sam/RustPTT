@@ -107,7 +107,7 @@ jobs:
         id: version
         env:
           HEAD_SHA: ${{ steps.run.outputs.head_sha }}
-        run: tools/ota/version-info.sh "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+        run: client/tools/ota/version-info.sh "$HEAD_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Push APK to the production OTA servers
         env:
@@ -126,7 +126,7 @@ jobs:
           printf '%s\n' "$OTA_KNOWN_HOSTS" > "$OTA_KNOWN_HOSTS_FILE"
           chmod 600 "$OTA_KEY_FILE" "$OTA_KNOWN_HOSTS_FILE"
           APK_FILE=$(find dist -maxdepth 1 -type f -name "*.apk" | head -n 1)
-          OTA_TARGETS="$OTA_PROD_TARGETS" tools/ota/push-ota.sh "$APK_FILE" "$VERSION_CODE" "$VERSION_NAME" "$COMMIT"
+          OTA_TARGETS="$OTA_PROD_TARGETS" client/tools/ota/push-ota.sh "$APK_FILE" "$VERSION_CODE" "$VERSION_NAME" "$COMMIT"
           {
             echo "### Promoted to production OTA"
             echo "- build run: $RUN_ID"

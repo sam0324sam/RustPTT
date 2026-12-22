@@ -1,2 +1,4 @@
-rust/** text eol=lf
-tools/ota/*.sh text eol=lf
+shared/** text eol=lf
+client/native/** text eol=lf
+server/** text eol=lf
+client/tools/ota/*.sh text eol=lf

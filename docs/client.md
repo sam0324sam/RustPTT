@@ -40,7 +40,7 @@
   * **結束音（Roger Beep）**：乾淨的 `650 Hz (45 ms)` 單音；接收端在最後一幀語音後自動插入 `20 ms` 純靜音間隔、播畢追加 `100 ms` FIFO 排空尾段，並搭配 `300 ms` 遲到尾包過濾，徹底消除截斷與雙尾包雜音。
   * **忙碌拒絕音（Busy Bonk）／鎖定／5 連按解鎖／TOT 警告音**：所有操作皆有清楚的聽覺反饋。
   * **伺服器斷線音**（`950 → 1400 → 1800 Hz` 三聲上升）：每次按 PTT 都立即放行發話，同時送出 TCP（與 UDP）Ping；收到伺服器任何資料就算存活，`2 秒`內沒有回應就播斷線音、提示「對講伺服器無回應，重新連線中」並跳過退避立即重連；本來就沒連線時也會播同一個音。
-* **國際對講機標準硬體 LED（[`rust/mumla-native/src/hardware_led.rs`](../rust/mumla-native/src/hardware_led.rs)）**：直接讀寫 Anysecu G393 `/sys/class/leds/{red,green}`（一般手機自動零開銷略過）：**TX 紅燈恆亮**、**RX 綠燈恆亮**、**已連線待機綠燈短閃（200/4500 ms）**、**斷線紅燈慢閃（300/1500 ms）**、**低電量（≤15%）橘燈慢閃**、**搶麥／超時紅燈快閃**。
+* **國際對講機標準硬體 LED（[`client/native/mumla-native/src/hardware_led.rs`](../client/native/mumla-native/src/hardware_led.rs)）**：直接讀寫 Anysecu G393 `/sys/class/leds/{red,green}`（一般手機自動零開銷略過）：**TX 紅燈恆亮**、**RX 綠燈恆亮**、**已連線待機綠燈短閃（200/4500 ms）**、**斷線紅燈慢閃（300/1500 ms）**、**低電量（≤15%）橘燈慢閃**、**搶麥／超時紅燈快閃**。
 
 ### 3. 口袋純淨防誤觸鎖定＋盲操語音助理（`PocketLockActivity` / `PocketLockKeyController`）
 * **全黑防誤觸鎖定層（支援真正熄屏省電）**：
@@ -69,7 +69,7 @@
 * **斷線 ForegroundService 保活與網路Watchdog**：
   * 自動重連期間保持單一常駐前景通知不呼叫 `stopForeground(true)`，避免口袋待機遭 LMK 回收或 Android 14–16 重啟麥克風 FGS 權限降級。
   * TCP 補齊 10 秒連線逾時、`TCP_NODELAY`、讀取逾時與 Ping Watchdog（連漏 2 次主動斷線重連）；UDP 異常時立即切回 TCP 並改以滑動視窗偵測中途掉線；`NetworkCallback` 切網時主動觸發 3 秒快速探測，消除 4G/Wi-Fi 切換後的「殭屍連線」與單向失聲。
-* **音訊與加解密引擎加固（`libraries/humla`）**：
+* **音訊與加解密引擎加固（`client/humla`）**：
   * 修復 `AudioOutput` 鎖洩漏死鎖、bytes/shorts 緩衝混用延遲、lost-wakeup 及 `AudioOutputSpeech` JNI Use-After-Free SIGSEGV。
   * 移除 `SpongyCastle` 全域 Security Provider #1 搶佔，將 AES/TLS 交回原生硬體加速；消除 `CryptState` 兩處 OCB-AES128 協定錯誤與加解密/混音熱路徑 GC；TCP fallback 語音繞開主執行緒直通解碼。
   * 主動保護音訊模式：每次 `AudioHandler` 建立與關閉均強制確保處於 `MODE_NORMAL` 與喇叭路由，避免系統進入 `MODE_IN_COMMUNICATION` / 無效聽筒導致全機靜音。

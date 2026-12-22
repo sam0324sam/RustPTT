@@ -1,6 +1,6 @@
 name: Release pure-Rust RustPTT-Server
 
-# A `server-v<version>` tag (version = rust/rustptt-server/Cargo.toml) builds every download,
+# A `server-v<version>` tag (version = server/rustptt-server/Cargo.toml) builds every download,
 # tests it, publishes a GitHub release and pushes the Docker image as :<version> and :latest.
 # workflow_dispatch is the dry run: the same builds and tests, results kept as workflow
 # artifacts, but no release and no image pushed.
@@ -30,8 +30,8 @@ jobs:
       - id: v
         name: Version from Cargo.toml (must match the tag)
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' rust/rustptt-server/Cargo.toml | head -n1)
-          [ -n "$version" ] || { echo "::error::no version in rust/rustptt-server/Cargo.toml"; exit 1; }
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' server/rustptt-server/Cargo.toml | head -n1)
+          [ -n "$version" ] || { echo "::error::no version in server/rustptt-server/Cargo.toml"; exit 1; }
           release=false
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             [ "$GITHUB_REF_NAME" = "server-v$version" ] || {
@@ -60,21 +60,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build bundle
-        run: rust/rustptt-server/deploy/vps/package.sh --arch ${{ matrix.arch }} --name "$NAME"
+        run: server/rustptt-server/deploy/vps/package.sh --arch ${{ matrix.arch }} --name "$NAME"
       - name: Inspect bundle
         run: |
-          tar -tzvf "rust/dist/$NAME.tar.gz"
-          tmp=$(mktemp -d) && tar -xzf "rust/dist/$NAME.tar.gz" -C "$tmp"
+          tar -tzvf "server/dist/$NAME.tar.gz"
+          tmp=$(mktemp -d) && tar -xzf "server/dist/$NAME.tar.gz" -C "$tmp"
           file "$tmp/$NAME/rustptt-server"
           # x86_64 musl binaries are static-pie, aarch64 ones plain static; neither has an interpreter.
           file "$tmp/$NAME/rustptt-server" | grep -Eq 'statically linked|static-pie linked' || { echo "::error::binary is not static"; exit 1; }
           (cd "$tmp/$NAME" && sha256sum -c SHA256SUMS && cat VERSION)
       - name: Install into a simulated Debian 13 VPS
-        run: rust/rustptt-server/deploy/vps/test/run-vps-sim.sh --bundle "rust/dist/$NAME.tar.gz" --server-password ci-test
+        run: server/rustptt-server/deploy/vps/test/run-vps-sim.sh --bundle "server/dist/$NAME.tar.gz" --server-password ci-test
       - uses: actions/upload-artifact@v4
         with:
           name: asset-linux-${{ matrix.arch }}
-          path: rust/dist/${{ env.NAME }}.tar.gz
+          path: server/dist/${{ env.NAME }}.tar.gz
           if-no-files-found: error
 
   windows:
@@ -87,21 +87,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust/rustptt-server
+          workspaces: server/rustptt-server
       - uses: actions/cache@v4
         with:
           path: ~/AppData/Local/vcpkg/archives
           key: vcpkg-opus-x64-windows-static-v1
       - name: Build zip
         shell: pwsh
-        run: rust/rustptt-server/deploy/windows/package.ps1 -Name $env:NAME -OutDir rust/dist
+        run: server/rustptt-server/deploy/windows/package.ps1 -Name $env:NAME -OutDir server/dist
       - name: Start the server from the zip
         shell: pwsh
-        run: rust/rustptt-server/deploy/windows/smoke-test.ps1 -Zip "rust/dist/$env:NAME.zip"
+        run: server/rustptt-server/deploy/windows/smoke-test.ps1 -Zip "server/dist/$env:NAME.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: asset-windows-x86_64
-          path: rust/dist/${{ env.NAME }}.zip
+          path: server/dist/${{ env.NAME }}.zip
           if-no-files-found: error
 
   docker:
@@ -120,7 +120,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: rust/rustptt-server/Dockerfile
+          file: server/rustptt-server/Dockerfile
           platforms: linux/amd64
           load: true
           tags: ${{ env.IMAGE }}:${{ env.VERSION }}
@@ -130,16 +130,16 @@ jobs:
             org.opencontainers.image.version=${{ env.VERSION }}
           cache-from: type=gha,scope=rs-server
       - name: Run the image
-        run: rust/rustptt-server/deploy/ci/docker-smoke-test.sh "$IMAGE:$VERSION"
+        run: server/rustptt-server/deploy/ci/docker-smoke-test.sh "$IMAGE:$VERSION"
       - name: Save amd64 image for docker load
         run: |
-          mkdir -p rust/dist
-          docker save "$IMAGE:$VERSION" | gzip >"rust/dist/rustptt-server-$VERSION-docker-amd64.tar.gz"
-          ls -l rust/dist
+          mkdir -p server/dist
+          docker save "$IMAGE:$VERSION" | gzip >"server/dist/rustptt-server-$VERSION-docker-amd64.tar.gz"
+          ls -l server/dist
       - uses: actions/upload-artifact@v4
         with:
           name: asset-docker-amd64
-          path: rust/dist/rustptt-server-${{ env.VERSION }}-docker-amd64.tar.gz
+          path: server/dist/rustptt-server-${{ env.VERSION }}-docker-amd64.tar.gz
           if-no-files-found: error
           compression-level: 0
       - uses: docker/login-action@v3
@@ -152,7 +152,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: rust/rustptt-server/Dockerfile
+          file: server/rustptt-server/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: ${{ needs.meta.outputs.release == 'true' }}
           labels: |
@@ -189,7 +189,7 @@ jobs:
           cat SHA256SUMS
           ls -l
           cd ..
-          rust/rustptt-server/deploy/ci/release-notes.sh "$VERSION" >release-notes.md
+          server/rustptt-server/deploy/ci/release-notes.sh "$VERSION" >release-notes.md
           cat release-notes.md
       - name: Keep the dry-run result
         if: needs.meta.outputs.release != 'true'

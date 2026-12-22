@@ -3,11 +3,11 @@ name: RustPTT Guard
 on:
   push:
     paths:
-      - 'rust/rustptt-server/deploy/guard/**'
+      - 'server/rustptt-server/deploy/guard/**'
       - '.github/workflows/guard.yml'
   pull_request:
     paths:
-      - 'rust/rustptt-server/deploy/guard/**'
+      - 'server/rustptt-server/deploy/guard/**'
       - '.github/workflows/guard.yml'
 
 permissions: {}
@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
 
       - name: Unit tests
-        working-directory: rust/rustptt-server/deploy/guard
+        working-directory: server/rustptt-server/deploy/guard
         run: python3 -m unittest discover -s tests -v
 
   publish:
@@ -61,7 +61,7 @@ jobs:
       - name: Build and push ghcr.io/sam0324sam/rustptt-guard
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: rust/rustptt-server/deploy/guard
+          context: server/rustptt-server/deploy/guard
           platforms: linux/amd64
           push: true
           tags: |

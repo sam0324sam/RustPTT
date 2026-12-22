@@ -4,12 +4,8 @@ on:
   push:
     branches: [master]
     paths:
-      - 'rust/rustptt-server/**'
-      - 'rust/rustptt-denoise/**'
-      - 'rust/build-env.Dockerfile'
-      - 'rust/cargo-linux.sh'
-      - 'rust/rustptt-wire/**'
-      - 'proto/Mumble.proto'
+      - 'server/**'
+      - 'shared/**'
       - '.github/workflows/rs-server.yml'
   workflow_dispatch:
 
@@ -22,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: rust/rustptt-server
+        working-directory: server/rustptt-server
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -30,7 +26,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust/rustptt-server
+          workspaces: server/rustptt-server
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopus-dev
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo clippy --all-targets --locked --features denoise -- -D warnings
@@ -46,14 +42,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust/rustptt-server
+          workspaces: server/rustptt-server
       - uses: actions/cache@v4
         with:
           path: ~/AppData/Local/vcpkg/archives
           key: vcpkg-opus-x64-windows-static-v1
       - name: cargo test --locked --features denoise
         shell: pwsh
-        run: rust/rustptt-server/deploy/windows/cargo-windows.ps1 test --locked --features denoise
+        run: server/rustptt-server/deploy/windows/cargo-windows.ps1 test --locked --features denoise
 
   vps-bundle:
     # Docker-free bundle for mainland China VPSes (which can't pull ghcr.io): static musl
@@ -65,13 +61,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build bundle
-        run: rust/rustptt-server/deploy/vps/package.sh
+        run: server/rustptt-server/deploy/vps/package.sh
       - name: Install into a simulated Debian 13 VPS
-        run: rust/rustptt-server/deploy/vps/test/run-vps-sim.sh --server-password ci-test
+        run: server/rustptt-server/deploy/vps/test/run-vps-sim.sh --server-password ci-test
       - uses: actions/upload-artifact@v4
         with:
           name: rustptt-server-vps-x86_64
-          path: rust/dist/*.tar.gz
+          path: server/dist/*.tar.gz
           retention-days: 90
 
   docker:
@@ -92,7 +88,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: rust/rustptt-server/Dockerfile
+          file: server/rustptt-server/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: ${{ github.ref == 'refs/heads/master' }}
           labels: |

@@ -4,7 +4,7 @@
 [![Server build](https://github.com/sam0324sam/RustPTT/actions/workflows/rs-server.yml/badge.svg)](https://github.com/sam0324sam/RustPTT/actions/workflows/rs-server.yml)
 [![Latest release](https://img.shields.io/github/v/release/sam0324sam/RustPTT?label=app)](https://github.com/sam0324sam/RustPTT/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/app-GPL--3.0-blue)](LICENSE)
-[![License: BSD-3-Clause](https://img.shields.io/badge/server-BSD--3--Clause-blue)](rust/rustptt-server/LICENSE)
+[![License: BSD-3-Clause](https://img.shields.io/badge/server-BSD--3--Clause-blue)](server/rustptt-server/LICENSE)
 
 **RustPTT 是給 Android 網路對講機用的自架式按鍵通話（PTT）系統**，由對講機 App 和語音伺服器兩部分組成，兩者都在這個儲存庫裡。
 
@@ -47,7 +47,7 @@
 | **放口袋會誤按** | 閒置 3 分鐘自動上鎖熄屏，連按 5 下音量下鍵解鎖；鎖著照樣能按 PTT，也能聽報時、報音量 |
 | **隊員走散找不到人** | 定位點附在心跳裡上傳；手機打開地圖就看到所有人的位置與今天的軌跡（支援離線圖磚），也能一鍵要大家立刻回報 |
 | 對講機分散各地，**維護很麻煩** | App 透過同一條連線自動更新（OTA）；當機日誌自動上傳；伺服器清單可用設定檔統一派發 |
-| 便宜的搶佔式主機**會被回收** | NAS 上的看守程式 [rustptt-guard](rust/rustptt-server/deploy/guard/README.md) 發現主機不見就自動重建、綁回原 IP，約 1.5–2 分鐘恢復，對講機自己連回來 |
+| 便宜的搶佔式主機**會被回收** | NAS 上的看守程式 [rustptt-guard](server/rustptt-server/deploy/guard/README.md) 發現主機不見就自動重建、綁回原 IP，約 1.5–2 分鐘恢復，對講機自己連回來 |
 | 出國、到**中國大陸**用當地 SIM | 伺服器可架在當地雲端；連不到 GitHub 時有離線安裝包 |
 
 ## 適用情境
@@ -72,11 +72,11 @@
  │  加密、Opus、混音、UDP、LED    │  UDP 不通時改走 TCP │                            │
  └───────────────────────────────┘                    └────────────────────────────┘
                  ▲                                                  ▲
-                 └──── 共用：proto/Mumble.proto、rust/rustptt-wire ──┘
+                 └──── 共用：shared/proto/Mumble.proto、shared/rustptt-wire ──┘
                        （訊息格式、UDP 封包格式、訊息編號、時間常數）
 ```
 
-* **協定**：沿用 Mumble 1.2 協定的子集（TLS 控制通道 + OCB2-AES128 加密 UDP 語音），再加上 RustPTT 自己的擴充：發話權、定位、OTA、日誌與探測連線。雙方只有一份訊息定義 [`proto/Mumble.proto`](proto/Mumble.proto)；封包格式與兩邊必須一致的常數在共用 crate [`rust/rustptt-wire`](rust/rustptt-wire)。Java 端無法直接引用 Rust 常數，所以由 [`java_abi.rs`](rust/mumla-native/src/java_abi.rs) 的測試比對，兩邊不一致時 CI 直接失敗。
+* **協定**：沿用 Mumble 1.2 協定的子集（TLS 控制通道 + OCB2-AES128 加密 UDP 語音），再加上 RustPTT 自己的擴充：發話權、定位、OTA、日誌與探測連線。雙方只有一份訊息定義 [`shared/proto/Mumble.proto`](shared/proto/Mumble.proto)；封包格式與兩邊必須一致的常數在共用 crate [`shared/rustptt-wire`](shared/rustptt-wire)。Java 端無法直接引用 Rust 常數，所以由 [`java_abi.rs`](client/native/mumla-native/src/java_abi.rs) 的測試比對，兩邊不一致時 CI 直接失敗。
 * **App**：Java 負責 UI 與連線流程；語音熱路徑（加密、編解碼、混音、抖動緩衝、UDP 收發、提示音、LED）全在 Rust 原生函式庫裡，通話期間零 GC 分配。
 * **伺服器**：單一 Rust 執行檔，不需要資料庫；`panic=abort` 搭配 systemd watchdog，卡死或當掉幾秒內就重啟。
 
@@ -131,26 +131,27 @@ git clone https://github.com/sam0324sam/RustPTT.git
 cd RustPTT
 
 # Rust 單元測試（共用 crate 與 App 原生函式庫）
-cargo test --manifest-path rust/rustptt-wire/Cargo.toml
-cargo test --manifest-path rust/mumla-audio/Cargo.toml
-cargo test --manifest-path rust/mumla-native/Cargo.toml
+cargo test --manifest-path shared/rustptt-wire/Cargo.toml
+cargo test --manifest-path client/native/mumla-audio/Cargo.toml
+cargo test --manifest-path client/native/mumla-native/Cargo.toml
 
-# Android 單元測試、Lint 與 Debug APK
-./gradlew :libraries:humla:test :app:testFossDebugUnitTest :app:lintFossDebug
+# Android 單元測試、Lint 與 Debug APK（Gradle 專案在 client/，Android Studio 也開這個資料夾）
+cd client
+./gradlew :humla:test :app:testFossDebugUnitTest :app:lintFossDebug
 ./gradlew :app:assembleFossDebug
 ```
 
-原生函式庫用 NDK 交叉編譯到 `aarch64-linux-android` 與 `armv7-linux-androideabi`，再放進 `app/src/main/jniLibs/`，步驟見 [`build-apk.yml`](.github/workflows/build-apk.yml)。
+原生函式庫用 NDK 交叉編譯到 `aarch64-linux-android` 與 `armv7-linux-androideabi`，再放進 `client/app/src/main/jniLibs/`，步驟見 [`build-apk.yml`](.github/workflows/build-apk.yml)。
 
 **伺服器**
 
 ```bash
 # 在 Linux 容器內編譯與測試，產物放在固定的 Docker volume，不寫進工作目錄
-rust/cargo-linux.sh rustptt-server test --locked --features denoise
+server/cargo-linux.sh rustptt-server test --locked --features denoise
 
-# VPS 安裝包（靜態 musl 執行檔，輸出到 rust/dist/）與 Docker 映像檔
-rust/rustptt-server/deploy/vps/package.sh
-docker build -f rust/rustptt-server/Dockerfile -t rustptt-server-rs .
+# VPS 安裝包（靜態 musl 執行檔，輸出到 server/dist/）與 Docker 映像檔
+server/rustptt-server/deploy/vps/package.sh
+docker build -f server/rustptt-server/Dockerfile -t rustptt-server-rs .
 ```
 
 在 Linux 上也可以直接 `cargo build --release --features denoise`，降噪功能需要 libopus（Debian：`libopus-dev`）。
@@ -159,48 +160,55 @@ docker build -f rust/rustptt-server/Dockerfile -t rustptt-server-rs .
 
 | 觸發 | Workflow | 結果 |
 | :--- | :--- | :--- |
-| push 到 `master`（只改伺服器時不觸發） | [`build-apk.yml`](.github/workflows/build-apk.yml) | 測試、Lint、建 APK，發布到 [`dev-latest`](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)，並把 OTA 推到 `OTA_TARGETS`（NAS）；NAS 上的 [guard](rust/rustptt-server/deploy/guard/README.md) 再自動轉送到各雲端伺服器，並發 Telegram 通知 |
+| push 到 `master`（只改伺服器時不觸發） | [`build-apk.yml`](.github/workflows/build-apk.yml) | 測試、Lint、建 APK，發布到 [`dev-latest`](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)，並把 OTA 推到 `OTA_TARGETS`（NAS）；NAS 上的 [guard](server/rustptt-server/deploy/guard/README.md) 再自動轉送到各雲端伺服器，並發 Telegram 通知 |
 | tag `v*` | `build-apk.yml` | App 正式版 Release |
 | 手動 | [`promote-ota.yml`](.github/workflows/promote-ota.yml) | 把指定的 build 直接推到 `OTA_PROD_TARGETS`（目前未設定，平常不需要） |
 | push 到 `master`（改到伺服器時） | [`rs-server.yml`](.github/workflows/rs-server.yml) | Linux／Windows 測試、VPS 安裝包模擬安裝、Docker 映像檔推到 GHCR |
 | tag `server-v<版本>` | [`rs-server-release.yml`](.github/workflows/rs-server-release.yml) | 伺服器 Release（Linux、Windows、Docker）；不會標成 Latest |
 | 改到 `deploy/guard` | [`guard.yml`](.github/workflows/guard.yml) | 看守程式測試與映像檔 |
 
-非 Pull Request 的 App build 需要 Repository Secret `DEBUG_KEYSTORE_BASE64`。雲端與本機共用同一把 debug 簽名，已安裝的 APK 才能直接覆蓋升級。OTA 相關的 secrets 見 [`deploy/vps/README.md`](rust/rustptt-server/deploy/vps/README.md)。
+非 Pull Request 的 App build 需要 Repository Secret `DEBUG_KEYSTORE_BASE64`。雲端與本機共用同一把 debug 簽名，已安裝的 APK 才能直接覆蓋升級。OTA 相關的 secrets 見 [`deploy/vps/README.md`](server/rustptt-server/deploy/vps/README.md)。
 
 ## 儲存庫結構
 
-| 路徑 | 內容 |
-| :--- | :--- |
-| [`app/`](app) | Android App：UI、PTT、口袋鎖、地圖、設定 |
-| [`libraries/humla/`](libraries/humla) | 連線與協定層（衍生自 Humla），音訊流程與 JNI facade |
-| [`proto/Mumble.proto`](proto/Mumble.proto) | App 與伺服器共用的唯一一份 protobuf 定義 |
-| [`rust/rustptt-wire/`](rust/rustptt-wire) | 共用 crate：varint、UDP 封包格式、RustPTT 訊息編號、雙方共同遵守的時間常數 |
-| [`rust/mumla-native/`](rust/mumla-native) | App 原生函式庫 `libmumla_native.so`：JNI、UDP 引擎、音訊 HAL、LED |
-| [`rust/mumla-audio/`](rust/mumla-audio) | 語音 DSP：Opus、混音、抖動緩衝、提示音、強風保護 |
-| [`rust/ocb-aes128-rs/`](rust/ocb-aes128-rs) | OCB-AES128 加密 |
-| [`rust/rustptt-server/`](rust/rustptt-server) | 語音伺服器，以及部署腳本（`deploy/`：VPS、Windows、OTA、guard） |
-| [`rust/rustptt-denoise/`](rust/rustptt-denoise) | 伺服器端 DPDFNet 降噪函式庫與模型 |
-| [`tools/`](tools) | OTA 推送與離線圖磚工具 |
-| [`docs/`](docs) | 技術文件、設計規格與計畫 |
+依「誰在用」分成三塊：兩邊共用的協定、對講機 App、語音伺服器。
+
+```
+shared/                  App 與伺服器共用；改這裡等於改協定，兩邊的 CI 都會跑
+  proto/Mumble.proto       唯一一份 protobuf 訊息定義
+  rustptt-wire/            varint、UDP 封包格式、RustPTT 訊息編號、雙方共同遵守的時間常數
+client/                  對講機 App（Gradle 專案根目錄）
+  app/                     Android App：UI、PTT、口袋鎖、地圖、設定
+  humla/                   連線與協定層（衍生自 Humla），音訊流程與 JNI facade
+  native/                  Rust 原生函式庫
+    mumla-native/            libmumla_native.so：JNI、UDP 引擎、音訊 HAL、LED
+    mumla-audio/             語音 DSP：Opus、混音、抖動緩衝、提示音、強風保護
+    ocb-aes128-rs/           OCB-AES128 加密（ocb-aes128-ref/ 是測試用的 Java 參考實作）
+  tools/                   OTA 推送與離線圖磚工具
+server/                  語音伺服器
+  rustptt-server/          伺服器本體；deploy/ 是 VPS、Windows、OTA 與 guard 的部署腳本
+  rustptt-denoise/         DPDFNet 降噪函式庫與模型
+  cargo-linux.sh           在 Linux 容器內編譯伺服器
+docs/                    技術文件、設計規格與計畫
+```
 
 ## 文件
 
 * [docs/client.md](docs/client.md)：App 技術細節，包括 Rust 核心與效能數據、PTT 與發話權、提示音與 LED、口袋鎖、GPS、4G 心跳、多頻道管理、支援機型
 * [docs/server.md](docs/server.md)：伺服器，包括和原版 Mumble 的差別、協定擴充、降噪、安裝、設定、OTA、日誌
-* [rust/rustptt-server/deploy/vps/README.md](rust/rustptt-server/deploy/vps/README.md)：Debian VPS 部署（含中國大陸）
-* [rust/rustptt-server/deploy/guard/README.md](rust/rustptt-server/deploy/guard/README.md)：搶佔式主機的自動重建看守程式
+* [server/rustptt-server/deploy/vps/README.md](server/rustptt-server/deploy/vps/README.md)：Debian VPS 部署（含中國大陸）
+* [server/rustptt-server/deploy/guard/README.md](server/rustptt-server/deploy/guard/README.md)：搶佔式主機的自動重建看守程式
 * [docs/superpowers/](docs/superpowers)：各功能的設計規格與實作計畫
 
 ## 參與開發
 
-* 改到雙方都要懂的東西（訊息格式、封包格式、訊息編號、時間常數）時，只改 [`proto/Mumble.proto`](proto/Mumble.proto) 或 [`rust/rustptt-wire`](rust/rustptt-wire)，不要在任何一邊另寫一份。Java 端的對應常數由 `java_abi.rs` 的測試把關。
+* 改到雙方都要懂的東西（訊息格式、封包格式、訊息編號、時間常數）時，只改 [`shared/proto/Mumble.proto`](shared/proto/Mumble.proto) 或 [`shared/rustptt-wire`](shared/rustptt-wire)，不要在任何一邊另寫一份。Java 端的對應常數由 `java_abi.rs` 的測試把關。
 * 在分支上開發，兩台實機（一台 4G、一台 Wi-Fi）測過再合進 `master`。`master` 的每次 push 都會產生新的 APK，經 NAS 的 guard 送到雲端伺服器，對講機按「立即檢查更新」即可升級。
 * 開發階段不保留舊版相容：App 與伺服器一律一起更新到最新版。
 * Commit 訊息使用 `type(scope): 摘要` 格式，例如 `fix(ptt): …`、`refactor(server): …`。
 
 ## 授權與致謝
 
-* **App**（`app/`、`libraries/humla/`、`rust/mumla-*`、`rust/ocb-aes128-rs`）：[GPL-3.0](LICENSE)。衍生自 [Mumla](https://gitlab.com/quite/mumla)（Daniel Lublin），其前身是 Andrew Comminos 的 [Plumble](https://github.com/acomminos/Plumble) 與 [Jumble](https://github.com/acomminos/Jumble)。
-* **伺服器**（`rust/rustptt-server`）：[BSD-3-Clause](rust/rustptt-server/LICENSE)。衍生自 [Mumble](https://github.com/mumble-voip/mumble)。
-* **降噪模型**：[DPDFNet](https://github.com/ceva-ip/DPDFNet)（Ceva, Inc.，Apache-2.0），見 [`LICENSE-DPDFNet`](rust/rustptt-denoise/models/LICENSE-DPDFNet)；以 [tract](https://github.com/sonos/tract)（MIT／Apache-2.0）執行。
+* **App**（`client/`）：[GPL-3.0](LICENSE)。衍生自 [Mumla](https://gitlab.com/quite/mumla)（Daniel Lublin），其前身是 Andrew Comminos 的 [Plumble](https://github.com/acomminos/Plumble) 與 [Jumble](https://github.com/acomminos/Jumble)。
+* **伺服器**（`server/`）：[BSD-3-Clause](server/rustptt-server/LICENSE)。衍生自 [Mumble](https://github.com/mumble-voip/mumble)。
+* **降噪模型**：[DPDFNet](https://github.com/ceva-ip/DPDFNet)（Ceva, Inc.，Apache-2.0），見 [`LICENSE-DPDFNet`](server/rustptt-denoise/models/LICENSE-DPDFNet)；以 [tract](https://github.com/sonos/tract)（MIT／Apache-2.0）執行。

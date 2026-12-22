@@ -1,6 +1,6 @@
 # RustPTT-Server：RustPTT 對講機的語音伺服器
 
-**RustPTT-Server** 是 Android 對講機 App **[RustPTT](../README.md)** 的伺服器，程式碼在本儲存庫的 [`rust/rustptt-server`](../rust/rustptt-server)。
+**RustPTT-Server** 是 Android 對講機 App **[RustPTT](../README.md)** 的伺服器，程式碼在本儲存庫的 [`server/rustptt-server`](../server/rustptt-server)。
 在一台小雲端主機（1 核心、512 MB 就夠）上跑一個執行檔，你的對講機和手機就能在同一個頻道按鍵通話。
 伺服器會先把每個人的聲音降噪、音量拉平再轉給其他人，也負責對講機的定位、APK 更新與日誌收集。
 
@@ -14,7 +14,7 @@
 | :--- | :--- |
 | 風大、雪地、車上**聽不清楚** | 伺服器用 AI 模型（DPDFNet）濾掉風聲與雜音，再把音量拉平，所有人聽到的都是同一份乾淨的聲音。對講機不用自己跑模型，不發燙也不耗電 |
 | 商用 PoC 對講機**要月費、被平台綁住** | 自己架：一個執行檔，不需要資料庫。最小規格的搶佔式雲端主機每小時約 0.002 美元（2026-12 阿里雲張家口實測，價格會浮動） |
-| 便宜的搶佔式主機**會被回收** | 放在 NAS 上的看守程式 [rustptt-guard](../rust/rustptt-server/deploy/guard/README.md) 發現主機不見就自動重建，綁回原本的 IP、還原同一個伺服器身分。實測從主機被刪到伺服器恢復約 1.5–2 分鐘，對講機自己連回來，不用改任何設定。被回收前雲端會先預告，伺服器在最後 15 秒主動斷開所有對講機，讓待機中的對講機也立刻開始重連，不會有人晚好幾分鐘才發現 |
+| 便宜的搶佔式主機**會被回收** | 放在 NAS 上的看守程式 [rustptt-guard](../server/rustptt-server/deploy/guard/README.md) 發現主機不見就自動重建，綁回原本的 IP、還原同一個伺服器身分。實測從主機被刪到伺服器恢復約 1.5–2 分鐘，對講機自己連回來，不用改任何設定。被回收前雲端會先預告，伺服器在最後 15 秒主動斷開所有對講機，讓待機中的對講機也立刻開始重連，不會有人晚好幾分鐘才發現 |
 | 4G 待機**很耗電** | 閒置逾時預設 900 秒，並提供「探測連線」讓對講機自己測出電信能撐多久的心跳（最長可拉到 435 秒），4G 數據機少被喚醒 |
 | 出國、到**中國大陸**用當地 SIM | 可以架在阿里雲、騰訊雲的大陸區域。連不到 GitHub 時有離線安裝包；看守程式會用雲端內網快取，重建時不必走跨境網路 |
 | **管理**要開電腦很麻煩 | 用手機的 RustPTT App 以管理員登入，就能新增／刪除頻道、把人移到別的頻道、在地圖上看所有人的位置、要某台對講機上傳日誌 |
@@ -42,7 +42,7 @@
 要用手機管理：啟動時設定 `MUMBLE_SUPERUSER_PASSWORD`，手機以使用者名稱 `SuperUser` 和這個密碼登入。
 管理員帳號只放在管理者自己的手機上，不要設定到隊員的對講機。
 
-想用搶佔式主機省錢、被回收後自動重建：見 [`deploy/guard/README.md`](../rust/rustptt-server/deploy/guard/README.md)。
+想用搶佔式主機省錢、被回收後自動重建：見 [`deploy/guard/README.md`](../server/rustptt-server/deploy/guard/README.md)。
 
 ## 功能一覽
 
@@ -61,10 +61,10 @@
 
 以下是給要部署、除錯或改程式的人看的細節。
 
-程式碼在 [`rust/rustptt-server`](../rust/rustptt-server)（降噪函式庫在 [`rust/rustptt-denoise`](../rust/rustptt-denoise)）。
+程式碼在 [`server/rustptt-server`](../server/rustptt-server)（降噪函式庫在 [`server/rustptt-denoise`](../server/rustptt-denoise)）。
 它以純 Rust 重寫，衍生自 [Mumble](https://github.com/mumble-voip/mumble)，只實作 RustPTT 用到的部分：TLS 控制通道、OCB2 加密 UDP 語音、UDP 不通時改走 TCP。
-協定定義 [`proto/Mumble.proto`](../proto/Mumble.proto) 是 client 與 server 共用的唯一一份；
-封包格式、訊息編號與雙方共同遵守的時間常數在共用 crate [`rust/rustptt-wire`](../rust/rustptt-wire)。
+協定定義 [`shared/proto/Mumble.proto`](../shared/proto/Mumble.proto) 是 client 與 server 共用的唯一一份；
+封包格式、訊息編號與雙方共同遵守的時間常數在共用 crate [`shared/rustptt-wire`](../shared/rustptt-wire)。
 
 ### 和原版 Mumble Server 的差別
 
@@ -89,7 +89,7 @@
 
 ### RustPTT 協定擴充
 
-都加在 [`proto/Mumble.proto`](../proto/Mumble.proto)，編號常數在 [`rustptt-wire`](../rust/rustptt-wire)：
+都加在 [`shared/proto/Mumble.proto`](../shared/proto/Mumble.proto)，編號常數在 [`rustptt-wire`](../shared/rustptt-wire)：
 
 | 位置 | 欄位／訊息 | 用途 |
 | :--- | :--- | :--- |
@@ -255,9 +255,9 @@ status: users=2 udp=1 tcp=1 voice_dropped=0 resyncs=0 path_switches=2 denoise_pr
 * `journalctl -u rustptt-server | grep -i watchdog` 可看到看門狗逾時與「withholding the systemd ping」警告。
 
 從開發機打包並部署到 VPS（`package.sh`、`deploy.sh`）、資料碟、NAS 測試 VM 等細節見
-[`rust/rustptt-server/deploy/vps/README.md`](../rust/rustptt-server/deploy/vps/README.md)。
+[`server/rustptt-server/deploy/vps/README.md`](../server/rustptt-server/deploy/vps/README.md)。
 
-搶佔式 VPS 被回收時由 NAS 上的看守自動重建，見 [`rust/rustptt-server/deploy/guard/README.md`](../rust/rustptt-server/deploy/guard/README.md)。
+搶佔式 VPS 被回收時由 NAS 上的看守自動重建，見 [`server/rustptt-server/deploy/guard/README.md`](../server/rustptt-server/deploy/guard/README.md)。
 
 ### Windows
 
@@ -389,7 +389,7 @@ Linux 安裝可讓 CI 自動推送：`./install.sh --ota-key ota_key.pub` 會建
 tar -cf - latest.apk latest.json | ssh -i ota_key rustptt-ota@<伺服器> update     # 成功印出 ok <version_name> <sha256>
 ```
 
-CI 需要的 secrets（`OTA_SSH_KEY`、`OTA_TARGETS`、`OTA_KNOWN_HOSTS`）見 [`deploy/vps/README.md`](../rust/rustptt-server/deploy/vps/README.md)。
+CI 需要的 secrets（`OTA_SSH_KEY`、`OTA_TARGETS`、`OTA_KNOWN_HOSTS`）見 [`deploy/vps/README.md`](../server/rustptt-server/deploy/vps/README.md)。
 使用這個帳號前，請先把 sshd 設成只接受金鑰登入。
 
 ### 收日誌
@@ -411,11 +411,11 @@ Windows 則在設好相同 `RUSTPTT_DATA_DIR` 的命令提示字元執行 `rustp
 
 ## 從原始碼編譯
 
-需要 Rust stable；降噪功能需要 libopus（Debian：`libopus-dev`）。`build.rs` 會用 protox 編譯 `proto/Mumble.proto`，不需要 `protoc`，
+需要 Rust stable；降噪功能需要 libopus（Debian：`libopus-dev`）。`build.rs` 會用 protox 編譯 `shared/proto/Mumble.proto`，不需要 `protoc`，
 但必須在完整的儲存庫裡編譯。
 
 ```bash
-cd rust/rustptt-server
+cd server/rustptt-server
 cargo build --release --features denoise     # 不加 --features denoise 則沒有降噪，只轉發語音
 cargo test --features denoise
 ```
@@ -423,14 +423,14 @@ cargo test --features denoise
 Linux 靜態執行檔（musl，靜態連結 libopus）在 Docker 容器裡編譯，產物都放在固定的 Docker volume，不寫進工作目錄：
 
 ```bash
-rust/cargo-linux.sh rustptt-server build --release --locked --features denoise --target x86_64-unknown-linux-musl
-rust/rustptt-server/deploy/vps/package.sh     # 打包成 VPS 安裝包（rust/dist/）
+server/cargo-linux.sh rustptt-server build --release --locked --features denoise --target x86_64-unknown-linux-musl
+server/rustptt-server/deploy/vps/package.sh     # 打包成 VPS 安裝包（server/dist/）
 ```
 
 Docker 映像檔（在儲存庫根目錄執行）：
 
 ```bash
-docker build -f rust/rustptt-server/Dockerfile -t rustptt-server-rs .
+docker build -f server/rustptt-server/Dockerfile -t rustptt-server-rs .
 ```
 
 推送到 `master` 時，GitHub Actions（[`.github/workflows/rs-server.yml`](../.github/workflows/rs-server.yml)）會跑測試、建 VPS 安裝包並發布映像檔到 GHCR。
@@ -439,8 +439,8 @@ docker build -f rust/rustptt-server/Dockerfile -t rustptt-server-rs .
 
 ## 授權
 
-* RustPTT-Server（`rust/rustptt-server`）衍生自 [Mumble](https://github.com/mumble-voip/mumble)，採 **BSD-3-Clause**，見 [`rust/rustptt-server/LICENSE`](../rust/rustptt-server/LICENSE)。
+* RustPTT-Server（`server/rustptt-server`）衍生自 [Mumble](https://github.com/mumble-voip/mumble)，採 **BSD-3-Clause**，見 [`server/rustptt-server/LICENSE`](../server/rustptt-server/LICENSE)。
 * 降噪模型：[DPDFNet](https://github.com/ceva-ip/DPDFNet)（Ceva, Inc.，Apache-2.0），來源版本、SHA-256 與授權見
-  [`rust/rustptt-denoise/models/README.md`](../rust/rustptt-denoise/models/README.md) 與 [`LICENSE-DPDFNet`](../rust/rustptt-denoise/models/LICENSE-DPDFNet)；
+  [`server/rustptt-denoise/models/README.md`](../server/rustptt-denoise/models/README.md) 與 [`LICENSE-DPDFNet`](../server/rustptt-denoise/models/LICENSE-DPDFNet)；
   以 [tract](https://github.com/sonos/tract)（MIT／Apache-2.0）執行。
 * 問題回報請註明是 RustPTT-Server，而不是原版 Mumble。
