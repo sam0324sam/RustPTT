@@ -38,6 +38,9 @@ const LATE_PACKET_SUPPRESS_MS: u128 = 1_000;
 // waiting for MAX_CONSEC_MISS (1.5 s). Queued voice always plays out first (Speex may have grown
 // its delay on 4G or TCP), and IDLE over TCP may overtake the last UDP packets.
 const IDLE_END_NO_PACKET_MS: u128 = 200;
+// After an IDLE end, packets of that session up to this many frames past its last sequence
+// number are its late tail (dropped silently for LATE_PACKET_SUPPRESS_MS), not a new spurt.
+const IDLE_LATE_TAIL_FRAMES: i32 = 50;
 
 const TONE_START_LOW_HZ: f32 = 900.0;
 const TONE_START_LOW_MS: usize = 50;
@@ -132,6 +135,8 @@ impl ToneSegment {
 struct RxToneGenerator {
     #[cfg(test)]
     end_rx_enqueued: u32,
+    #[cfg(test)]
+    start_rx_enqueued: u32,
     enabled: bool,
     queue: VecDeque<ToneSegment>,
     /// Samples into the last mixed chunk at which the permit tone's final sample was mixed.
@@ -143,6 +148,8 @@ impl RxToneGenerator {
         Self {
             #[cfg(test)]
             end_rx_enqueued: 0,
+            #[cfg(test)]
+            start_rx_enqueued: 0,
             enabled: true,
             queue: VecDeque::with_capacity(MAX_QUEUED_TONES),
             permit_tone_end_offset: None,
@@ -173,6 +180,10 @@ impl RxToneGenerator {
         self.strip_trailing_silence();
         if self.queue.len() + 3 > MAX_QUEUED_TONES {
             return;
+        }
+        #[cfg(test)]
+        {
+            self.start_rx_enqueued += 1;
         }
         self.queue.push_back(ToneSegment::new(
             TONE_START_LOW_HZ,
@@ -1145,11 +1156,14 @@ impl RxMixerEngine {
                 {
                     return;
                 }
-                // A spurt ended by IDLE before its terminator arrived: the late terminator (and
-                // the server's resends of it) must not open a new spurt and a second end tone.
+                // A spurt ended by IDLE before its tail arrived: the late tail, its terminator and
+                // the server's resends of it, must not open a new spurt with a second start tone
+                // and a second end tone. A real new spurt restarts its sequence numbers, or comes
+                // after the next GRANTED, later than this window.
                 if ended_by_idle
                     && elapsed_ms < LATE_PACKET_SUPPRESS_MS
-                    && is_terminator_packet(payload)
+                    && (is_terminator_packet(payload)
+                        || seq <= last_seq.saturating_add(IDLE_LATE_TAIL_FRAMES))
                 {
                     return;
                 }
@@ -1855,6 +1869,32 @@ mod tests {
         let (talking, passive) = mix_counting(&mut mixer, 6, 400);
         assert_eq!((talking, passive), (0, 0));
         assert_eq!(mixer.tone_gen.end_rx_enqueued, 1);
+    }
+
+    #[test]
+    fn late_tail_after_an_idle_end_gives_no_second_start_or_end_tone() {
+        let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
+        let mut mixer = RxMixerEngine::new(960);
+        for seq in [0, 2, 4] {
+            mixer.push_packet(7, 0, seq, &encode_tone_packet(&mut enc, false));
+        }
+        assert!(mixer.end_session_on_idle(7));
+        std::thread::sleep(std::time::Duration::from_millis(
+            IDLE_END_NO_PACKET_MS as u64 + 10,
+        ));
+        let (talking, passive) = mix_counting(&mut mixer, 7, 400);
+        assert_eq!((talking, passive), (1, 1));
+        let start_tones = mixer.tone_gen.start_rx_enqueued;
+        // The tail that IDLE overtook: voice past the last sequence number, then its terminator.
+        for seq in [6, 8, 10] {
+            mixer.push_packet(7, 0, seq, &encode_tone_packet(&mut enc, false));
+        }
+        mixer.push_packet(7, 0, 12, &encode_tone_packet(&mut enc, true));
+        let (talking, passive) = mix_counting(&mut mixer, 7, 400);
+        assert_eq!((talking, passive), (0, 0));
+        assert_eq!(mixer.tone_gen.end_rx_enqueued, 1);
+        assert_eq!(mixer.tone_gen.start_rx_enqueued, start_tones);
+        assert_eq!(mixer.active_session_count(), 0);
     }
 
     #[test]
