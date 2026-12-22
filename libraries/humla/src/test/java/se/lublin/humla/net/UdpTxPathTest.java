@@ -29,10 +29,45 @@ public class UdpTxPathTest {
         long press = 100_000;
         long lastRx = press - 40_000;
         assertFalse(p.onPress(press, age(press, lastRx)));
+        int pings = 0;
         for (long t = press + 300; t < press + 4_500; t += 20) {
             assertFalse("packet at +" + (t - press), p.useUdp(t, age(t, lastRx)));
-            assertFalse(p.pingDue(t)); // pings every 1 s only while on UDP
+            if (p.pingDue(t)) {
+                pings++; // no pong comes back while UDP is blocked
+            }
         }
+        assertEquals("one ping a second on the tunnel too", 4, pings);
+    }
+
+    @Test
+    public void unblockedUdpBringsATunnelSpurtBackWithinTheSameSpurt() {
+        // UDP dies mid-spurt, the spurt moves to the tunnel, then UDP comes back.
+        UdpTxPath p = new UdpTxPath();
+        long press = 100_000;
+        long lastRx = press - 100;
+        long unblockAt = press + 6_000;
+        long pongLands = -1;
+        assertTrue(p.onPress(press, age(press, lastRx)));
+        boolean wentToTunnel = false;
+        long backOnUdpAt = -1;
+        for (long t = press + 20; t < press + 10_000; t += 20) {
+            if (pongLands >= 0 && t >= pongLands) {
+                lastRx = pongLands;
+                pongLands = -1;
+            }
+            if (p.pingDue(t) && t >= unblockAt) {
+                pongLands = t + 80;
+            }
+            boolean udp = p.useUdp(t, age(t, lastRx));
+            if (!udp) {
+                wentToTunnel = true;
+            } else if (wentToTunnel && backOnUdpAt < 0) {
+                backOnUdpAt = t;
+            }
+        }
+        assertTrue(wentToTunnel);
+        assertTrue("back on UDP at " + backOnUdpAt, backOnUdpAt > unblockAt
+                && backOnUdpAt <= unblockAt + UdpTxPath.PING_INTERVAL_MS + 100);
     }
 
     @Test

@@ -11,8 +11,9 @@ package se.lublin.humla.net;
  *     datagram (pong or voice) arrived within {@link #FRESH_MS}; otherwise on the tunnel.</li>
  *     <li>On the tunnel, the first datagram that arrives after the switch (normally the press
  *     ping's pong) moves the spurt to UDP.</li>
- *     <li>On UDP during a spurt, a ping goes out every {@link #PING_INTERVAL_MS}; if no datagram
- *     arrived for {@link #STALE_MS}, the spurt moves back to the tunnel.</li>
+ *     <li>During a spurt, a ping goes out every {@link #PING_INTERVAL_MS} on either path. On UDP,
+ *     if no datagram arrived for {@link #STALE_MS}, the spurt moves back to the tunnel; on the
+ *     tunnel, the pings' pongs bring it back to UDP once UDP works again.</li>
  * </ul>
  * Switching mid-spurt is safe: the encoder numbers the packets, not the path, so the sequence
  * stays continuous at the receiver.
@@ -28,7 +29,7 @@ public final class UdpTxPath {
     public static final long FRESH_MS = 5_000L;
     /** On UDP, the spurt falls back to the tunnel after this long without a datagram. */
     public static final long STALE_MS = 2_000L;
-    /** On UDP, a ping goes out this often while the spurt lasts. */
+    /** A ping goes out this often while the spurt lasts, on either path. */
     public static final long PING_INTERVAL_MS = 1_000L;
 
     /** What a packet decision changed, for the caller's log. */
@@ -105,9 +106,9 @@ public final class UdpTxPath {
         return mLastSwitch;
     }
 
-    /** True when a keepalive ping is due now (on UDP during a spurt); marks it sent. */
+    /** True when a ping is due now (during a spurt, on either path); marks it sent. */
     public synchronized boolean pingDue(long nowMs) {
-        if (!mSpurt || !mUdp || nowMs - mLastPingMs < PING_INTERVAL_MS) {
+        if (!mSpurt || nowMs - mLastPingMs < PING_INTERVAL_MS) {
             return false;
         }
         mLastPingMs = nowMs;

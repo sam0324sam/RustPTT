@@ -798,7 +798,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
     /**
      * Whether a TX voice packet goes over UDP now: the transport allows UDP and a UDP datagram
-     * proved it fresh. Also sends the 1 s spurt ping while on UDP.
+     * proved it fresh. Also sends the 1 s spurt ping, on either path.
      */
     private boolean voiceOverUdp() {
         HumlaUDP udp = mUDP;
