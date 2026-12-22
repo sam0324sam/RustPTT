@@ -6,12 +6,14 @@ on:
       - master
     tags:
       - 'v*'
-    # Server-only changes must not rebuild the APK or push staging OTA.
+    # Server-only and docs-only changes must not rebuild the APK or push staging OTA.
     paths-ignore:
       - 'server/**'
       - '.github/workflows/rs-server*.yml'
       - '.github/workflows/guard.yml'
       - '.github/workflows/denoise-bench.yml'
+      - 'docs/**'
+      - '**.md'
   pull_request:
     branches:
       - master
@@ -20,6 +22,8 @@ on:
       - '.github/workflows/rs-server*.yml'
       - '.github/workflows/guard.yml'
       - '.github/workflows/denoise-bench.yml'
+      - 'docs/**'
+      - '**.md'
   workflow_dispatch:
     inputs:
       gradle_task:

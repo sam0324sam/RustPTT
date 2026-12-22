@@ -151,7 +151,7 @@ docker build -f server/rustptt-server/Dockerfile -t rustptt-server-rs .
 
 | 觸發 | Workflow | 結果 |
 | :--- | :--- | :--- |
-| push 到 `master`（只改伺服器時不觸發） | [`build-apk.yml`](.github/workflows/build-apk.yml) | 測試、Lint、建 APK，發布到 [`dev-latest`](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)，並把 OTA 推到 `OTA_TARGETS`（NAS）；NAS 上的 [guard](server/rustptt-server/deploy/guard/README.md) 再自動轉送到各雲端伺服器，並發 Telegram 通知 |
+| push 到 `master`（只改伺服器或文件時不觸發） | [`build-apk.yml`](.github/workflows/build-apk.yml) | 測試、Lint、建 APK，發布到 [`dev-latest`](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)，並把 OTA 推到 `OTA_TARGETS`（NAS）；NAS 上的 [guard](server/rustptt-server/deploy/guard/README.md) 再自動轉送到各雲端伺服器，並發 Telegram 通知 |
 | tag `v*` | `build-apk.yml` | App 正式版 Release |
 | 手動 | [`promote-ota.yml`](.github/workflows/promote-ota.yml) | 把指定的 build 直接推到 `OTA_PROD_TARGETS`（目前未設定，平常不需要） |
 | push 到 `master`（改到伺服器時） | [`rs-server.yml`](.github/workflows/rs-server.yml) | Linux／Windows 測試、VPS 安裝包模擬安裝、Docker 映像檔推到 GHCR |
