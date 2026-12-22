@@ -92,20 +92,14 @@ pub fn apply_state_in_dir(base: &Path, state: LedState) -> bool {
     let green = base.join("green");
     match state {
         LedState::Off => set_channel_off(&red) & set_channel_off(&green),
-        LedState::IdleConnected => {
-            set_channel_off(&red) & set_channel_blink(&green, 200, 4500)
-        }
-        LedState::Disconnected => {
-            set_channel_off(&green) & set_channel_blink(&red, 300, 1500)
-        }
+        LedState::IdleConnected => set_channel_off(&red) & set_channel_blink(&green, 200, 4500),
+        LedState::Disconnected => set_channel_off(&green) & set_channel_blink(&red, 300, 1500),
         LedState::TxTalking => set_channel_off(&green) & set_channel_solid(&red),
         LedState::RxReceiving => set_channel_off(&red) & set_channel_solid(&green),
         LedState::LowBatteryIdle => {
             set_channel_blink(&red, 200, 3500) & set_channel_blink(&green, 200, 3500)
         }
-        LedState::BusyError => {
-            set_channel_off(&green) & set_channel_blink(&red, 100, 100)
-        }
+        LedState::BusyError => set_channel_off(&green) & set_channel_blink(&red, 100, 100),
     }
 }
 

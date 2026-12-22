@@ -100,7 +100,9 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerCreat
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerPushRawVoicePacket`; nothing else defines it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPushRawVoicePacket<'local>(
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPushRawVoicePacket<
+    'local,
+>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -191,7 +193,11 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerMixFr
             let missing = engine.jitter_missing_frames();
             let avg_us = engine.decode_avg_us();
             drop(engine);
-            if ok && env.set_short_array_region(&out_pcm, 0, &out_buf[..req_usize]).is_err() {
+            if ok
+                && env
+                    .set_short_array_region(&out_pcm, 0, &out_buf[..req_usize])
+                    .is_err()
+            {
                 let _ = env.exception_clear();
                 return (false, missing, avg_us);
             }
@@ -210,7 +216,11 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerMixFr
 
         let mut emitted_events = 0usize;
         if !events.is_empty() && !out_talk_events.is_null() {
-            let max_ints = env.get_array_length(&out_talk_events).ok().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+            let max_ints = env
+                .get_array_length(&out_talk_events)
+                .ok()
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0);
             let max_events = (max_ints / 2).min(events.len()).min(16);
             if max_events > 0 {
                 let mut flat = [0i32; 32];
@@ -218,7 +228,10 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerMixFr
                     flat[i * 2] = sid;
                     flat[i * 2 + 1] = i32::from(st);
                 }
-                if env.set_int_array_region(&out_talk_events, 0, &flat[..max_events * 2]).is_err() {
+                if env
+                    .set_int_array_region(&out_talk_events, 0, &flat[..max_events * 2])
+                    .is_err()
+                {
                     let _ = env.exception_clear();
                 } else {
                     emitted_events = max_events;
@@ -263,7 +276,10 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerWaitF
             }
         } else {
             let ms = u64::try_from(timeout_ms).unwrap_or(100);
-            match slot.wake_cv.wait_timeout(pending, Duration::from_millis(ms)) {
+            match slot
+                .wake_cv
+                .wait_timeout(pending, Duration::from_millis(ms))
+            {
                 Ok((res, _)) => res,
                 Err(poisoned) => poisoned.into_inner().0,
             }
@@ -289,7 +305,9 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerNotif
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerSetTonesEnabled`; nothing else defines it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerSetTonesEnabled<'local>(
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerSetTonesEnabled<
+    'local,
+>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -465,7 +483,9 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioOutput
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeAaudioOutputPollEvents`; nothing else defines it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioOutputPollEvents<'local>(
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioOutputPollEvents<
+    'local,
+>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -637,7 +657,11 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeAaudioInputP
             .unwrap_or(0);
         let copy_len = pkt.len().min(max_len);
         let i8_slice: Vec<i8> = pkt[..copy_len].iter().map(|&b| b as i8).collect();
-        if copy_len > 0 && env.set_byte_array_region(&out_packet, 0, &i8_slice).is_err() {
+        if copy_len > 0
+            && env
+                .set_byte_array_region(&out_packet, 0, &i8_slice)
+                .is_err()
+        {
             let _ = env.exception_clear();
             return 0;
         }

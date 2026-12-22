@@ -1,8 +1,10 @@
-﻿//! Fast-path JNI bridge exposing Opus, Speex, RNNoise, and VoiceTxPipeline operations on
+//! Fast-path JNI bridge exposing Opus, Speex, RNNoise, and VoiceTxPipeline operations on
 //! `se.lublin.humla.audio.NativeAudio` inside the unified `libmumla_native.so`.
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JLongArray, JObjectArray, JShortArray};
+use jni::objects::{
+    JByteArray, JClass, JFloatArray, JIntArray, JLongArray, JObjectArray, JShortArray,
+};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use mumla_audio::{
     JITTER_BUFFER_BAD_ARGUMENT, JITTER_BUFFER_OK, JitterBuffer, OPUS_BAD_ARG, OpusDecoder,
@@ -62,9 +64,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeOpusEncoderC
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeOpusEncoderCtlSetInt`; nothing else defines it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeOpusEncoderCtlSetInt<
-    'local,
->(
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeOpusEncoderCtlSetInt<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -81,9 +81,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeOpusEncoderC
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeOpusEncoderCtlGetInt`; nothing else defines it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeOpusEncoderCtlGetInt<
-    'local,
->(
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeOpusEncoderCtlGetInt<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -131,7 +129,8 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeOpusEncode<'
                 return OPUS_BAD_ARG;
             }
             with_byte_scratch(max_bytes, |out_buf| {
-                let encoded = OPUS_ENCODERS.with(handle, |enc| enc.encode(pcm_buf, frame_usize, out_buf));
+                let encoded =
+                    OPUS_ENCODERS.with(handle, |enc| enc.encode(pcm_buf, frame_usize, out_buf));
                 match encoded {
                     Some(Ok(n)) => {
                         if write_byte_region(&env, &out_data, 0, &out_buf[..n]).is_none() {
@@ -218,8 +217,9 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeOpusDecodeFl
 
         let decode_with_packet = |packet: Option<&[u8]>| -> jint {
             with_float_scratch(frame_usize, |out_buf| {
-                let decoded =
-                    OPUS_DECODERS.with(handle, |dec| dec.decode_float(packet, out_buf, frame_usize, fec));
+                let decoded = OPUS_DECODERS.with(handle, |dec| {
+                    dec.decode_float(packet, out_buf, frame_usize, fec)
+                });
                 match decoded {
                     Some(Ok(samples)) => {
                         if write_float_prefix(&env, &out_pcm, &out_buf[..samples]).is_none() {
@@ -236,8 +236,10 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeOpusDecodeFl
         if data.is_null() {
             decode_with_packet(None)
         } else {
-            with_read_bytes(&env, &data, offset, len, |pkt| decode_with_packet(Some(pkt)))
-                .unwrap_or(OPUS_BAD_ARG)
+            with_read_bytes(&env, &data, offset, len, |pkt| {
+                decode_with_packet(Some(pkt))
+            })
+            .unwrap_or(OPUS_BAD_ARG)
         }
     }))
     .unwrap_or(OPUS_BAD_ARG)
@@ -268,8 +270,9 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeOpusDecodeSh
 
         let decode_with_packet = |packet: Option<&[u8]>| -> jint {
             with_short_scratch(frame_usize, |out_buf| {
-                let decoded =
-                    OPUS_DECODERS.with(handle, |dec| dec.decode_short(packet, out_buf, frame_usize, fec));
+                let decoded = OPUS_DECODERS.with(handle, |dec| {
+                    dec.decode_short(packet, out_buf, frame_usize, fec)
+                });
                 match decoded {
                     Some(Ok(samples)) => {
                         if write_short_prefix(&env, &out_pcm, &out_buf[..samples]).is_none() {
@@ -286,8 +289,10 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeOpusDecodeSh
         if data.is_null() {
             decode_with_packet(None)
         } else {
-            with_read_bytes(&env, &data, offset, len, |pkt| decode_with_packet(Some(pkt)))
-                .unwrap_or(OPUS_BAD_ARG)
+            with_read_bytes(&env, &data, offset, len, |pkt| {
+                decode_with_packet(Some(pkt))
+            })
+            .unwrap_or(OPUS_BAD_ARG)
         }
     }))
     .unwrap_or(OPUS_BAD_ARG)
@@ -439,7 +444,9 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeJitterBuffer
         let seq_u16 = u16::try_from(sequence & 0xFFFF).unwrap_or(0);
         let user_u32 = u32::from_ne_bytes(user_data.to_ne_bytes());
         let _ = with_read_bytes(&env, &data, offset, len, |pkt| {
-            JITTER_BUFFERS.with(handle, |jb| jb.put(pkt, ts_u32, span_u32, seq_u16, user_u32));
+            JITTER_BUFFERS.with(handle, |jb| {
+                jb.put(pkt, ts_u32, span_u32, seq_u16, user_u32)
+            });
         });
     }));
 }
@@ -471,7 +478,8 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeJitterBuffer
         }
 
         with_byte_scratch(max_usize, |out_buf| {
-            let Some(outcome) = JITTER_BUFFERS.with(handle, |jb| jb.get(out_buf, frame_size)) else {
+            let Some(outcome) = JITTER_BUFFERS.with(handle, |jb| jb.get(out_buf, frame_size))
+            else {
                 return JITTER_BUFFER_BAD_ARGUMENT;
             };
             if outcome.status == JITTER_BUFFER_OK {
@@ -642,9 +650,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeSpeexPreproc
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeSpeexResamplerCreate`; nothing else defines it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeSpeexResamplerCreate<
-    'local,
->(
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeSpeexResamplerCreate<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,
     channels: jint,
@@ -766,8 +772,8 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeSpeexDecodeF
         }
         let decode_with_packet = |packet: Option<&[u8]>| -> jint {
             with_float_scratch(frame_usize, |out_buf| {
-                let decoded =
-                    SPEEX_DECODERS.with(handle, |dec| dec.decode_float(packet, out_buf, frame_usize));
+                let decoded = SPEEX_DECODERS
+                    .with(handle, |dec| dec.decode_float(packet, out_buf, frame_usize));
                 match decoded {
                     Some(Ok(samples)) => {
                         if write_float_prefix(&env, &out_pcm, &out_buf[..samples]).is_none() {
@@ -784,8 +790,10 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeSpeexDecodeF
         if data.is_null() {
             decode_with_packet(None)
         } else {
-            with_read_bytes(&env, &data, offset, len, |pkt| decode_with_packet(Some(pkt)))
-                .unwrap_or(-1)
+            with_read_bytes(&env, &data, offset, len, |pkt| {
+                decode_with_packet(Some(pkt))
+            })
+            .unwrap_or(-1)
         }
     }))
     .unwrap_or(-1)
@@ -812,8 +820,8 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeSpeexDecodeS
         }
         let decode_with_packet = |packet: Option<&[u8]>| -> jint {
             with_short_scratch(frame_usize, |out_buf| {
-                let decoded =
-                    SPEEX_DECODERS.with(handle, |dec| dec.decode_short(packet, out_buf, frame_usize));
+                let decoded = SPEEX_DECODERS
+                    .with(handle, |dec| dec.decode_short(packet, out_buf, frame_usize));
                 match decoded {
                     Some(Ok(samples)) => {
                         if write_short_prefix(&env, &out_pcm, &out_buf[..samples]).is_none() {
@@ -830,8 +838,10 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeSpeexDecodeS
         if data.is_null() {
             decode_with_packet(None)
         } else {
-            with_read_bytes(&env, &data, offset, len, |pkt| decode_with_packet(Some(pkt)))
-                .unwrap_or(-1)
+            with_read_bytes(&env, &data, offset, len, |pkt| {
+                decode_with_packet(Some(pkt))
+            })
+            .unwrap_or(-1)
         }
     }))
     .unwrap_or(-1)
@@ -1112,7 +1122,10 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeMixFloatToSh
         if count == 0 || out_len == 0 || sources.is_null() || out_pcm.is_null() || out_offset < 0 {
             return;
         }
-        let Ok(arr_count) = env.get_array_length(&sources).map(|n| usize::try_from(n).unwrap_or(0)) else {
+        let Ok(arr_count) = env
+            .get_array_length(&sources)
+            .map(|n| usize::try_from(n).unwrap_or(0))
+        else {
             let _ = env.exception_clear();
             return;
         };
@@ -1141,7 +1154,10 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeMixFloatToSh
                 continue;
             }
             let float_arr = JFloatArray::from(obj);
-            let Ok(flen) = env.get_array_length(&float_arr).map(|n| usize::try_from(n).unwrap_or(0)) else {
+            let Ok(flen) = env
+                .get_array_length(&float_arr)
+                .map(|n| usize::try_from(n).unwrap_or(0))
+            else {
                 let _ = env.exception_clear();
                 continue;
             };
@@ -1167,7 +1183,10 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeMixFloatToSh
         with_short_scratch(out_len, |out_buf| {
             let mut accum = Vec::new();
             mix_float_to_short(&slices, out_buf, &mut accum);
-            if env.set_short_array_region(&out_pcm, out_offset, out_buf).is_err() {
+            if env
+                .set_short_array_region(&out_pcm, out_offset, out_buf)
+                .is_err()
+            {
                 let _ = env.exception_clear();
             }
         });

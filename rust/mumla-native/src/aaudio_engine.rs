@@ -72,17 +72,9 @@ mod android_impl {
 
     type FnCreateStreamBuilder = unsafe extern "C" fn(*mut *mut AAudioStreamBuilder) -> i32;
     type FnBuilderSetI32 = unsafe extern "C" fn(*mut AAudioStreamBuilder, i32);
-    type FnDataCallback = unsafe extern "C" fn(
-        *mut AAudioStream,
-        *mut c_void,
-        *mut c_void,
-        i32,
-    ) -> i32;
-    type FnErrorCallback = unsafe extern "C" fn(
-        *mut AAudioStream,
-        *mut c_void,
-        i32,
-    );
+    type FnDataCallback =
+        unsafe extern "C" fn(*mut AAudioStream, *mut c_void, *mut c_void, i32) -> i32;
+    type FnErrorCallback = unsafe extern "C" fn(*mut AAudioStream, *mut c_void, i32);
     type FnBuilderSetDataCb =
         unsafe extern "C" fn(*mut AAudioStreamBuilder, FnDataCallback, *mut c_void);
     type FnBuilderSetErrorCb =
@@ -147,7 +139,10 @@ mod android_impl {
                     set_channel_count: load_sym(handle, c"AAudioStreamBuilder_setChannelCount")?,
                     set_format: load_sym(handle, c"AAudioStreamBuilder_setFormat")?,
                     set_sharing_mode: load_sym(handle, c"AAudioStreamBuilder_setSharingMode")?,
-                    set_performance_mode: load_sym(handle, c"AAudioStreamBuilder_setPerformanceMode")?,
+                    set_performance_mode: load_sym(
+                        handle,
+                        c"AAudioStreamBuilder_setPerformanceMode",
+                    )?,
                     set_usage: load_sym(handle, c"AAudioStreamBuilder_setUsage"),
                     set_content_type: load_sym(handle, c"AAudioStreamBuilder_setContentType"),
                     set_input_preset: load_sym(handle, c"AAudioStreamBuilder_setInputPreset"),
@@ -197,7 +192,9 @@ mod android_impl {
             // SAFETY: `stream` is active during its data callback.
             let xruns = unsafe { (api.get_xrun_count)(stream) };
             if xruns >= 0 {
-                ctx.shared.xrun_count.store(i64::from(xruns), Ordering::Relaxed);
+                ctx.shared
+                    .xrun_count
+                    .store(i64::from(xruns), Ordering::Relaxed);
             }
         }
 
@@ -207,12 +204,14 @@ mod android_impl {
                 let produced = if let Ok(mut engine) = ctx.shared.rx_slot.engine.try_lock() {
                     ctx.events_scratch.clear();
                     let ok = engine.mix_next_frame(&mut ctx.pcm_buf, &mut ctx.events_scratch);
-                    ctx.shared
-                        .missing_frames
-                        .store(i64::try_from(engine.jitter_missing_frames()).unwrap_or(i64::MAX), Ordering::Relaxed);
-                    ctx.shared
-                        .decode_avg_us
-                        .store(i64::try_from(engine.decode_avg_us()).unwrap_or(i64::MAX), Ordering::Relaxed);
+                    ctx.shared.missing_frames.store(
+                        i64::try_from(engine.jitter_missing_frames()).unwrap_or(i64::MAX),
+                        Ordering::Relaxed,
+                    );
+                    ctx.shared.decode_avg_us.store(
+                        i64::try_from(engine.decode_avg_us()).unwrap_or(i64::MAX),
+                        Ordering::Relaxed,
+                    );
                     if !ctx.events_scratch.is_empty() {
                         ctx.shared.push_events_nonblocking(&ctx.events_scratch);
                     }
@@ -409,7 +408,8 @@ mod android_impl {
                     && !self.shared.disconnected.load(Ordering::Acquire)
                     && timeout_ms != 0
                 {
-                    let wait_dur = Duration::from_millis(u64::try_from(timeout_ms.max(1)).unwrap_or(100));
+                    let wait_dur =
+                        Duration::from_millis(u64::try_from(timeout_ms.max(1)).unwrap_or(100));
                     q = match self.shared.event_cv.wait_timeout(q, wait_dur) {
                         Ok((guard, _)) => guard,
                         Err(p) => p.into_inner().0,
@@ -535,9 +535,14 @@ mod android_impl {
                     if let Ok(udp_len) = enc_res
                         && udp_len > 0
                     {
-                        let elapsed_us = i64::try_from(start.elapsed().as_micros()).unwrap_or(i64::MAX);
+                        let elapsed_us =
+                            i64::try_from(start.elapsed().as_micros()).unwrap_or(i64::MAX);
                         let prev = ctx.shared.encode_avg_us.load(Ordering::Relaxed);
-                        let ema = if prev == 0 { elapsed_us } else { (prev * 7 + elapsed_us) / 8 };
+                        let ema = if prev == 0 {
+                            elapsed_us
+                        } else {
+                            (prev * 7 + elapsed_us) / 8
+                        };
                         ctx.shared.encode_avg_us.store(ema, Ordering::Relaxed);
                         if udp_handle > 0 {
                             let _ = crate::udp_engine::send_voice_packet(
@@ -695,7 +700,10 @@ mod android_impl {
                 .amplitude_boost_bits
                 .store(amplitude_boost.to_bits(), Ordering::Relaxed);
             self.shared.udp_handle.store(udp_handle, Ordering::Release);
-            let was_tx = self.shared.transmitting.swap(transmitting, Ordering::AcqRel);
+            let was_tx = self
+                .shared
+                .transmitting
+                .swap(transmitting, Ordering::AcqRel);
             if was_tx && !transmitting {
                 self.flush_tail();
             }
@@ -802,8 +810,8 @@ mod android_impl {
 
 #[cfg(not(target_os = "android"))]
 mod host_stub {
-    use std::sync::Arc;
     use crate::jni_realtime::RxMixerSlot;
+    use std::sync::Arc;
 
     pub(crate) struct AaudioOutputEngine;
 
@@ -818,7 +826,10 @@ mod host_stub {
 
         pub(crate) fn stop(&self) {}
 
-        pub(crate) fn poll_events(&self, _timeout_ms: i64) -> (Vec<(i32, u8)>, bool, bool, [i64; 3]) {
+        pub(crate) fn poll_events(
+            &self,
+            _timeout_ms: i64,
+        ) -> (Vec<(i32, u8)>, bool, bool, [i64; 3]) {
             (Vec::new(), false, true, [0; 3])
         }
     }

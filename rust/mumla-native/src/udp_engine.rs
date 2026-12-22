@@ -66,7 +66,8 @@ impl CryptStateInner {
     /// Mirrors Java `CryptState`: history starts at `decrypt_iv[1] - 1` so the first packet
     /// after a loss is not mistaken for a replay when `decrypt_iv[1] == 0`.
     fn seed_decrypt_history(&mut self) {
-        self.decrypt_history.fill(self.decrypt_iv[1].wrapping_sub(1));
+        self.decrypt_history
+            .fill(self.decrypt_iv[1].wrapping_sub(1));
     }
 
     /// Replaces only the decrypt IV (server-initiated resync); the encrypt IV, cipher and
@@ -184,7 +185,12 @@ impl CryptStateInner {
 
         let mut tag = [0u8; AES_BLOCK_SIZE];
         if cipher
-            .decrypt_into(&self.decrypt_iv, &packet[4..], &mut out_plain[..plain_len], &mut tag)
+            .decrypt_into(
+                &self.decrypt_iv,
+                &packet[4..],
+                &mut out_plain[..plain_len],
+                &mut tag,
+            )
             .is_err()
         {
             self.decrypt_iv = save_iv;
@@ -284,9 +290,15 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
                         continue;
                     };
                     let res = crypt.decrypt(&rx_buf[..len], &mut plain_buf);
-                    shared.ui_good.store(u64::from(crypt.ui_good), Ordering::Relaxed);
-                    shared.ui_late.store(u64::from(crypt.ui_late), Ordering::Relaxed);
-                    shared.ui_lost.store(u64::from(crypt.ui_lost), Ordering::Relaxed);
+                    shared
+                        .ui_good
+                        .store(u64::from(crypt.ui_good), Ordering::Relaxed);
+                    shared
+                        .ui_late
+                        .store(u64::from(crypt.ui_late), Ordering::Relaxed);
+                    shared
+                        .ui_lost
+                        .store(u64::from(crypt.ui_lost), Ordering::Relaxed);
                     res
                 };
 
@@ -299,8 +311,10 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
                         } else if data_type == 4 && plain_len >= 3 {
                             // UDPVoiceOpus: route directly into Rust RxMixerEngine
                             let flags = plain_buf[0] & 0x1F;
-                            if let Some((session_i64, u1)) = parse_mumble_varint(&plain_buf[1..plain_len])
-                                && let Some((seq_i64, u2)) = parse_mumble_varint(&plain_buf[1 + u1..plain_len])
+                            if let Some((session_i64, u1)) =
+                                parse_mumble_varint(&plain_buf[1..plain_len])
+                                && let Some((seq_i64, u2)) =
+                                    parse_mumble_varint(&plain_buf[1 + u1..plain_len])
                             {
                                 let session = session_i64 as i32;
                                 let muted = shared
@@ -311,10 +325,14 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
                                 if !muted {
                                     let payload_start = 1 + u1 + u2;
                                     if payload_start < plain_len {
-                                        let rx_handle = shared.rx_mixer_handle.load(Ordering::Acquire);
+                                        let rx_handle =
+                                            shared.rx_mixer_handle.load(Ordering::Acquire);
                                         if rx_handle > 0 {
-                                            let elapsed_ms = shared.start_instant.elapsed().as_millis() as u64;
-                                            shared.last_voice_rx_ms.store(elapsed_ms, Ordering::Relaxed);
+                                            let elapsed_ms =
+                                                shared.start_instant.elapsed().as_millis() as u64;
+                                            shared
+                                                .last_voice_rx_ms
+                                                .store(elapsed_ms, Ordering::Relaxed);
                                             push_rx_mixer_packet(
                                                 rx_handle,
                                                 session,
@@ -396,7 +414,11 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineCon
         let Some(remote_addr) = addrs.next() else {
             return 0;
         };
-        let bind_addr = if remote_addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+        let bind_addr = if remote_addr.is_ipv6() {
+            "[::]:0"
+        } else {
+            "0.0.0.0:0"
+        };
         let Ok(socket) = UdpSocket::bind(bind_addr) else {
             return 0;
         };
@@ -451,7 +473,9 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineCon
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineSetCryptKeys`; nothing else defines it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSetCryptKeys<'local>(
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSetCryptKeys<
+    'local,
+>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -492,7 +516,9 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSet
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineSetDecryptIv`; nothing else defines it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSetDecryptIv<'local>(
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSetDecryptIv<
+    'local,
+>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -506,7 +532,11 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSet
         }
         let d_u8: [u8; 16] = d.map(|v| v as u8);
         let ok = with_udp_shared(handle, |shared| {
-            shared.crypt.lock().map(|mut crypt| crypt.set_decrypt_iv(&d_u8)).unwrap_or(false)
+            shared
+                .crypt
+                .lock()
+                .map(|mut crypt| crypt.set_decrypt_iv(&d_u8))
+                .unwrap_or(false)
         })
         .unwrap_or(false);
         if ok { JNI_TRUE } else { JNI_FALSE }
@@ -516,7 +546,9 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSet
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineGetEncryptIv`; nothing else defines it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineGetEncryptIv<'local>(
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineGetEncryptIv<
+    'local,
+>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -534,7 +566,11 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineGet
             return JNI_FALSE;
         }
         let Some(enc) = with_udp_shared(handle, |shared| {
-            shared.crypt.lock().ok().and_then(|crypt| crypt.current_encrypt_iv())
+            shared
+                .crypt
+                .lock()
+                .ok()
+                .and_then(|crypt| crypt.current_encrypt_iv())
         })
         .flatten() else {
             return JNI_FALSE;
@@ -559,14 +595,18 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSet
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         with_udp_shared(handle, |shared| {
-            shared.rx_mixer_handle.store(rx_mixer_handle, Ordering::Release);
+            shared
+                .rx_mixer_handle
+                .store(rx_mixer_handle, Ordering::Release);
         });
     }));
 }
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineSetMutedSessions`; nothing else defines it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSetMutedSessions<'local>(
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSetMutedSessions<
+    'local,
+>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -578,7 +618,10 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSet
             return;
         };
         let mut buf = vec![0i32; cnt];
-        if cnt > 0 && !sessions.is_null() && env.get_int_array_region(&sessions, 0, &mut buf).is_err() {
+        if cnt > 0
+            && !sessions.is_null()
+            && env.get_int_array_region(&sessions, 0, &mut buf).is_err()
+        {
             let _ = env.exception_clear();
             return;
         }
@@ -631,12 +674,18 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSen
             return JNI_FALSE;
         }
         let mut plain_buf = [0i8; UDP_BUFFER_SIZE];
-        if env.get_byte_array_region(&plain_data, 0, &mut plain_buf[..plain_len]).is_err() {
+        if env
+            .get_byte_array_region(&plain_data, 0, &mut plain_buf[..plain_len])
+            .is_err()
+        {
             let _ = env.exception_clear();
             return JNI_FALSE;
         }
         let mut plain_u8 = [0u8; UDP_BUFFER_SIZE];
-        for (dst, &src) in plain_u8[..plain_len].iter_mut().zip(plain_buf[..plain_len].iter()) {
+        for (dst, &src) in plain_u8[..plain_len]
+            .iter_mut()
+            .zip(plain_buf[..plain_len].iter())
+        {
             *dst = src as u8;
         }
         if send_voice_packet(handle, &plain_u8[..plain_len]) {
@@ -674,9 +723,17 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEnginePol
                 Some(UdpEvent::Ping(bytes)) => {
                     if !out_ping_bytes.is_null() {
                         let i8_slice: Vec<i8> = bytes.iter().map(|&b| b as i8).collect();
-                        let max_len = env.get_array_length(&out_ping_bytes).ok().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+                        let max_len = env
+                            .get_array_length(&out_ping_bytes)
+                            .ok()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .unwrap_or(0);
                         let copy_len = i8_slice.len().min(max_len);
-                        if copy_len > 0 && env.set_byte_array_region(&out_ping_bytes, 0, &i8_slice[..copy_len]).is_err() {
+                        if copy_len > 0
+                            && env
+                                .set_byte_array_region(&out_ping_bytes, 0, &i8_slice[..copy_len])
+                                .is_err()
+                        {
                             let _ = env.exception_clear();
                             return 0;
                         }

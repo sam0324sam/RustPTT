@@ -99,7 +99,12 @@ pub(crate) fn read_byte_region(
     clear_on_exception(env)
 }
 
-pub(crate) fn write_byte_region(env: &JNIEnv, arr: &JByteArray, offset: jint, src: &[u8]) -> Option<()> {
+pub(crate) fn write_byte_region(
+    env: &JNIEnv,
+    arr: &JByteArray,
+    offset: jint,
+    src: &[u8],
+) -> Option<()> {
     if arr.is_null() || offset < 0 {
         return None;
     }
@@ -182,10 +187,7 @@ pub(crate) fn with_byte_scratch<R>(len: usize, f: impl FnOnce(&mut [u8]) -> R) -
 }
 
 pub(crate) fn write_int_scalar(env: &JNIEnv, arr: &JIntArray, idx: jint, val: jint) {
-    if !arr.is_null()
-        && idx >= 0
-        && env.set_int_array_region(arr, idx, &[val]).is_err()
-    {
+    if !arr.is_null() && idx >= 0 && env.set_int_array_region(arr, idx, &[val]).is_err() {
         let _ = env.exception_clear();
     }
 }
@@ -203,7 +205,10 @@ pub(crate) fn read_short_prefix(
     if arr_len < count {
         return None;
     }
-    if env.get_short_array_region(arr, 0, &mut dst[..count]).is_err() {
+    if env
+        .get_short_array_region(arr, 0, &mut dst[..count])
+        .is_err()
+    {
         let _ = env.exception_clear();
         return None;
     }
