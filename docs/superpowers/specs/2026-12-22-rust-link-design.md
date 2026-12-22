@@ -160,3 +160,71 @@ forwards them to `LinkNative` (static native methods taking the link handle). It
   tunnel when UDP is blocked and the switch back; TCP standby and promotion on PTT; floor over
   UDP; server restart/kill → one `Disconnected`, then reconnect; the keepalive probe connection.
 * Gradle unit tests, lint and the APK build stay green; then both radios.
+
+## JNI contract (fixed; Java and Rust are written against it in parallel)
+
+Package `se.lublin.humla.net`. Handles are `long`, 0 = none. All methods are safe on a freed or
+zero handle (no-op / false / 0 / -1).
+
+```java
+final class LinkNative {
+    /** Starts connecting on a Rust thread and returns at once; callbacks report progress. */
+    static native long connect(String host, int port, boolean forceTcp, int pingIntervalS,
+                               boolean tcpStandby, LinkCallbacks callbacks);
+    static native void setRxMixer(long link, long rxMixerHandle);       // 0 = no sink
+    static native void send(long link, int msgType, byte[] body, int length);
+    static native void sendVoice(long link, byte[] packet, int length); // UDP or TCP tunnel
+    static native boolean sendFloorDatagram(long link, byte[] body, int length);
+    static native long activeUdpHandle(long link); // udp engine handle for TxEngineNative, or 0
+                                                   // when TX voice must use the tunnel now
+    static native void setPingInterval(long link, int seconds);
+    static native void setTcpStandby(long link, boolean on);
+    static native void onVoiceActivity(long link, boolean localTx);
+    static native void onTxPress(long link);
+    static native void onTxTalk(long link, boolean talking);
+    static native void onRemoteFloorTaken(long link);
+    static native void onRemoteTalkState(long link, int session, boolean talking);
+    static native void pingNow(long link);
+    static native void probeNetwork(long link);
+    static native long pingAndAwaitPongMs(long link, long timeoutMs);   // -1 = no pong
+    static native boolean isUsingUdp(long link);
+    static native boolean isTcpStandby(long link);
+    static native int pingIntervalS(long link);
+    /** out.length >= METRICS_LEN; see the index constants below. */
+    static native void metrics(long link, long[] out);
+    /** Stops everything and frees the handle. No callback runs after this returns. */
+    static native void disconnect(long link);
+
+    static final int M_TCP_RTT_US = 0, M_TCP_RTT_AVG_US = 1, M_UDP_RTT_US = 2,
+            M_UDP_RTT_AVG_US = 3, M_USING_UDP = 4, M_UDP_FALLBACKS = 5, M_PING_TIMEOUTS = 6,
+            M_GOOD = 7, M_LATE = 8, M_LOST = 9, M_RESYNC = 10, M_RX_DECRYPT_ERRORS = 11,
+            M_REMOTE_GOOD = 12, M_REMOTE_LATE = 13, M_REMOTE_LOST = 14, METRICS_LEN = 15;
+}
+
+/** Called on Rust threads (attached to the JVM as daemons), never on the main thread. */
+interface LinkCallbacks {
+    void onConnected();
+    void onSynchronized(int session, int maxBandwidth);           // -1 = not sent
+    void onMessage(int msgType, byte[] body);                      // fresh array each call
+    void onNextHeartbeat(long delayMs, int intervalS);
+    void onWarning(String text);
+    void onLog(boolean keepalive, String line);
+    /** Exactly once per link unless disconnect() was called first. reason = a
+     *  HumlaException.HumlaDisconnectReason name, e.g. "PING_TIMEOUT". */
+    void onDisconnected(String reason, String message);
+    byte[] pingExtras();                                           // null or empty = none
+    boolean isVoiceActive();
+}
+
+final class ProbeNative {
+    /** > 0 handle; 0 = server does not support probing; -1 = could not connect. */
+    static native long open(String host, int port, int timeoutMs);
+    static native int serverTimeoutS(long probe);
+    static native long ping(long probe, int timeoutMs);            // rtt ms, -1 = dead
+    static native void close(long probe);
+}
+```
+
+The Rust JNI layer caches the callback object as a global ref and the method IDs once per link.
+`java_abi.rs` checks these signatures and the `METRICS_LEN`/index constants against the Java
+source, like the other native classes.
