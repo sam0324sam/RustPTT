@@ -20,9 +20,12 @@ const CLEAN_STREAK_TO_RELAX_MARGIN: u32 = 50; // 500 ms clean reception before s
 const START_PREBUFFER_PACKETS: f32 = 2.0; // 20 ms packets queued before the first pull of a spurt
 const MAX_SESSIONS: usize = 64;
 // Decouple silence from hangup: PLC already fades to pure silence after 80 ms (PLC_FADE_END_FRAMES),
-// while normal PTT release ends immediately (0 ms) via the Opus terminator packet. A 1.5 s timeout
-// absorbs 4G TCP retransmission stalls (400-1200 ms) without spuriously playing end/start beeps.
-const MAX_CONSEC_MISS: i32 = 150;
+// while normal PTT release ends immediately (0 ms) via the Opus terminator packet. Without one, the
+// server's floor IDLE ends the spurt (its dead-man frees the floor at most 3 s after the last voice),
+// so this 4 s timeout is only a safety net. It must outlast the talker's switch to the TCP tunnel
+// when UDP dies mid-spurt (about 2 s of lost voice) and 4G TCP retransmission stalls, or the
+// listener hears an end tone and a new start tone while the talker still holds the floor.
+const MAX_CONSEC_MISS: i32 = 400;
 // If a speaker's session timed out (not a real PTT terminator) and packets resume within 1 s,
 // suppress the RX start dual-tone so brief extreme cellular dropouts never chirp mid-sentence.
 const START_TONE_TIMEOUT_COOLDOWN_MS: u128 = 1_000;
@@ -35,7 +38,7 @@ const TAIL_DECLICK_SAMPLES: usize = 48; // 1 ms ramp from the last emitted sampl
 const LATE_PACKET_SUPPRESS_MS: u128 = 1_000;
 // Floor control: after the server's IDLE for a session that is still playing, end its spurt once
 // the jitter buffer has drained AND no packet from it has arrived for this long, instead of
-// waiting for MAX_CONSEC_MISS (1.5 s). Queued voice always plays out first (Speex may have grown
+// waiting for MAX_CONSEC_MISS (4 s). Queued voice always plays out first (Speex may have grown
 // its delay on 4G or TCP), and IDLE over TCP may overtake the last UDP packets.
 const IDLE_END_NO_PACKET_MS: u128 = 200;
 // After an IDLE end, packets of that session up to this many frames past its last sequence
@@ -1189,7 +1192,7 @@ impl RxMixerEngine {
 
     /// Floor control: the server says `session_id` no longer holds the floor (IDLE). If that
     /// session is still playing, its spurt ends once its jitter buffer has drained and no packet
-    /// has arrived for 200 ms, instead of the 1.5 s timeout. Returns true if a session was marked.
+    /// has arrived for 200 ms, instead of the 4 s timeout. Returns true if a session was marked.
     pub fn end_session_on_idle(&mut self, session_id: i32) -> bool {
         match self.sessions.get_mut(&session_id) {
             Some(sess) => {
@@ -1468,7 +1471,7 @@ mod tests {
         // Network stalls: chunks are 20 ms (2 concealment frames each). Misses 5-8 must fade.
         let mut chunk_peaks = Vec::new();
         let mut passive_after = None;
-        for chunk in 0..90 {
+        for chunk in 0..220 {
             if !mixer.mix_next_frame(&mut out, &mut events) {
                 break;
             }
@@ -1485,11 +1488,12 @@ mod tests {
                 "chunk {i} should be silent after 80 ms of loss, peak={p}"
             );
         }
-        // Must survive 500 ms+ 4G jitter without timing out, then time out cleanly at MAX_CONSEC_MISS (1.5 s = 75 chunks).
+        // Must survive a 2 s mid-spurt UDP loss without timing out, then time out cleanly at
+        // MAX_CONSEC_MISS (4 s = 200 chunks).
         let passive_chunk = passive_after.expect("session must time out to PASSIVE");
         assert!(
-            (74..=77).contains(&passive_chunk),
-            "expected timeout around 75 chunks (1.5 s), got {passive_chunk}"
+            (199..=202).contains(&passive_chunk),
+            "expected timeout around 200 chunks (4 s), got {passive_chunk}"
         );
         assert_eq!(mixer.active_session_count(), 0);
     }
@@ -1844,7 +1848,7 @@ mod tests {
         for seq in [0, 2, 4] {
             mixer.push_packet(6, 0, seq, &encode_tone_packet(&mut enc, false));
         }
-        // Play out what arrived; the terminator is lost, so the session lingers (1.5 s timeout).
+        // Play out what arrived; the terminator is lost, so the session lingers (4 s timeout).
         let (talking, passive) = mix_counting(&mut mixer, 6, 20);
         assert_eq!((talking, passive), (1, 0));
         assert_eq!(mixer.active_session_count(), 1);
@@ -1954,7 +1958,7 @@ mod tests {
                 voiced_frames += 1;
             }
         }
-        // All ten 20 ms packets play before the spurt ends, well before the 1.5 s timeout.
+        // All ten 20 ms packets play before the spurt ends, well before the 4 s timeout.
         assert!(voiced_frames >= 8, "voiced {voiced_frames}");
         let ended_at = ended_at.expect("the spurt ended");
         assert!(ended_at < 30, "ended at frame {ended_at}");
