@@ -13,7 +13,7 @@ crate-type = ["cdylib"]
 rustptt-wire = { path = "../../../shared/rustptt-wire" }
 jni = "0.21"
 mumla-audio = { path = "../mumla-audio" }
-ocb-aes128-rs = { path = "../ocb-aes128-rs", default-features = false }
+rustptt-link = { path = "../rustptt-link" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 libc = "0.2"

@@ -62,3 +62,21 @@ fn wake(slot: &RxMixerSlot) {
         slot.wake_cv.notify_all();
     }
 }
+
+/// Queues one whole relayed Opus voice packet (header byte first, as the server relays it, from
+/// UDP or the TCP tunnel) on mixer `handle`. False for anything that is not Opus voice.
+pub(crate) fn push_relayed(handle: i64, packet: &[u8]) -> bool {
+    let Some(h) = rustptt_wire::udp::parse_relayed(packet) else {
+        return false;
+    };
+    if h.packet_type != rustptt_wire::udp::TYPE_OPUS || h.payload_offset >= packet.len() {
+        return false;
+    }
+    push_packet(
+        handle,
+        h.session as i32,
+        h.context,
+        h.seq as i32,
+        &packet[h.payload_offset..],
+    )
+}

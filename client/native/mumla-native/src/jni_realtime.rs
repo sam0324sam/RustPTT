@@ -9,7 +9,6 @@ use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong};
 
 use crate::jni_support::{HandleTable, with_read_bytes, with_short_scratch};
 use crate::rx_mixer_registry;
-use rustptt_wire::udp;
 
 static AAUDIO_OUTPUTS: HandleTable<crate::aaudio_engine::AaudioOutputEngine> = HandleTable::new();
 static AAUDIO_INPUTS: HandleTable<crate::aaudio_engine::AaudioInputEngine> = HandleTable::new();
@@ -26,42 +25,6 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerCreat
             return 0;
         };
         rx_mixer_registry::create(req_usize)
-    }))
-    .unwrap_or(0)
-}
-
-// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerPushRawVoicePacket`; nothing else defines it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPushRawVoicePacket<
-    'local,
->(
-    env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    raw_voice: JByteArray<'local>,
-    len: jint,
-) -> jboolean {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if raw_voice.is_null() || len < 3 || handle <= 0 {
-            return 0;
-        }
-        let mut handled = false;
-        let _ = with_read_bytes(&env, &raw_voice, 0, len, |bytes| {
-            let Some(h) = udp::parse_relayed(bytes) else {
-                return;
-            };
-            if h.packet_type == udp::TYPE_OPUS && h.payload_offset < bytes.len() {
-                rx_mixer_registry::push_packet(
-                    handle,
-                    h.session as i32,
-                    h.context,
-                    h.seq as i32,
-                    &bytes[h.payload_offset..],
-                );
-                handled = true;
-            }
-        });
-        u8::from(handled)
     }))
     .unwrap_or(0)
 }

@@ -14,7 +14,7 @@ mod tests {
     use rustptt_wire::{tcp, timing, udp};
 
     use crate::hardware_led::LedState;
-    use crate::jni_udp::{EVENT_RESYNC, EVENT_SOCKET_ERROR, EVENT_STOPPED};
+    use crate::jni_link::METRICS_LEN;
 
     const HUMLA: &str = "humla/src/main/java/se/lublin/humla";
     const APP: &str = "app/src/main/java/se/lublin/mumla";
@@ -142,18 +142,6 @@ mod tests {
     }
 
     #[test]
-    fn udp_engine_events_match() {
-        check(
-            "UdpEngineNative",
-            &[
-                ("EVENT_RESYNC", EVENT_RESYNC.into()),
-                ("EVENT_SOCKET_ERROR", EVENT_SOCKET_ERROR.into()),
-                ("EVENT_STOPPED", EVENT_STOPPED.into()),
-            ],
-        );
-    }
-
-    #[test]
     fn tcp_message_ids_match_the_wire_crate() {
         let src: String = java_source(&format!("{HUMLA}/net"), "HumlaTCPMessageType")
             .lines()
@@ -190,9 +178,6 @@ mod tests {
         let ordinal = |n: &str| names.iter().position(|x| *x == n).expect(n);
         assert_eq!(ordinal("UDPPing"), usize::from(udp::TYPE_PING));
         assert_eq!(ordinal("UDPVoiceOpus"), usize::from(udp::TYPE_OPUS));
-        // Floor datagrams have no enum entry; HumlaConnection names the type on its own.
-        let floor = java_constant(&format!("{HUMLA}/net"), "HumlaConnection", "UDP_TYPE_FLOOR");
-        assert_eq!(floor, i64::from(udp::TYPE_FLOOR));
     }
 
     #[test]
@@ -248,42 +233,95 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn native_audio_declarations_match_the_exports() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let java = std::fs::read_to_string(
-            root.join("../../humla/src/main/java/se/lublin/humla/audio/NativeAudio.java"),
-        )
-        .expect("NativeAudio.java");
-        // `static native <type> nativeFoo(`: the name is the token right before `(`.
-        let declared: BTreeSet<String> = java
+    /// `static native` method names declared in `client/<dir>/<class>.java`.
+    fn java_natives(dir: &str, class: &str) -> BTreeSet<String> {
+        // `static native <type> foo(`: the name is the token right before `(`.
+        java_source(dir, class)
             .split("static native ")
             .skip(1)
             .filter_map(|decl| {
                 let head = decl.split('(').next()?;
                 Some(head.split_whitespace().last()?.to_owned())
             })
-            .collect();
+            .collect()
+    }
+
+    /// Names exported from this crate's sources as `fn <prefix><name>`.
+    fn rust_exports(prefix: &str) -> BTreeSet<String> {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let mut exported = BTreeSet::new();
         for entry in std::fs::read_dir(root.join("src")).expect("src dir") {
             let path = entry.expect("dir entry").path();
             if path.extension().is_some_and(|e| e == "rs") {
                 let src = std::fs::read_to_string(&path).expect("rust source");
-                exported.extend(names_after(
-                    &src,
-                    "fn Java_se_lublin_humla_audio_NativeAudio_",
-                ));
+                exported.extend(names_after(&src, &format!("fn {prefix}")));
             }
         }
+        exported
+    }
+
+    fn assert_natives_match(dir: &str, class: &str, prefix: &str) {
+        let declared = java_natives(dir, class);
+        let exported = rust_exports(prefix);
         let missing: Vec<_> = declared.difference(&exported).collect();
         let unused: Vec<_> = exported.difference(&declared).collect();
         assert!(
             missing.is_empty(),
-            "declared in Java, not exported: {missing:?}"
+            "{class}: declared in Java, not exported: {missing:?}"
         );
         assert!(
             unused.is_empty(),
-            "exported, not declared in Java: {unused:?}"
+            "{class}: exported, not declared in Java: {unused:?}"
         );
+    }
+
+    #[test]
+    fn native_audio_declarations_match_the_exports() {
+        assert_natives_match(
+            &format!("{HUMLA}/audio"),
+            "NativeAudio",
+            "Java_se_lublin_humla_audio_NativeAudio_",
+        );
+    }
+
+    #[test]
+    fn link_native_declarations_match_the_exports() {
+        assert_natives_match(
+            &format!("{HUMLA}/net"),
+            "LinkNative",
+            "Java_se_lublin_humla_net_LinkNative_",
+        );
+        assert_natives_match(
+            &format!("{HUMLA}/net"),
+            "ProbeNative",
+            "Java_se_lublin_humla_net_ProbeNative_",
+        );
+    }
+
+    #[test]
+    fn link_metrics_layout_matches() {
+        // LinkNative declares every index in one `static final int A = 0, B = 1, ...;`.
+        let src = java_source(&format!("{HUMLA}/net"), "LinkNative");
+        let decl = src
+            .split_once("static final int M_")
+            .and_then(|(_, rest)| rest.split_once(';'))
+            .map(|(d, _)| format!("M_{d}"))
+            .expect("metrics declaration");
+        let consts: HashMap<&str, i64> = decl
+            .split(',')
+            .filter_map(|kv| {
+                let (k, v) = kv.split_once('=')?;
+                Some((k.trim(), v.trim().parse().ok()?))
+            })
+            .collect();
+        assert_eq!(consts["METRICS_LEN"], i64::try_from(METRICS_LEN).unwrap());
+        let mut indices: Vec<i64> = consts
+            .iter()
+            .filter(|(k, _)| k.starts_with("M_"))
+            .map(|(_, v)| *v)
+            .collect();
+        indices.sort_unstable();
+        let expected: Vec<i64> = (0..i64::try_from(METRICS_LEN).unwrap()).collect();
+        assert_eq!(indices, expected, "M_* must cover 0..METRICS_LEN once each");
     }
 }
