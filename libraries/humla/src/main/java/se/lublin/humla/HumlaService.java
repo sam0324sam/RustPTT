@@ -386,8 +386,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             if (user != null && user.getTalkState() != TalkState.PASSIVE) {
                 final HumlaConnection activeConn = mConnection;
                 if (activeConn != null) {
-                    // Voice the native engine decoded never reaches Java as packets.
-                    activeConn.noteServerDataReceived();
                     activeConn.onVoiceActivity(false);
                 }
                 mPower.acquireVoiceWifiBoost();
@@ -916,7 +914,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
     /**
      * Skips the reconnect backoff: if a reconnect is waiting, it runs now; if the connection is
-     * about to drop (e.g. a liveness probe just failed), the reconnect after it runs at once.
+     * about to drop (e.g. a press got no floor answer), the reconnect after it runs at once.
      * Does nothing for a user disconnect, a kick or a bad password (no reconnect pending).
      */
     public void reconnectNow() {
@@ -934,18 +932,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                 mReconnectWithoutDelay = true;
             }
         });
-    }
-
-    /** Milliseconds since the server last sent anything, or {@link Long#MAX_VALUE} if unknown. */
-    public long getMsSinceServerData() {
-        HumlaConnection conn = mConnection;
-        return conn != null ? conn.getMsSinceServerData() : Long.MAX_VALUE;
-    }
-
-    /** See {@link HumlaConnection#probeLiveness(long, HumlaConnection.LivenessCallback)}. */
-    public boolean probeServerLiveness(long timeoutMs, HumlaConnection.LivenessCallback callback) {
-        HumlaConnection conn = mConnection;
-        return conn != null && conn.probeLiveness(timeoutMs, callback);
     }
 
     /** Exponential backoff: 3, 6, then every 10 s (MAX_RECONNECT_DELAY). */
@@ -1474,20 +1460,16 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     }
 
     /**
-     * Starts a granted PTT press: native permit tone plus mic pre-warm behind a closed TX gate.
-     * Open the gate with {@link #openTxGate(long)}; end with {@link #disarmPttCapture()}.
+     * Starts a PTT press: mic pre-warm behind a closed TX gate, the native permit tone held until
+     * {@link #releasePttPermitHold} (the server's GRANTED). Open the gate with
+     * {@link #openTxGate(long)}; end with {@link #disarmPttCapture()}.
      *
      * @return {@link AudioHandler#ARM_GATED} and/or {@link AudioHandler#ARM_NATIVE_TONE};
      *         0 means nothing happened and the caller plays its own tone
      */
     public int armPttCapture(long pressNanos) {
-        return armPttCapture(pressNanos, false);
-    }
-
-    /** {@link #armPttCapture(long)}; {@code holdPermit}: the tone also waits for {@link #releasePttPermitHold}. */
-    public int armPttCapture(long pressNanos, boolean holdPermit) {
         AudioHandler handler = mAudioHandler;
-        int armed = handler != null ? handler.armTransmit(pressNanos, holdPermit) : 0;
+        int armed = handler != null ? handler.armTransmit(pressNanos) : 0;
         // After arming, so the capture start is not delayed: ping UDP now so its pong can
         // prove UDP fresh before the first voice packet (see UdpTxPath).
         HumlaConnection conn = mConnection;

@@ -32,7 +32,6 @@ public class VoiceAnnouncementPlayer {
     private static final int OPUS_FRAME_SAMPLES = 320; // 20 ms @ 16 kHz
     private static final long TIME_ANNOUNCE_DEBOUNCE_MS = 3000L;
     private static final long TRACK_RELEASE_MARGIN_MS = 300L;
-    private static final long LOCAL_SOUND_GUARD_MARGIN_MS = 350L;
 
     private static final int[] HOUR_RES_IDS = {
             R.raw.hour_1, R.raw.hour_2, R.raw.hour_3, R.raw.hour_4,
@@ -64,7 +63,6 @@ public class VoiceAnnouncementPlayer {
     }
 
     private final Context mAppContext;
-    private final PttSoundManager.LocalSoundListener mLocalSoundListener;
     private final NativeVoiceRouter mNativeVoiceRouter;
     private final PowerManager.WakeLock mWakeLock;
 
@@ -74,15 +72,12 @@ public class VoiceAnnouncementPlayer {
     private boolean mReleased = false;
     private volatile long mLastTimeAnnounceTimestamp = 0;
 
-    public VoiceAnnouncementPlayer(Context context, PttSoundManager.LocalSoundListener listener) {
-        this(context, listener, null);
+    public VoiceAnnouncementPlayer(Context context) {
+        this(context, null);
     }
 
-    public VoiceAnnouncementPlayer(Context context,
-                                   PttSoundManager.LocalSoundListener listener,
-                                   NativeVoiceRouter nativeVoiceRouter) {
+    public VoiceAnnouncementPlayer(Context context, NativeVoiceRouter nativeVoiceRouter) {
         mAppContext = context.getApplicationContext();
-        mLocalSoundListener = listener;
         mNativeVoiceRouter = nativeVoiceRouter;
 
         PowerManager.WakeLock wl = null;
@@ -221,7 +216,6 @@ public class VoiceAnnouncementPlayer {
                                 return;
                             }
                             releaseActiveTrackLocked();
-                            notifyLocalSound(dur + LOCAL_SOUND_GUARD_MARGIN_MS);
                             acquireWakeLock(dur + 500L);
                             mReleaseFuture = AppExecutors.scheduled().schedule(() -> {
                                 synchronized (VoiceAnnouncementPlayer.this) {
@@ -317,7 +311,6 @@ public class VoiceAnnouncementPlayer {
                     return;
                 }
 
-                notifyLocalSound(durationMs + LOCAL_SOUND_GUARD_MARGIN_MS);
                 acquireWakeLock(durationMs + 500L);
 
                 releaseActiveTrackLocked();
@@ -342,12 +335,6 @@ public class VoiceAnnouncementPlayer {
             Log.e(TAG, "Error playing in-memory voice AudioTrack: " + e.getMessage(), e);
             releaseTrackQuietly(track);
             releaseWakeLockIfCurrent(gen);
-        }
-    }
-
-    private void notifyLocalSound(long guardDurationMs) {
-        if (mLocalSoundListener != null) {
-            mLocalSoundListener.onLocalSoundStarted(guardDurationMs);
         }
     }
 

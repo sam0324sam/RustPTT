@@ -14,83 +14,12 @@ import java.util.concurrent.FutureTask;
 public class LivenessProberTest {
 
     @Test
-    public void anyDataProbeIsRefusedWhenNotSynced() {
-        FakeLink link = new FakeLink();
-        link.synced = false;
-        List<String> results = new ArrayList<>();
-        assertFalse(new LivenessProber(link).probeAnyData(1000, (alive, ms) -> results.add("x")));
-        assertTrue(link.scheduler.tasks.isEmpty());
-        assertTrue(results.isEmpty());
-    }
-
-    @Test
-    public void anyDataProbeSendsABurstAndServerDataAnswersAlive() {
-        FakeLink link = new FakeLink();
-        LivenessProber prober = new LivenessProber(link);
-        List<String> results = new ArrayList<>();
-        assertTrue(prober.probeAnyData(1500, (alive, ms) -> results.add(alive + "@" + ms)));
-        link.scheduler.runNow();
-        assertEquals(List.of("burst"), link.sent);
-
-        link.nowMs = 1040;
-        prober.onServerData();
-        assertEquals(List.of("true@40"), results);
-        assertTrue(link.scheduler.timeout(0).isCancelled());
-        prober.onServerData(); // answered once only
-        assertEquals(1, results.size());
-    }
-
-    @Test
-    public void anyDataProbeTimeoutAnswersDeadAndTearsDownOnlyWhileConnected() {
-        FakeLink link = new FakeLink();
-        LivenessProber prober = new LivenessProber(link);
-        List<String> results = new ArrayList<>();
-        prober.probeAnyData(1500, (alive, ms) -> results.add(alive + "@" + ms));
-        link.nowMs = 2500;
-        link.scheduler.fireTimeout(0);
-        assertEquals(List.of("false@1500"), results);
-        assertEquals(List.of("Liveness probe timed out"), link.failures);
-
-        prober.probeAnyData(1500, (alive, ms) -> results.add("second " + alive));
-        link.connected = false; // dropped while waiting, e.g. before disconnect() runs
-        link.scheduler.fireTimeout(1);
-        assertEquals("second false", results.get(1));
-        assertEquals(1, link.failures.size());
-    }
-
-    @Test
-    public void aNewerAnyDataProbeReplacesTheOlderOne() {
-        FakeLink link = new FakeLink();
-        LivenessProber prober = new LivenessProber(link);
-        List<String> results = new ArrayList<>();
-        prober.probeAnyData(1500, (alive, ms) -> results.add("first"));
-        prober.probeAnyData(1500, (alive, ms) -> results.add("second"));
-        assertTrue(link.scheduler.timeout(0).isCancelled());
-        prober.onServerData();
-        assertEquals(List.of("second"), results);
-    }
-
-    @Test
-    public void cancelAnswersAPendingProbeDead() {
-        FakeLink link = new FakeLink();
-        LivenessProber prober = new LivenessProber(link);
-        List<Boolean> results = new ArrayList<>();
-        prober.probeAnyData(1500, (alive, ms) -> results.add(alive));
-        prober.cancel();
-        assertEquals(List.of(false), results);
-        link.scheduler.fireTimeout(0);
-        assertEquals(1, results.size());
-        assertTrue(link.failures.isEmpty());
-    }
-
-    @Test
     public void pongProbeTearsDownOnlyWithoutAPong() {
         FakeLink link = new FakeLink();
         LivenessProber prober = new LivenessProber(link);
         prober.probePongOrReconnect(3000);
         link.scheduler.runNow();
         assertEquals(List.of("burst"), link.sent);
-        prober.onServerData(); // data that is not a pong does not count
         link.scheduler.fireTimeout(0);
         assertEquals(List.of("Network switch ping probe timed out"), link.failures);
 

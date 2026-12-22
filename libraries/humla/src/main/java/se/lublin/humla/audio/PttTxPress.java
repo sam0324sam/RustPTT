@@ -34,8 +34,8 @@ public final class PttTxPress {
     private volatile long mFirstEncodedCaptureNanos = -1L;
     private volatile long mFirstEncodedAtNanos = -1L;
     private volatile int mBacklogFrames;
-    /** Floor control outcome (see FloorPress.diag in the app); "legacy" without floor control. */
-    private volatile String mFloor = "legacy";
+    /** Floor control outcome (see FloorPress.diag in the app); "-" until the press ends. */
+    private volatile String mFloor = "-";
     private volatile boolean mGateBeforeRing;
     private volatile long mFirstPacketNanos = -1L;
     private volatile int mQueueHighWater;

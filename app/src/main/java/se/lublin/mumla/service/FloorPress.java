@@ -3,17 +3,17 @@ package se.lublin.mumla.service;
 import androidx.annotation.NonNull;
 
 /**
- * One PTT press against a floor-capable server (one that sent a RustpttFloor on this
- * connection). The server is the only judge of who talks: the press sends REQUEST at once, in
- * parallel with the mic warm-up, and the permit beep plays only once the mic is ready AND the
- * floor is GRANTED. GRANTED or DENIED also answers the liveness question; no answer within
- * {@link #ANSWER_TIMEOUT_MS} takes the server-down path.
+ * One PTT press. The server is the only judge of who talks: the press sends REQUEST at once,
+ * in parallel with the mic warm-up, and the permit beep plays only once the mic is ready AND
+ * the floor is GRANTED; no voice goes on the wire before that ({@link #mayTransmit}). GRANTED
+ * or DENIED also answers the liveness question; no answer within {@link #ANSWER_TIMEOUT_MS}
+ * takes the server-down path.
  *
  * <p>Pure decision logic with no Android or timing dependency: {@link PttController} feeds it
  * events on the PTT thread and carries out the {@link Actions}.
  */
 final class FloorPress {
-    /** Same window as the legacy liveness probe. */
+    /** No GRANTED or DENIED this long after the press: the server is taken for down. */
     static final long ANSWER_TIMEOUT_MS = 2_000L;
     /** Key-up to RELEASE at the latest when no voice terminator is reported. */
     static final long RELEASE_DEADLINE_MS = 500L;
@@ -89,6 +89,14 @@ final class FloorPress {
         return mState == State.GRANTED && !mKeyUp;
     }
 
+    /**
+     * True only while the floor is granted, its beep was let through and the key is down: the
+     * one state in which the TX gate may open and voice go out.
+     */
+    boolean mayTransmit() {
+        return holdsFloor() && mPermitPlayed;
+    }
+
     /** The press's mic delivered its first frame (or needs no warm-up). */
     void onMicReady() {
         if (mMicReady) {
@@ -133,7 +141,7 @@ final class FloorPress {
         return true;
     }
 
-    /** {@link #ANSWER_TIMEOUT_MS} after the press. Fires even after a quick tap, like the legacy probe. */
+    /** {@link #ANSWER_TIMEOUT_MS} after the press. Fires even after a quick tap: a dead server is still found. */
     void onAnswerTimeout(long nowMs) {
         if (mAnswered || mState != State.REQUESTED) {
             return;
@@ -221,7 +229,4 @@ final class FloorPress {
                 return mKeyUp ? "released-before-answer" : "requested";
         }
     }
-
-    /** The floor field of a press on a server that never sent RustpttFloor. */
-    static final String LEGACY_DIAG = "legacy";
 }

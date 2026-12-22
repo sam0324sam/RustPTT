@@ -697,22 +697,17 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
      * frame also keeps it out of that invalidation. The output is primed (started empty) ahead
      * of the mic so the speaker path takes the HAL lock first.
      *
-     * <p>Without the native mixer nothing is armed, so the caller's Java tone keeps the old
-     * fixed guard. The AAudio input path (API 28+) is not gated either.
+     * <p>The permit tone also waits for {@link #releasePermitHold} (floor control: the server's
+     * GRANTED), so nothing here ever plays it, and so opens the gate, on its own. The mic starts
+     * at once.
+     *
+     * <p>Without the native mixer nothing is armed (result 0), so the caller holds its own Java
+     * tone and fixed guard. The AAudio input path (API 28+) is not gated either.
      *
      * @param pressNanos {@link System#nanoTime()} of the key press, for diagnostics
      * @return {@link #ARM_GATED} and/or {@link #ARM_NATIVE_TONE}
      */
     public int armTransmit(long pressNanos) {
-        return armTransmit(pressNanos, false);
-    }
-
-    /**
-     * {@link #armTransmit(long)}, and with {@code holdPermit} the permit tone also waits for
-     * {@link #releasePermitHold} (floor control: the server's GRANTED). The mic starts at once
-     * either way; without the native mixer (result 0) the caller holds its own tone.
-     */
-    public int armTransmit(long pressNanos, boolean holdPermit) {
         synchronized (mToneDeferLock) {
             mPermitHeld = false; // a hold never outlives its press
         }
@@ -727,15 +722,11 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 && mInput.isRecording()
                 && mOutput.reportsPermitToneEnd();
         if (!gated) {
-            if (holdPermit) {
-                synchronized (mToneDeferLock) {
-                    mDeferredTone = RxEngineNative.RX_LOCAL_TONE_START;
-                    mPermitHeld = true;
-                    mPermitNeedsMic = false;
-                }
-                return ARM_NATIVE_TONE;
+            synchronized (mToneDeferLock) {
+                mDeferredTone = RxEngineNative.RX_LOCAL_TONE_START;
+                mPermitHeld = true;
+                mPermitNeedsMic = false;
             }
-            playNativeLocalTone(RxEngineNative.RX_LOCAL_TONE_START);
             return ARM_NATIVE_TONE;
         }
         releaseDeferredTone(false);
@@ -769,25 +760,18 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             }
         }
         if (press.onArm(live)) {
-            if (holdPermit) {
-                Log.i("MumlaPttDiag", "armed: mic already capturing, permit tone waits for the floor");
-                synchronized (mToneDeferLock) {
-                    mDeferredTone = RxEngineNative.RX_LOCAL_TONE_START;
-                    mPermitHeld = true;
-                    mPermitNeedsMic = false;
-                }
-                mEncodeListener.onPttMicReady(now);
-                return ARM_GATED | ARM_NATIVE_TONE;
+            Log.i("MumlaPttDiag", "armed: mic already capturing, permit tone waits for the floor");
+            synchronized (mToneDeferLock) {
+                mDeferredTone = RxEngineNative.RX_LOCAL_TONE_START;
+                mPermitHeld = true;
+                mPermitNeedsMic = false;
             }
-            Log.i("MumlaPttDiag", "armed: mic already capturing, permit tone now");
             mEncodeListener.onPttMicReady(now);
-            playNativeLocalTone(RxEngineNative.RX_LOCAL_TONE_START);
-            onPermitToneQueued();
             return ARM_GATED | ARM_NATIVE_TONE;
         }
         synchronized (mToneDeferLock) {
             mDeferredTone = RxEngineNative.RX_LOCAL_TONE_START;
-            mPermitHeld = holdPermit;
+            mPermitHeld = true;
             mPermitNeedsMic = true;
         }
         boolean primed = mOutput.primeForPermitTone(armMic);

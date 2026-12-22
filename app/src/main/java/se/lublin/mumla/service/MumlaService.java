@@ -152,19 +152,7 @@ public class MumlaService extends HumlaService implements
     Handler mUiHandler;
     private IdlePocketLock mIdlePocketLock;
     private BroadcastReceiver mScreenOnReceiver;
-    private volatile long mLastIncomingVoiceEndTime = 0;
     private volatile long mLastBusyToastTime = 0;
-    private volatile long mLastLocalSoundEndTime = 0;
-
-    public synchronized void markLocalSoundPlaying(long durationMs) {
-        long end = SystemClock.elapsedRealtime() + durationMs;
-        if (end > mLastLocalSoundEndTime) {
-            mLastLocalSoundEndTime = end;
-        }
-    }
-
-    // Cached ALSA playback status probe (zero-allocation scan + Move-to-Front)
-    private final AlsaPlaybackProbe mAlsaProbe = new AlsaPlaybackProbe();
     private final SessionGateway mSessionGateway = new SessionGateway(this);
     /** The PTT state machine and its MumlaPtt thread (see {@link PttController}). */
     final PttController mPtt = new PttController(this);
@@ -184,13 +172,12 @@ public class MumlaService extends HumlaService implements
     PttEventDebouncer mPttDebouncer;
     private BroadcastReceiver mAuxCommandReceiver;
 
-    /** Main thread writes (talk-state callbacks); the PTT thread reads it for floor checks. */
+    /** Remote users talking in our channel (talk-state callbacks, main thread); drives the RX LED. */
     final Set<Integer> mActiveRemoteSpeakers = ConcurrentHashMap.newKeySet();
 
     private final HumlaObserver mObserver = new HumlaObserver() {
         @Override
         public void onConnecting() {
-            mPtt.onConnectionReset(); // legacy floor logic until this server sends RustpttFloor
             hideReconnectNotification();
 
             if (mNotification == null) {
@@ -231,7 +218,6 @@ public class MumlaService extends HumlaService implements
 
         @Override
         public void onDisconnected(HumlaException e) {
-            mPtt.onConnectionReset();
             mAutoJoinGeneration++;
             mPendingAutoJoinChannel = LastChannelStore.NONE;
             if (mReconnectAfterConfigChange) {
@@ -371,19 +357,14 @@ public class MumlaService extends HumlaService implements
                 IChannel currentChannel = getSessionChannel();
                 if (currentChannel != null && user.getChannel() != null &&
                         user.getChannel().getId() == currentChannel.getId()) {
+                    // The server judges the floor; this only drives the RX LED. The start and end
+                    // tones are synthesized in the Rust RxMixerEngine.
                     if (user.getTalkState() != TalkState.PASSIVE) {
-                        // Someone else is speaking in our channel -> yield floor immediately!
-                        // Incoming start/end signaling tones are synthesized directly in Rust RxMixerEngine.
                         mActiveRemoteSpeakers.add(user.getSession());
-                        final int remoteSession = user.getSession();
-                        final String remoteName = user.getName();
-                        mPtt.onRemoteSpeakerStarted(remoteSession, remoteName);
                     } else {
-                        // Remote speaker stopped speaking -> record floor release cooldown; Rust RxMixerEngine plays the roger beep.
-                        mLastIncomingVoiceEndTime = SystemClock.elapsedRealtime();
                         mActiveRemoteSpeakers.remove(user.getSession());
-                        updateHardwareLed(false);
                     }
+                    updateHardwareLed(false);
                 }
             }
         }
@@ -513,11 +494,10 @@ public class MumlaService extends HumlaService implements
         mMessageNotification = new MumlaMessageNotification(MumlaService.this);
         mPttDebouncer = new PttEventDebouncer();
 
-        // Initialize zero-latency PTT sound synthesizer (async pre-warm), voice player & cached ALSA paths
-        mPttSoundManager = new PttSoundManager(this::markLocalSoundPlaying, this::playNativePttTone);
+        // Initialize zero-latency PTT sound synthesizer (async pre-warm) and voice player
+        mPttSoundManager = new PttSoundManager(this::playNativePttTone);
         mVoiceAnnouncementPlayer = new VoiceAnnouncementPlayer(
                 this,
-                this::markLocalSoundPlaying,
                 new VoiceAnnouncementPlayer.NativeVoiceRouter() {
                     @Override
                     public int playNativeMop1(byte[] packedClips, float gain) {
@@ -536,7 +516,6 @@ public class MumlaService extends HumlaService implements
                 mToneWakeLock.setReferenceCounted(false);
             }
         } catch (Exception ignored) {}
-        AppExecutors.io().execute(mAlsaProbe::scanPlaybackPaths);
 
         // Register PTT broadcast receiver (Anysecu hardware key + Mumla standard IPC)
         mTalkReceiver = new TalkBroadcastReceiver(this);
@@ -941,16 +920,6 @@ public class MumlaService extends HumlaService implements
         }
     }
 
-    /**
-     * Zero-allocation, sub-millisecond hardware ALSA playback status check with Move-to-Front caching.
-     */
-    public boolean isAlsaBusy() {
-        if (SystemClock.elapsedRealtime() < mLastLocalSoundEndTime) {
-            return false;
-        }
-        return mAlsaProbe.isPlaybackRunning();
-    }
-
     /** True when connected, synchronized and in a channel: the only state that allows OTA. */
     public boolean isInChannel() {
         try {
@@ -996,54 +965,6 @@ public class MumlaService extends HumlaService implements
     @Nullable
     private HumlaCoreMetrics coreMetricsSnapshot() {
         return mSessionGateway.query(IHumlaSession::getCoreMetricsSnapshot, null);
-    }
-
-    /**
-     * Checks if any other user in the current channel is actively talking (not PASSIVE).
-     */
-    public boolean isChannelBusy() {
-        try {
-            if (!isSynchronized()) return false;
-            IChannel channel = getSessionChannel();
-            if (channel == null) return false;
-            int selfSession = getSessionId();
-            for (IUser user : channel.getUsers()) {
-                if (user.getSession() != selfSession && user.getTalkState() != TalkState.PASSIVE) {
-                    return true;
-                }
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "Error checking channel talk state", e);
-        }
-        return false;
-    }
-
-    /**
-     * Comprehensive 4-tier check to determine if the channel floor is busy:
-     * 1. Channel state: Any remote user in the current channel is speaking.
-     * 2. AudioOutput state: Actively decoding or playing voice stream packets within last 400ms.
-     * 3. Hardware ALSA state: Linux sound card playback is in RUNNING state.
-     * 4. Floor Hang Time: Guard interval (300ms) after the last speaker stopped.
-     */
-    public boolean isFloorBusy() {
-        if (isChannelBusy()) {
-            Log.w(TAG, "Floor busy: Channel has active remote speaker");
-            return true;
-        }
-        if (isAudioOutputActive()) {
-            Log.w(TAG, "Floor busy: AudioOutput is receiving/playing remote voice");
-            return true;
-        }
-        if (isAlsaBusy()) {
-            Log.w(TAG, "Floor busy: Hardware ALSA playback is RUNNING");
-            return true;
-        }
-        long now = SystemClock.elapsedRealtime();
-        if (now - mLastIncomingVoiceEndTime < 300) {
-            Log.w(TAG, "Floor busy: Floor Hang Time cooldown (300ms)");
-            return true;
-        }
-        return false;
     }
 
     /**

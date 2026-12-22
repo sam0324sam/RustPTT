@@ -11,7 +11,7 @@ import org.junit.Test;
 import java.util.ArrayList;
 import java.util.List;
 
-/** {@link FloorPress} and {@link FloorCapability}: the floor-mode press decisions. */
+/** {@link FloorPress}: the press decisions (the server judges every press). */
 public class FloorPressTest {
 
     /** Records the actions a press asks for, in order. */
@@ -197,13 +197,55 @@ public class FloorPressTest {
     }
 
     @Test
-    public void legacyModeUntilTheServerSendsAFloorMessage() {
-        FloorCapability cap = new FloorCapability();
-        assertFalse(cap.isFloorMode());
-        cap.onFloorMessage();
-        assertTrue(cap.isFloorMode());
-        cap.onConnectionReset(); // a reconnect, maybe to an old server
-        assertFalse(cap.isFloorMode());
-        assertEquals("legacy", FloorPress.LEGACY_DIAG);
+    public void noTransmitBeforeTheGrantEvenWithTheMicReady() {
+        FloorPress p = press();
+        assertFalse(p.mayTransmit());
+        p.onMicReady();
+        assertFalse(p.mayTransmit()); // the mic captures, but nothing may go on the wire
+        p.onGranted(7, 1_060L);
+        assertTrue(p.mayTransmit());
+    }
+
+    @Test
+    public void grantedButMicNotReadyMayNotTransmitYet() {
+        FloorPress p = press();
+        p.onGranted(7, 1_060L);
+        assertFalse(p.mayTransmit()); // the beep has not played
+        p.onMicReady();
+        assertTrue(p.mayTransmit());
+    }
+
+    @Test
+    public void deniedNoAnswerAndQuickTapNeverTransmit() {
+        FloorPress denied = press();
+        denied.onMicReady();
+        denied.onDenied(7, 4, "busy");
+        assertFalse(denied.mayTransmit());
+
+        FloorPress silent = new FloorPress(8, 1_000L, rec);
+        silent.onMicReady();
+        silent.onAnswerTimeout(3_000L);
+        assertFalse(silent.mayTransmit());
+
+        FloorPress tap = new FloorPress(9, 1_000L, rec);
+        tap.onMicReady();
+        tap.onKeyUp();
+        tap.onGranted(9, 1_100L); // the grant lands after the release
+        assertFalse(tap.mayTransmit());
+    }
+
+    @Test
+    public void transmitEndsWithTheKeyOrARevoke() {
+        FloorPress up = press();
+        up.onMicReady();
+        up.onGranted(7, 1_050L);
+        up.onKeyUp();
+        assertFalse(up.mayTransmit());
+
+        FloorPress revoked = new FloorPress(8, 1_000L, rec);
+        revoked.onMicReady();
+        revoked.onGranted(8, 1_050L);
+        revoked.onRevoked("silence");
+        assertFalse(revoked.mayTransmit());
     }
 }

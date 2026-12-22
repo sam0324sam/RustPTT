@@ -23,7 +23,6 @@ public final class TelemetryCodes {
     public static final String NET_DISCONNECTED = "NET-101";
     public static final String PTT_REJECT_NOT_CONNECTED = "PTT-301";
     public static final String PTT_REJECT_FLOOR_BUSY = "PTT-302";
-    public static final String PTT_FLOOR_YIELD = "PTT-303";
     public static final String PTT_TOT_CUTOFF = "PTT-304";
     /** The logcat PTT key monitor restarted. */
     public static final String PTT_KEY_MONITOR_RESTART = "PTT-305";
@@ -43,7 +42,6 @@ public final class TelemetryCodes {
     public static final String GPS_TIMEOUT_TOTAL = "gps_timeout_total";
     public static final String LOGCAT_MONITOR_RESTART_TOTAL = "logcat_monitor_restart_total";
     public static final String PTT_DUPLICATE_DEDUPED_TOTAL = "ptt_duplicate_deduped_total";
-    public static final String PTT_FLOOR_YIELD_TOTAL = "ptt_floor_yield_total";
     public static final String PTT_GRANTED_TOTAL = "ptt_granted_total";
     /** The mic could not start for a PTT press. */
     public static final String PTT_MIC_FAILED_TOTAL = "ptt_mic_failed_total";
@@ -59,5 +57,4 @@ public final class TelemetryCodes {
     public static final String GPS_FIX_DURATION_MS = "gps_fix_duration_ms";
     public static final String PTT_UI_FEEDBACK_MS = "ptt_ui_feedback_ms";
     public static final String PTT_KEYDOWN_TO_TX_MS = "ptt_keydown_to_tx_ms";
-    public static final String PTT_LIVENESS_PROBE_MS = "ptt_liveness_probe_ms";
 }

@@ -124,17 +124,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
     private volatile HeartbeatListener mHeartbeatListener;
 
-    /** Result of {@link #probeLiveness(long, LivenessCallback)}; may be called on any thread. */
-    public interface LivenessCallback {
-        /**
-         * @param alive     true if the server sent anything after the probe started
-         * @param elapsedMs time from the probe start to the result
-         */
-        void onLivenessResult(boolean alive, long elapsedMs);
-    }
-
-    /** elapsedRealtime of the last data of any kind from the server, or 0 before any. */
-    private volatile long mLastServerRxMs = 0L;
     private volatile RustpttPingAttacher mRustpttAttacher;
     private ScheduledFuture<?> mVoiceUdpIdleTask;
     private final TransportController mTransport = new TransportController();
@@ -494,33 +483,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
      */
     public synchronized void triggerNetworkProbe() {
         mProber.probePongOrReconnect(NETWORK_PROBE_TIMEOUT_MS);
-    }
-
-    /**
-     * Records that the server sent something (TCP message, UDP packet, or voice the native
-     * engine decoded) and answers a pending liveness probe.
-     */
-    public void noteServerDataReceived() {
-        mLastServerRxMs = SystemClock.elapsedRealtime();
-        mProber.onServerData();
-    }
-
-    /** Milliseconds since the server last sent anything, or {@link Long#MAX_VALUE} if never. */
-    public long getMsSinceServerData() {
-        long last = mLastServerRxMs;
-        return last == 0L ? Long.MAX_VALUE : SystemClock.elapsedRealtime() - last;
-    }
-
-    /**
-     * Asks the server for a sign of life right now: a TCP ping, plus a UDP ping when voice uses
-     * UDP. The first data back from the server answers alive. If nothing arrives within
-     * timeoutMs, answers dead and tears the connection down (NETWORK_LOST) so it reconnects;
-     * a disconnect while waiting also answers dead. A newer probe replaces an older one.
-     *
-     * @return false if not connected, in which case the callback is never called.
-     */
-    public boolean probeLiveness(long timeoutMs, LivenessCallback callback) {
-        return mProber.probeAnyData(timeoutMs, callback);
     }
 
     /**
@@ -1090,7 +1052,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
 
     @Override
     public void onTCPMessageReceived(HumlaTCPMessageType type, int length, byte[] data) {
-        noteServerDataReceived();
         if (!UNLOGGED_MESSAGES.contains(type)) {
             Log.v(TAG, "IN: " + type);
         }
@@ -1170,7 +1131,6 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         if (data == null || length <= 0 || length > data.length) {
             return;
         }
-        noteServerDataReceived();
         int dataType = udpMessageTypeOrdinal(data[0]);
         if (dataType < 0 || dataType >= UDP_MESSAGE_TYPES.length) return; // Discard invalid data types
         HumlaUDPMessageType udpDataType = UDP_MESSAGE_TYPES[dataType];
