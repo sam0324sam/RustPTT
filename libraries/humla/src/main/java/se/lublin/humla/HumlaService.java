@@ -28,13 +28,11 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
 import android.net.NetworkRequest;
-import android.net.wifi.WifiManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
-import android.os.PowerManager;
 import android.util.Log;
 
 import org.minidns.dnsserverlookup.android21.AndroidUsingLinkProperties;
@@ -143,19 +141,17 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     private byte mVoiceTargetId;
     private WhisperTargetList mWhisperTargetList;
 
-    private PowerManager.WakeLock mWakeLock;
-    private WifiManager.WifiLock mWifiLock;
-    private WifiManager.WifiLock mVoiceWifiLock;
-    private volatile boolean mLocalTalking = false;
-    private static final long VOICE_WIFI_BOOST_HOLD_MS = 5000L;
-    private Handler mHandler;
+    /** WakeLock, WifiLock and the voice Wi-Fi boost (see {@link PowerLockManager}). */
+    private final PowerLockManager mPower = new PowerLockManager(this);
+    volatile boolean mLocalTalking = false;
+    Handler mHandler;
     private KeepaliveTuner mKeepaliveTuner;
     private HumlaCallbacks mCallbacks;
 
     private volatile HumlaConnection mConnection;
     private volatile ConnectionState mConnectionState;
     private volatile ModelHandler mModelHandler;
-    private volatile AudioHandler mAudioHandler;
+    volatile AudioHandler mAudioHandler;
     private BluetoothScoReceiver mBluetoothReceiver;
 
     private ActivityInputMode mActivityInputMode;
@@ -181,65 +177,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
      */
     private volatile boolean mNetworkUp = true;
     private Network mActiveNetwork;
-
-    private final Runnable mReleaseVoiceWifiBoostRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (mLocalTalking || (mAudioHandler != null && mAudioHandler.isAudioOutputActive())) {
-                mHandler.postDelayed(this, 2000L);
-                return;
-            }
-            releaseVoiceWifiBoostNow();
-        }
-    };
-
-    private void acquireVoiceWifiBoost() {
-        if (mHandler != null) {
-            mHandler.removeCallbacks(mReleaseVoiceWifiBoostRunnable);
-        }
-        if (mWakeLock != null && !mWakeLock.isHeld()) {
-            try {
-                mWakeLock.acquire();
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to acquire WakeLock for voice", e);
-            }
-        }
-        if (mVoiceWifiLock != null && !mVoiceWifiLock.isHeld()) {
-            try {
-                mVoiceWifiLock.acquire();
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to acquire VoiceWifiLock", e);
-            }
-        }
-    }
-
-    private void scheduleVoiceWifiBoostRelease() {
-        if (mHandler != null && ((mVoiceWifiLock != null && mVoiceWifiLock.isHeld())
-                || (mWakeLock != null && mWakeLock.isHeld()))) {
-            mHandler.removeCallbacks(mReleaseVoiceWifiBoostRunnable);
-            mHandler.postDelayed(mReleaseVoiceWifiBoostRunnable, VOICE_WIFI_BOOST_HOLD_MS);
-        }
-    }
-
-    private void releaseVoiceWifiBoostNow() {
-        if (mHandler != null) {
-            mHandler.removeCallbacks(mReleaseVoiceWifiBoostRunnable);
-        }
-        if (mVoiceWifiLock != null && mVoiceWifiLock.isHeld()) {
-            try {
-                mVoiceWifiLock.release();
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to release VoiceWifiLock", e);
-            }
-        }
-        if (mWakeLock != null && mWakeLock.isHeld()) {
-            try {
-                mWakeLock.release();
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to release WakeLock", e);
-            }
-        }
-    }
 
     private final Runnable mReconnectRunnable = new Runnable() {
         @Override
@@ -428,9 +365,9 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                                 currentUser.setTalkState(talking ? TalkState.TALKING : TalkState.PASSIVE);
                                 mLocalTalking = talking;
                                 if (talking) {
-                                    acquireVoiceWifiBoost();
+                                    mPower.acquireVoiceWifiBoost();
                                 } else {
-                                    scheduleVoiceWifiBoostRelease();
+                                    mPower.scheduleVoiceWifiBoostRelease();
                                 }
                                 mCallbacks.onUserTalkStateUpdated(currentUser);
                             } catch (NotSynchronizedException e) {
@@ -451,9 +388,9 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                     activeConn.noteServerDataReceived();
                     activeConn.onVoiceActivity(false);
                 }
-                acquireVoiceWifiBoost();
+                mPower.acquireVoiceWifiBoost();
             } else {
-                scheduleVoiceWifiBoostRelease();
+                mPower.scheduleVoiceWifiBoostRelease();
             }
             mCallbacks.onUserTalkStateUpdated(user);
         }
@@ -513,24 +450,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                 keepalivePrefs.edit().putString(key, value).apply();
             }
         }, () -> mHandler.post(this::updateActiveConnectionPingInterval));
-        PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
-        mWakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Humla:HumlaService");
-        mWakeLock.setReferenceCounted(false);
-        try {
-            WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
-            if (wifiManager != null) {
-                // Use WIFI_MODE_FULL instead of WIFI_MODE_FULL_HIGH_PERF to allow 802.11 PSM DTIM sleep
-                // while keeping the Wi-Fi link active during screen-off standby (~30-60mA savings).
-                mWifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL, "Humla:WifiLock");
-                mWifiLock.setReferenceCounted(false);
-                // Secondary lock acquired only during active voice TX/RX (+5s tail) to eliminate
-                // 100-300ms 802.11 PSM DTIM jitter without affecting overnight standby power.
-                mVoiceWifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Humla:VoiceWifiLock");
-                mVoiceWifiLock.setReferenceCounted(false);
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "Failed to create WifiLock", e);
-        }
+        mPower.create();
         mHandler = new Handler(getMainLooper());
         mCallbacks = new HumlaCallbacks();
         mAudioBuilder = new AudioHandler.Builder()
@@ -679,18 +599,10 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         } catch (IllegalArgumentException e) {
             Log.e(TAG, "Error unregistering bluetooth receiver: " + e.getMessage());
         }
-        if (mWakeLock != null && mWakeLock.isHeld()) {
-            mWakeLock.release();
-        }
+        mPower.releaseWakeLockOnDestroy();
         mLocalTalking = false;
-        releaseVoiceWifiBoostNow();
-        if (mWifiLock != null && mWifiLock.isHeld()) {
-            try {
-                mWifiLock.release();
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to release WifiLock on destroy", e);
-            }
-        }
+        mPower.releaseVoiceWifiBoostNow();
+        mPower.releaseWifiLockOnDestroy();
     }
 
     public IBinder onBind(Intent intent) {
@@ -871,17 +783,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
         Log.v(TAG, "Connected");
         updateKeepaliveTuner(mConnection, mConnection.isTcpStandby());
-        if (mWakeLock != null && !mWakeLock.isHeld()) {
-            // Brief 10s wake window for initial channel join; active voice bursts manage WakeLock on-demand.
-            mWakeLock.acquire(10_000L);
-        }
-        if (mWifiLock != null && !mWifiLock.isHeld()) {
-            try {
-                mWifiLock.acquire();
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to acquire WifiLock", e);
-            }
-        }
+        mPower.acquireOnSynchronized();
 
         try {
             mAudioHandler = mAudioBuilder.initialize(
@@ -931,18 +833,10 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             setReconnecting(false);
         }
 
-        if (mWakeLock.isHeld()) {
-            mWakeLock.release();
-        }
+        mPower.releaseWakeLockOnDisconnect();
         mLocalTalking = false;
-        releaseVoiceWifiBoostNow();
-        if (mWifiLock != null && mWifiLock.isHeld()) {
-            try {
-                mWifiLock.release();
-            } catch (Exception ex) {
-                Log.w(TAG, "Failed to release WifiLock", ex);
-            }
-        }
+        mPower.releaseVoiceWifiBoostNow();
+        mPower.releaseWifiLockOnDisconnect();
 
         if (mAudioHandler != null) {
             mConnection.setNativeRxMixerHandle(0L);
