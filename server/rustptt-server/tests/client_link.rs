@@ -199,6 +199,11 @@ fn decode_floor(ev: &[Ev]) -> Vec<mp::RustpttFloor> {
 fn connects_syncs_and_pings_with_crypt_stats() {
     let h = server();
     let a = h.logged_in("Alice");
+    // logged_in returns on Synchronized, which the link delivers just before the ServerSync
+    // message itself: wait for that message before looking at the order.
+    a.rec.wait("ServerSync message", |ev| {
+        ev.iter().any(|e| matches!(e, Ev::Message(t, _) if *t == msg::SERVER_SYNC))
+    });
     let ev = a.rec.events();
     // Connected comes first; Synchronized before the ServerSync message itself.
     assert_eq!(ev.first(), Some(&Ev::Connected));
