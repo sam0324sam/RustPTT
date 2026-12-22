@@ -1297,7 +1297,6 @@ public class MumlaService extends HumlaService implements
         if (getTransmitMode() != Constants.TRANSMIT_PUSH_TO_TALK) {
             Log.i(TAG, "onTalkKeyDown: Auto-correcting transmit mode to PUSH_TO_TALK");
             try {
-                mSettings.setInputMethod(Settings.ARRAY_INPUT_METHOD_PTT);
                 Bundle extras = new Bundle();
                 extras.putInt(EXTRAS_TRANSMIT_MODE, Constants.TRANSMIT_PUSH_TO_TALK);
                 configureExtras(extras);
