@@ -68,7 +68,7 @@
 </p>
 
 * **協定**：沿用 Mumble 1.2 協定的子集（TLS 控制通道 + OCB2-AES128 加密 UDP 語音），再加上 RustPTT 自己的擴充：發話權、定位、OTA、日誌與探測連線。雙方只有一份訊息定義 [`shared/proto/Mumble.proto`](shared/proto/Mumble.proto)；封包格式與兩邊必須一致的常數在共用 crate [`shared/rustptt-wire`](shared/rustptt-wire)。Java 端無法直接引用 Rust 常數，所以由 [`java_abi.rs`](client/native/mumla-native/src/java_abi.rs) 的測試比對，兩邊不一致時 CI 直接失敗。
-* **App**：Java 負責 UI 與連線流程；語音熱路徑（加密、編解碼、混音、抖動緩衝、UDP 收發、提示音、LED）全在 Rust 原生函式庫裡，通話期間零 GC 分配。
+* **App**：Java 負責 UI、資料模型與 Android 系統整合；連線與協定核心（TLS、心跳、TCP/UDP 切換、UDP 加密）和語音熱路徑（編解碼、混音、抖動緩衝、提示音、LED）都在 Rust 原生函式庫裡，通話期間零 GC 分配。連線核心 [`rustptt-link`](client/native/rustptt-link) 不依賴 Android，整合測試直接拿它連真的伺服器跑。
 * **伺服器**：單一 Rust 執行檔，不需要資料庫；`panic=abort` 搭配 systemd watchdog，卡死或當掉幾秒內就重啟。
 
 ## 快速開始
@@ -123,6 +123,7 @@ cd RustPTT
 
 # Rust 單元測試（共用 crate 與 App 原生函式庫）
 cargo test --manifest-path shared/rustptt-wire/Cargo.toml
+cargo test --manifest-path client/native/rustptt-link/Cargo.toml
 cargo test --manifest-path client/native/mumla-audio/Cargo.toml
 cargo test --manifest-path client/native/mumla-native/Cargo.toml
 
@@ -170,9 +171,10 @@ shared/                  App 與伺服器共用；改這裡等於改協定，兩
   rustptt-wire/            varint、UDP 封包格式、RustPTT 訊息編號、雙方共同遵守的時間常數
 client/                  對講機 App（Gradle 專案根目錄）
   app/                     Android App：UI、PTT、口袋鎖、地圖、設定
-  humla/                   連線與協定層（衍生自 Humla），音訊流程與 JNI facade
+  humla/                   App 與原生函式庫之間的 Java 層（衍生自 Humla）：資料模型、訊息分派、音訊流程
   native/                  Rust 原生函式庫
-    mumla-native/            libmumla_native.so：JNI、UDP 引擎、音訊 HAL、LED
+    rustptt-link/            連線與協定核心：TLS、心跳、TCP/UDP 切換、UDP 加密（純 Rust，不依賴 Android）
+    mumla-native/            libmumla_native.so：JNI、音訊 HAL、LED
     mumla-audio/             語音 DSP：Opus、混音、抖動緩衝、提示音、強風保護
     ocb-aes128-rs/           OCB-AES128 加密（ocb-aes128-ref/ 是測試用的 Java 參考實作）
   tools/                   OTA 推送與離線圖磚工具
