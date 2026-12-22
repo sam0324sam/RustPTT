@@ -407,15 +407,30 @@ final class PttController {
             FloorPress press = mFloorPress;
             Log.i("MumlaPttDiag", "floor=" + (press != null ? press.diag() : "?")
                     + "; permit tone released");
-            s.releasePttPermitHold();
             boolean playedNative = (mFloorArm & AudioHandler.ARM_NATIVE_TONE) != 0;
             boolean gated = (mFloorArm & AudioHandler.ARM_GATED) != 0;
+            if (!s.releasePttPermitHold() && playedNative) {
+                // The held tone is gone, so no beep and no gate will ever follow: end the
+                // press with the error feedback instead of leaving it hanging until key up.
+                Log.w(TAG, "PTT failed: the held permit tone was dropped before GRANTED");
+                stopTalkingAndCleanup();
+                if (s.mPttSoundManager != null) {
+                    s.mPttSoundManager.playServerDownTone();
+                }
+                s.triggerBusyLed();
+                return;
+            }
             if (!playedNative && s.mPttSoundManager != null) {
                 s.mPttSoundManager.playPermitTone();
             }
-            if (!gated && mPendingPermitTx && mPttHandler != null) {
+            if (mPendingPermitTx && mPttHandler != null) {
                 mPttHandler.removeCallbacks(mDelayedPermitTxRunnable);
-                mPttHandler.postDelayed(mDelayedPermitTxRunnable, PERMIT_TONE_MIC_GUARD_MS);
+                // Gated: the tone-end report opens the gate; this is the fallback should neither
+                // that report nor the tone-queued one (which re-arms it) ever come.
+                mPttHandler.postDelayed(mDelayedPermitTxRunnable, gated
+                        ? se.lublin.humla.audio.RxEngineNative.PERMIT_TONE_DURATION_MS
+                                + PERMIT_TONE_END_REPORT_MAX_WAIT_MS
+                        : PERMIT_TONE_MIC_GUARD_MS);
             }
         }
 

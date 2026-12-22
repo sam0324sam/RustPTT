@@ -39,6 +39,7 @@ import se.lublin.humla.audio.RxEngineNative;
 import se.lublin.humla.audio.TxEngineNative;
 import se.lublin.humla.audio.PreGateRing;
 import se.lublin.humla.audio.SpurtLevelMeter;
+import se.lublin.humla.audio.PermitToneHold;
 import se.lublin.humla.audio.PttTxPress;
 import se.lublin.humla.audio.VoiceSendQueue;
 import se.lublin.humla.audio.encoder.IEncoder;
@@ -175,19 +176,19 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         return sTxHandler;
     }
     /**
-     * While an armed press's mic start is in flight, local tones wait for it (see
+     * While an armed press's mic start is in flight, other local tones wait for it (see
      * {@link #armTransmit}): {@link #TONE_DEFER_OFF} when tones play at once,
      * {@link #TONE_DEFER_NOTHING} while waiting with nothing to play, else the tone to play
-     * once the mic has started. Guarded by {@link #mToneDeferLock}.
+     * once the mic has started. Never the permit tone, which {@link #mPermitHold} keeps apart.
+     * Guarded by {@link #mToneDeferLock}.
      */
     private int mDeferredTone = TONE_DEFER_OFF;
     /**
-     * Floor control: the permit tone of the current press also waits for the server's GRANTED
-     * ({@link #releasePermitHold}). Guarded by {@link #mToneDeferLock}.
+     * Floor control: the permit tone of the current press, held for the server's GRANTED
+     * ({@link #releasePermitHold}) and, when the mic was starting, the press's first frame. No
+     * other tone or STOP can drop it. Guarded by {@link #mToneDeferLock}.
      */
-    private boolean mPermitHeld;
-    /** The held permit tone also needs the press's first captured frame (the mic was starting). */
-    private boolean mPermitNeedsMic;
+    private final PermitToneHold mPermitHold = new PermitToneHold();
     private static final int TONE_DEFER_OFF = -1;
     private static final int TONE_DEFER_NOTHING = 0;
     private final Object mToneDeferLock = new Object();
@@ -615,7 +616,8 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
 
     /**
      * Plays a native local tone, or, while an armed press's mic start is in flight, keeps it
-     * until the mic has started (a newer tone replaces a waiting one; STOP drops it).
+     * until the mic has started (a newer tone replaces a waiting one; STOP drops it). A held
+     * permit tone is never touched.
      */
     public boolean playNativeLocalTone(int toneType) {
         synchronized (mToneDeferLock) {
@@ -631,28 +633,26 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     }
 
     /**
-     * Ends the tone deferral and plays the waiting tone, if any.
+     * Ends the deferral of other tones and plays the waiting one, if any.
      *
-     * @param holdStart keep deferring if the waiting tone is the permit tone (its mic is not
-     *                  ready yet); any other waiting tone is released
-     * @return true if a tone was waiting and the deferral ended
+     * @return true if the deferral was on and has ended
      */
-    private boolean releaseDeferredTone(boolean holdStart) {
+    private boolean releaseDeferredTone() {
         int tone;
         synchronized (mToneDeferLock) {
             tone = mDeferredTone;
-            if ((holdStart || mPermitHeld) && tone == RxEngineNative.RX_LOCAL_TONE_START) {
-                return false;
-            }
             mDeferredTone = TONE_DEFER_OFF;
         }
         if (tone > TONE_DEFER_NOTHING) {
             mOutput.playNativeLocalTone(tone);
-            if (tone == RxEngineNative.RX_LOCAL_TONE_START) {
-                onPermitToneQueued();
-            }
         }
         return tone != TONE_DEFER_OFF;
+    }
+
+    /** Plays the press's permit tone (its hold said so). Outside {@link #mToneDeferLock}. */
+    private void playPermitTone() {
+        mOutput.playNativeLocalTone(RxEngineNative.RX_LOCAL_TONE_START);
+        onPermitToneQueued();
     }
 
     private boolean isToneDeferred() {
@@ -717,7 +717,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
      */
     public int armTransmit(long pressNanos) {
         synchronized (mToneDeferLock) {
-            mPermitHeld = false; // a hold never outlives its press
+            mPermitHold.cancel(); // a hold never outlives its press
         }
         if (mOutput.getNativeRxHandle() == 0L) {
             return 0;
@@ -731,13 +731,11 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 && mOutput.reportsPermitToneEnd();
         if (!gated) {
             synchronized (mToneDeferLock) {
-                mDeferredTone = RxEngineNative.RX_LOCAL_TONE_START;
-                mPermitHeld = true;
-                mPermitNeedsMic = false;
+                mPermitHold.arm(false);
             }
             return ARM_NATIVE_TONE;
         }
-        releaseDeferredTone(false);
+        releaseDeferredTone();
         mWarmWindow.onLocalPress();
         mMainHandler.removeCallbacks(mStartWarmMic);
         final long now = System.nanoTime();
@@ -770,17 +768,16 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         if (press.onArm(live)) {
             Log.i("MumlaPttDiag", "armed: mic already capturing, permit tone waits for the floor");
             synchronized (mToneDeferLock) {
-                mDeferredTone = RxEngineNative.RX_LOCAL_TONE_START;
-                mPermitHeld = true;
-                mPermitNeedsMic = false;
+                mPermitHold.arm(false);
             }
             mEncodeListener.onPttMicReady(now);
             return ARM_GATED | ARM_NATIVE_TONE | ARM_MIC_READY;
         }
         synchronized (mToneDeferLock) {
-            mDeferredTone = RxEngineNative.RX_LOCAL_TONE_START;
-            mPermitHeld = true;
-            mPermitNeedsMic = true;
+            // The mic start invalidates the output: other tones wait for it, the permit tone
+            // for its first frame (and the floor).
+            mDeferredTone = TONE_DEFER_NOTHING;
+            mPermitHold.arm(true);
         }
         boolean primed = mOutput.primeForPermitTone(armMic);
         Log.i("MumlaPttDiag", "armed: mic starting, permit tone waits for its first frame");
@@ -797,25 +794,19 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     /**
      * Floor control: the server granted the floor, so the held permit tone may play. It plays
      * now if the mic is ready (or needs no warm-up), else on the press's first captured frame.
-     * A tone already dropped (release, mic failure) stays dropped.
+     *
+     * @return false if the press has no permit tone to play any more (its hold was cancelled):
+     *         the caller must end the press, since no beep and so no TX gate will ever follow
      */
-    public void releasePermitHold() {
+    public boolean releasePermitHold() {
+        PermitToneHold.Release release;
         synchronized (mToneDeferLock) {
-            if (!mPermitHeld) {
-                return;
-            }
-            mPermitHeld = false;
-            if (mDeferredTone != RxEngineNative.RX_LOCAL_TONE_START) {
-                return;
-            }
-            if (mPermitNeedsMic) {
-                PttTxPress press = mPress;
-                if (press == null || !press.isMicReady()) {
-                    return; // onPressMicReady plays it
-                }
-            }
+            release = mPermitHold.onGranted();
         }
-        releaseDeferredTone(false);
+        if (release == PermitToneHold.Release.PLAY) {
+            playPermitTone();
+        }
+        return release != PermitToneHold.Release.GONE;
     }
 
     /** Floor control: the MumlaPttDiag floor field of the current press. */
@@ -833,12 +824,10 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                     || !press.isMicReadyOverdue(System.nanoTime())) {
                 return;
             }
-            if (mDeferredTone == RxEngineNative.RX_LOCAL_TONE_START) {
-                mDeferredTone = TONE_DEFER_NOTHING;
-            }
+            mPermitHold.cancel();
         }
         // The beep never played; end the deferral so the caller's error tone can.
-        releaseDeferredTone(false);
+        releaseDeferredTone();
         Log.w("MumlaPttDiag", "mic delivered no frame within "
                 + PttTxPress.MIC_READY_TIMEOUT_NANOS / 1_000_000L + " ms; press fails");
         mEncodeListener.onPttMicFailed();
@@ -853,15 +842,9 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         final long seq;
         synchronized (mToneDeferLock) {
             seq = mArmSeq.incrementAndGet();
-            if (mPermitHeld && !mPermitNeedsMic
-                    && mDeferredTone == RxEngineNative.RX_LOCAL_TONE_START) {
-                // Held for the floor with no mic start in flight: nothing can cut a later tone.
-                mDeferredTone = TONE_DEFER_OFF;
-            }
-            mPermitHeld = false;
-            if (mDeferredTone == RxEngineNative.RX_LOCAL_TONE_START) {
-                mDeferredTone = TONE_DEFER_NOTHING;
-            }
+            // The permit tone, if still held, never plays. Other tones keep waiting only while
+            // a mic start is in flight (its invalidation would cut them).
+            mPermitHold.cancel();
             if (mInputMode instanceof ToggleInputMode) {
                 ((ToggleInputMode) mInputMode).setArmed(false);
             }
@@ -876,7 +859,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 // Released before its mic delivered: the mic may never start now, so a tone
                 // played meanwhile (the roger tone) must not wait for it for long.
                 txHandler().postDelayed(() -> {
-                    if (mArmSeq.get() == seq && releaseDeferredTone(false)) {
+                    if (mArmSeq.get() == seq && releaseDeferredTone()) {
                         Log.i("MumlaPttDiag", "released before the mic started; waiting tone played");
                     }
                 }, TONE_DEFER_AFTER_RELEASE_MAX_MS);
@@ -887,21 +870,27 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     /**
      * Record thread: the mic is capturing (or will not start after all), so a waiting tone can
      * no longer be cut by its invalidation. The permit tone keeps waiting for the press's
-     * first frame.
+     * first frame (and the floor) in its own hold.
      */
     private void onCaptureLive() {
-        PttTxPress press = mPress;
-        boolean holdStart = press != null && !press.isMicReady();
-        if (releaseDeferredTone(holdStart)) {
+        if (releaseDeferredTone()) {
             Log.i("MumlaPttDiag", "mic live; waiting tone queued");
         }
     }
 
     /** Record thread: this armed press's first captured frame arrived. */
     private void onPressMicReady(PttTxPress press, long nanos) {
-        Log.i("MumlaPttDiag", "armed mic delivers its first frame; permit tone queued");
+        boolean play;
+        synchronized (mToneDeferLock) {
+            play = mPermitHold.onMicReady();
+        }
+        Log.i("MumlaPttDiag", "armed mic delivers its first frame; permit tone "
+                + (play ? "queued" : "waits for the floor"));
         mEncodeListener.onPttMicReady(nanos);
-        releaseDeferredTone(false);
+        releaseDeferredTone();
+        if (play) {
+            playPermitTone();
+        }
     }
 
     /**

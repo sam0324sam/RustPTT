@@ -1489,12 +1489,15 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                 handler.getOutputNativeRxHandle(), session);
     }
 
-    /** Floor control: the server granted the floor; the held permit tone may play. */
-    public void releasePttPermitHold() {
+    /**
+     * Floor control: the server granted the floor; the held permit tone may play.
+     *
+     * @return false if the press's permit tone is gone (its hold was cancelled), so no beep and
+     *         no TX gate will follow: the caller must end the press
+     */
+    public boolean releasePttPermitHold() {
         AudioHandler handler = mAudioHandler;
-        if (handler != null) {
-            handler.releasePermitHold();
-        }
+        return handler != null && handler.releasePermitHold();
     }
 
     /** Floor control: the MumlaPttDiag floor field of the current press. */
