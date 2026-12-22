@@ -19,6 +19,9 @@ COPY shared/proto/Mumble.proto shared/proto/Mumble.proto
 COPY shared/rustptt-wire shared/rustptt-wire
 COPY server/rustptt-denoise server/rustptt-denoise
 COPY server/rustptt-server server/rustptt-server
+# Dev-dependencies of the client_link test: cargo needs them to resolve, not to build.
+COPY client/native/rustptt-link client/native/rustptt-link
+COPY client/native/ocb-aes128-rs client/native/ocb-aes128-rs
 WORKDIR /src/server/rustptt-server
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \

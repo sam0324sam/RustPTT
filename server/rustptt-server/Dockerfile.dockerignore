@@ -1,10 +1,16 @@
 # Build context for server/rustptt-server/Dockerfile (BuildKit picks this file over the root
-# .dockerignore): only the proto, this crate and the denoise library are needed.
+# .dockerignore): only the proto, this crate and the denoise library are needed, plus the
+# client crates the client_link test dev-depends on (cargo resolves dev-dependencies even for
+# a release build; they are not compiled into the image).
 *
 !shared/proto/Mumble.proto
 !shared/rustptt-wire
 !server/rustptt-server
 !server/rustptt-denoise
+!client/native/rustptt-link
+!client/native/ocb-aes128-rs
 server/rustptt-server/target
 server/rustptt-denoise/target
 shared/rustptt-wire/target
+client/native/rustptt-link/target
+client/native/ocb-aes128-rs/target
