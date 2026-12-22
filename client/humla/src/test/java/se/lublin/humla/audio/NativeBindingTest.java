@@ -96,9 +96,10 @@ public class NativeBindingTest {
     }
 
     private static List<File> rustSources() {
-        File root = new File("../../rust");
+        // Gradle runs tests from client/humla; the native crates live in client/native.
+        File root = new File("../native");
         if (!root.isDirectory()) {
-            root = new File("rust");
+            root = new File("native");
         }
         assertTrue("Rust sources not found from " + new File(".").getAbsolutePath(), root.isDirectory());
         List<File> out = new ArrayList<>();
