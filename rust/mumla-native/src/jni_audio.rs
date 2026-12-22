@@ -379,7 +379,7 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeBuildOpusVoi
         let target = (target_id & 0x1F) as u8;
         let built = with_read_bytes(&env, &opus, 0, opus_len, |payload| {
             with_byte_scratch(out_cap, |buf| {
-                let seq = u64::try_from(seq).ok()?;
+                let seq = seq.max(0) as u64;
                 let n = udp::build_opus_into(target, seq, payload, terminator != 0, buf)?;
                 write_byte_region(&env, &out_packet, 0, &buf[..n])?;
                 jint::try_from(n).ok()

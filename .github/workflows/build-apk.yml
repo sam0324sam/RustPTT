@@ -18,6 +18,14 @@ on:
   pull_request:
     branches:
       - master
+    paths-ignore:
+      - 'rust/rustptt-server/**'
+      - 'rust/rustptt-denoise/**'
+      - 'rust/build-env.Dockerfile'
+      - 'rust/cargo-linux.sh'
+      - '.github/workflows/rs-server*.yml'
+      - '.github/workflows/guard.yml'
+      - '.github/workflows/denoise-bench.yml'
   workflow_dispatch:
     inputs:
       gradle_task:

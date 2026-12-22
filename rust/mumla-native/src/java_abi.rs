@@ -155,7 +155,11 @@ mod tests {
 
     #[test]
     fn tcp_message_ids_match_the_wire_crate() {
-        let src = java_source(&format!("{HUMLA}/net"), "HumlaTCPMessageType");
+        let src: String = java_source(&format!("{HUMLA}/net"), "HumlaTCPMessageType")
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n");
         for (name, id) in [
             ("RustpttLocation", tcp::RUSTPTT_LOCATION),
             ("RustpttOta", tcp::RUSTPTT_OTA),
@@ -186,6 +190,9 @@ mod tests {
         let ordinal = |n: &str| names.iter().position(|x| *x == n).expect(n);
         assert_eq!(ordinal("UDPPing"), usize::from(udp::TYPE_PING));
         assert_eq!(ordinal("UDPVoiceOpus"), usize::from(udp::TYPE_OPUS));
+        // Floor datagrams have no enum entry; HumlaConnection names the type on its own.
+        let floor = java_constant(&format!("{HUMLA}/net"), "HumlaConnection", "UDP_TYPE_FLOOR");
+        assert_eq!(floor, i64::from(udp::TYPE_FLOOR));
     }
 
     #[test]
