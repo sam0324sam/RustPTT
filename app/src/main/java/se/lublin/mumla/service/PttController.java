@@ -373,8 +373,7 @@ final class PttController {
         Log.i(TAG, "PTT floor request " + press.requestId()
                 + " sent; permit tone waits for the mic and GRANTED");
         mFloorArm = grantTalkPermit(pttStartMs, pressNanos);
-        if ((mFloorArm & AudioHandler.ARM_GATED) == 0) {
-            // Not gated: no mic warm-up to wait for (a fixed guard follows the tone instead).
+        if (micReadyAtArm(mFloorArm)) {
             press.onMicReady();
         }
         mPttHandler.postDelayed(() -> {
@@ -382,6 +381,16 @@ final class PttController {
                 press.onAnswerTimeout(SystemClock.elapsedRealtime());
             }
         }, FloorPress.ANSWER_TIMEOUT_MS);
+    }
+
+    /**
+     * Whether the mic is ready as soon as the press is armed: not gated (no warm-up to wait for;
+     * a fixed guard follows the tone instead), or gated on a mic that was already capturing
+     * (warm window, key pre-warm). In the latter case the mic-ready callback ran inside the arm,
+     * before this press existed, so the arm result is the only report the press gets.
+     */
+    static boolean micReadyAtArm(int arm) {
+        return (arm & AudioHandler.ARM_GATED) == 0 || (arm & AudioHandler.ARM_MIC_READY) != 0;
     }
 
     private final FloorPress.Actions mFloorActions = new FloorPress.Actions() {

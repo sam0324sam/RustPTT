@@ -675,6 +675,13 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     public static final int ARM_GATED = 1;
     /** {@link #armTransmit} result: the permit tone plays through the native mixer. */
     public static final int ARM_NATIVE_TONE = 2;
+    /**
+     * {@link #armTransmit} result: the mic was already capturing (warm window, key pre-warm), so
+     * it is ready now. {@link AudioEncodeListener#onPttMicReady} is still called, but inside
+     * armTransmit, before the caller has set up its press: the caller must take this bit as the
+     * mic-ready report.
+     */
+    public static final int ARM_MIC_READY = 4;
 
     /**
      * Starts a granted PTT press on the AudioRecord TX path. The order is event driven, so it
@@ -705,7 +712,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
      * tone and fixed guard. The AAudio input path (API 28+) is not gated either.
      *
      * @param pressNanos {@link System#nanoTime()} of the key press, for diagnostics
-     * @return {@link #ARM_GATED} and/or {@link #ARM_NATIVE_TONE}
+     * @return {@link #ARM_GATED}, {@link #ARM_NATIVE_TONE} and/or {@link #ARM_MIC_READY}
      */
     public int armTransmit(long pressNanos) {
         synchronized (mToneDeferLock) {
@@ -767,7 +774,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                 mPermitNeedsMic = false;
             }
             mEncodeListener.onPttMicReady(now);
-            return ARM_GATED | ARM_NATIVE_TONE;
+            return ARM_GATED | ARM_NATIVE_TONE | ARM_MIC_READY;
         }
         synchronized (mToneDeferLock) {
             mDeferredTone = RxEngineNative.RX_LOCAL_TONE_START;

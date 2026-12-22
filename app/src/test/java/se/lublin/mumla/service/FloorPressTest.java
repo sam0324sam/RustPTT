@@ -82,6 +82,16 @@ public class FloorPressTest {
         assertEquals(List.of("REQUEST 7", "beep"), rec.calls);
     }
 
+    /** Warm mic (reply in the warm window, key pre-warm): ready before the press even asks. */
+    @Test
+    public void micAlreadyWarmWhenThePressStartsBeepsOnTheGrant() {
+        FloorPress p = press();
+        p.onMicReady(); // reported from the arm result, right after REQUEST
+        assertTrue(p.onGranted(7, 1_030L));
+        assertEquals(List.of("REQUEST 7", "beep"), rec.calls);
+        assertTrue(p.mayTransmit());
+    }
+
     @Test
     public void grantedPressReleasesAfterItsTerminator() {
         FloorPress p = press();
