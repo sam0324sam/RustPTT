@@ -184,17 +184,29 @@ final class FloorPress {
     /**
      * Key up (or any other end of the press). A press that has sent voice sends RELEASE after
      * its terminator ({@link #onTerminatorSent}, or {@link #onReleaseDeadline} at the latest);
-     * one that sent nothing (not granted yet, or granted but the beep never played) sends it now.
+     * one that sent nothing (not granted yet, granted but the beep never played, or released
+     * while the beep played, before the TX gate opened) sends it now.
      *
      * @return true if the press had the floor and its beep played (it may have transmitted)
      */
     boolean onKeyUp() {
+        return onKeyUp(true);
+    }
+
+    /**
+     * @param txGateOpened false when the key went up before the TX gate opened: no voice (and so
+     *                     no terminator) of this press can follow, and RELEASE goes out now
+     *                     instead of after {@link #RELEASE_DEADLINE_MS}, which would hold the
+     *                     floor against the next press for half a second
+     */
+    boolean onKeyUp(boolean txGateOpened) {
         if (mKeyUp) {
             return false;
         }
         mKeyUp = true;
         boolean transmitted = mState == State.GRANTED && mPermitPlayed;
-        if (mState == State.REQUESTED || (mState == State.GRANTED && !mPermitPlayed)) {
+        if (mState == State.REQUESTED
+                || (mState == State.GRANTED && (!mPermitPlayed || !txGateOpened))) {
             sendRelease();
         }
         return transmitted;

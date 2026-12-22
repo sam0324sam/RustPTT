@@ -142,6 +142,20 @@ public class FloorPressTest {
         assertEquals(List.of("REQUEST 7", "beep", "RELEASE 7"), rec.calls);
     }
 
+    /** A warm tap: GRANTED and the beep came, the key went up before the TX gate opened. */
+    @Test
+    public void keyUpBeforeTheTxGateReleasesAtOnce() {
+        FloorPress p = press();
+        p.onMicReady();
+        p.onGranted(7, 1_020L);
+        assertTrue(p.onKeyUp(false)); // the beep played: the roger tone still follows
+        assertFalse(p.awaitsTerminator());
+        assertEquals(List.of("REQUEST 7", "beep", "RELEASE 7"), rec.calls);
+        p.onTerminatorSent();
+        p.onReleaseDeadline();
+        assertEquals(List.of("REQUEST 7", "beep", "RELEASE 7"), rec.calls);
+    }
+
     @Test
     public void releaseDeadlineReleasesWithoutATerminator() {
         FloorPress p = press();

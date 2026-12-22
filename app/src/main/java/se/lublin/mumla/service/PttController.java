@@ -563,7 +563,9 @@ final class PttController {
         if (press == null || press.isKeyUp()) {
             return;
         }
-        press.onKeyUp();
+        // The TX gate is still pending: no voice of this press went out (the gate opens on the PTT
+        // thread, which is here), so nothing will be terminated.
+        press.onKeyUp(!mPendingPermitTx);
         s.setPttPressFloor(press.diag());
         if (press.awaitsTerminator() && mPttHandler != null) {
             mPttHandler.postDelayed(press::onReleaseDeadline, FloorPress.RELEASE_DEADLINE_MS);
