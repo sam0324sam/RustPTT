@@ -36,6 +36,7 @@ import se.lublin.humla.audio.AudioOutput;
 import se.lublin.humla.audio.MicWarmWindow;
 import se.lublin.humla.audio.NativeAudio;
 import se.lublin.humla.audio.PreGateRing;
+import se.lublin.humla.audio.SpurtLevelMeter;
 import se.lublin.humla.audio.PttTxPress;
 import se.lublin.humla.audio.VoiceSendQueue;
 import se.lublin.humla.audio.encoder.IEncoder;
@@ -142,6 +143,8 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     /** Record thread only. */
     private PreGateRing mPreGateRing;
     private short[] mBacklogFrame;
+    /** Record thread, diagnostic: level of the first seconds of each spurt fed to the encoder. */
+    private SpurtLevelMeter mTxLevel;
     /**
      * A mic whose newest frame was captured at most this long ago is already delivering: a
      * press arriving then is ready at once (warm window, or the drain after a release).
@@ -1148,6 +1151,18 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
 
         if (mTalking ^ talking) {
             mEncodeListener.onTalkingStateChanged(talking);
+            if (talking) {
+                int rate = mInput.getSampleRate();
+                if (mTxLevel == null || mTxLevel.sampleRate() != rate) {
+                    mTxLevel = new SpurtLevelMeter("TX pre-encoder", rate);
+                }
+                mTxLevel.start();
+            } else if (mTxLevel != null) {
+                String level = mTxLevel.end();
+                if (level != null) {
+                    Log.i(SpurtLevelMeter.TAG, level + " (released)");
+                }
+            }
             if (mHalfDuplex && mAudioManager != null) {
                 mAudioManager.setStreamMute(getAudioStream(), talking);
                 mHalfDuplexStreamMuted = talking;
@@ -1292,6 +1307,13 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             }
         }
 
+        SpurtLevelMeter meter = mTxLevel;
+        if (meter != null) {
+            String level = meter.feed(frame, expectedFrameSize);
+            if (level != null) {
+                Log.i(SpurtLevelMeter.TAG, level);
+            }
+        }
         synchronized (mEncoderLock) {
             if (mEncoder != null) {
                 try {

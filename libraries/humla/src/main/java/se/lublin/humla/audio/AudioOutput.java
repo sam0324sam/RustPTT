@@ -77,6 +77,9 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
     // Reusable playback-thread scratch lists (accessed only on playback thread)
     private final List<AudioOutputSpeech> mSnapshotScratch = new ArrayList<>(4);
     private final List<IAudioMixerSource<float[]>> mSourcesScratch = new ArrayList<>(4);
+    /** Diagnostic: level of the first seconds of each burst / remote spurt sent to the track. */
+    private final SpurtLevelMeter mRxLevel =
+            new SpurtLevelMeter("RX mix", AudioHandler.SAMPLE_RATE);
     private final List<AudioOutputSpeech> mDeadSpeechesScratch = new ArrayList<>(4);
 
     // Core metrics (zero-allocation atomic counters)
@@ -498,6 +501,9 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                     paused = false;
                     framesWritten = 0L;
                     Log.v(TAG, "Resuming thread.");
+                    if (!mRxLevel.isActive()) {
+                        mRxLevel.start();
+                    }
                     burstUnderrunBase = mAudioTrackUnderrunCount.get();
                     burstMaxWriteUs = 0L;
                     burstMaxMixGapUs = 0L;
@@ -515,6 +521,10 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                 long writeStartNs = System.nanoTime();
                 if (lastMixEndNs != 0L) {
                     burstMaxMixGapUs = Math.max(burstMaxMixGapUs, (writeStartNs - lastMixEndNs) / 1000L);
+                }
+                String level = mRxLevel.feed(mix, mMixChunkSamples);
+                if (level != null) {
+                    Log.i(SpurtLevelMeter.TAG, level);
                 }
                 int written = track.write(mix, 0, mMixChunkSamples);
                 long writeEndNs = System.nanoTime();
@@ -564,6 +574,10 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
                     if (mPermitToneEnd.isPending()) {
                         resolvePermitToneEnd(track,
                                 track.getPlaybackHeadPosition() & 0xFFFFFFFFL, true);
+                    }
+                    String level = mRxLevel.end();
+                    if (level != null) {
+                        Log.i(SpurtLevelMeter.TAG, level + " (burst ended)");
                     }
                     Log.i("MumlaRxDiag", "AudioTrack burst: chunks=" + burstChunks
                             + " underruns=" + (mAudioTrackUnderrunCount.get() - burstUnderrunBase)
@@ -705,6 +719,14 @@ public class AudioOutput implements Runnable, AudioOutputSpeech.TalkStateListene
             onTalkStateUpdated(session, talkState);
             boolean speaking = mNativeSpeakingCount > 0;
             RxActivityListener rx = mRxActivityListener;
+            if (speaking && !wasSpeaking) {
+                // Measure the remote spurt from its first mixed chunk, even mid-burst.
+                String level = mRxLevel.end();
+                if (level != null) {
+                    Log.i(SpurtLevelMeter.TAG, level + " (a remote spurt started)");
+                }
+                mRxLevel.start();
+            }
             if (rx != null && speaking != wasSpeaking) {
                 rx.onRemoteSpeech(speaking);
             }
