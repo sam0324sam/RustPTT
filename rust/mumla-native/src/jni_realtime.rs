@@ -9,6 +9,7 @@ use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong};
 
 use crate::jni_support::{HandleTable, with_read_bytes, with_short_scratch};
 use crate::rx_mixer_registry;
+use rustptt_wire::udp;
 
 static AAUDIO_OUTPUTS: HandleTable<crate::aaudio_engine::AaudioOutputEngine> = HandleTable::new();
 static AAUDIO_INPUTS: HandleTable<crate::aaudio_engine::AaudioInputEngine> = HandleTable::new();
@@ -46,24 +47,18 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerPushR
         }
         let mut handled = false;
         let _ = with_read_bytes(&env, &raw_voice, 0, len, |bytes| {
-            if bytes.len() < 3 || ((bytes[0] >> 5) & 0x7) != 4 {
+            let Some(h) = udp::parse_relayed(bytes) else {
                 return;
-            }
-            let flags = bytes[0] & 0x1F;
-            if let Some((session_i64, u1)) = mumla_audio::parse_mumble_varint(&bytes[1..])
-                && let Some((seq_i64, u2)) = mumla_audio::parse_mumble_varint(&bytes[1 + u1..])
-            {
-                let payload_start = 1 + u1 + u2;
-                if payload_start < bytes.len() {
-                    rx_mixer_registry::push_packet(
-                        handle,
-                        session_i64 as i32,
-                        flags,
-                        seq_i64 as i32,
-                        &bytes[payload_start..],
-                    );
-                    handled = true;
-                }
+            };
+            if h.packet_type == udp::TYPE_OPUS && h.payload_offset < bytes.len() {
+                rx_mixer_registry::push_packet(
+                    handle,
+                    h.session as i32,
+                    h.context,
+                    h.seq as i32,
+                    &bytes[h.payload_offset..],
+                );
+                handled = true;
             }
         });
         u8::from(handled)

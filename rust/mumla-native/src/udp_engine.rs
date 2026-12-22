@@ -12,16 +12,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use mumla_audio::parse_mumble_varint;
 use ocb_aes128_rs::ocb::{AES_BLOCK_SIZE, OcbAes128Cipher};
+use rustptt_wire::udp;
 
 use crate::jni_support::GenTable;
 use crate::rx_mixer_registry;
 
 const UDP_BUFFER_SIZE: usize = 2048;
-/// UDP header type of a RustPTT floor message: header byte `5 << 5`, then the RustpttFloor
-/// protobuf bytes (the body of TCP type 103). Handed to Java like a ping reply.
-const UDP_TYPE_FLOOR: u8 = 5;
 
 struct CryptStateInner {
     init: bool,
@@ -331,21 +328,16 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
                 match dec_res {
                     Ok(plain_len) if plain_len > 0 => {
                         shared.last_rx.mark(shared.start_instant.elapsed());
-                        let data_type = (plain_buf[0] >> 5) & 0x7;
-                        if data_type == 1 || data_type == UDP_TYPE_FLOOR {
+                        let plain = &plain_buf[..plain_len];
+                        let data_type = udp::packet_type(plain).unwrap_or(0);
+                        if data_type == udp::TYPE_PING || data_type == udp::TYPE_FLOOR {
                             // UDPPing, or a floor message (same RustpttFloor bytes as TCP 103):
                             // both go to Java, which owns the ping and floor logic.
-                            shared.push_event(UdpEvent::Datagram(plain_buf[..plain_len].to_vec()));
-                        } else if data_type == 4 && plain_len >= 3 {
+                            shared.push_event(UdpEvent::Datagram(plain.to_vec()));
+                        } else if data_type == udp::TYPE_OPUS {
                             // UDPVoiceOpus: route directly into Rust RxMixerEngine
-                            let flags = plain_buf[0] & 0x1F;
-                            if let Some((session_i64, u1)) =
-                                parse_mumble_varint(&plain_buf[1..plain_len])
-                                && let Some((seq_i64, u2)) =
-                                    parse_mumble_varint(&plain_buf[1 + u1..plain_len])
-                            {
-                                let session = session_i64 as i32;
-                                let payload_start = 1 + u1 + u2;
+                            if let Some(h) = udp::parse_relayed(plain) {
+                                let payload_start = h.payload_offset;
                                 if payload_start < plain_len {
                                     let rx_handle = shared.rx_mixer_handle.load(Ordering::Acquire);
                                     if rx_handle > 0 {
@@ -356,9 +348,9 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
                                             .store(elapsed_ms, Ordering::Relaxed);
                                         rx_mixer_registry::push_packet(
                                             rx_handle,
-                                            session,
-                                            flags,
-                                            seq_i64 as i32,
+                                            h.session as i32,
+                                            h.context,
+                                            h.seq as i32,
                                             &plain_buf[payload_start..plain_len],
                                         );
                                     }

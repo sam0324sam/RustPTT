@@ -92,6 +92,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "nnnoiseless",
+ "rustptt-wire",
 ]
 
 [[package]]
@@ -219,6 +220,10 @@ dependencies = [
  "strength_reduce",
  "transpose",
 ]
+
+[[package]]
+name = "rustptt-wire"
+version = "0.1.0"
 
 [[package]]
 name = "scopeguard"

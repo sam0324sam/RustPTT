@@ -7,8 +7,8 @@ use jni::objects::{JByteArray, JClass, JIntArray, JLongArray, JShortArray};
 use jni::sys::{jboolean, jint, jlong};
 use mumla_audio::{
     OPUS_BAD_ARG, OpusDecoder, RESAMPLER_ERR_INVALID_ARG, SpeexResampler, VoiceTxPipeline,
-    build_mumble_opus_udp_packet, parse_mumble_varint,
 };
+use rustptt_wire::udp;
 
 use crate::jni_support::{
     HandleTable, read_short_prefix, with_byte_scratch, with_read_bytes, with_short_scratch,
@@ -379,7 +379,8 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeBuildOpusVoi
         let target = (target_id & 0x1F) as u8;
         let built = with_read_bytes(&env, &opus, 0, opus_len, |payload| {
             with_byte_scratch(out_cap, |buf| {
-                let n = build_mumble_opus_udp_packet(target, seq, payload, terminator != 0, buf)?;
+                let seq = u64::try_from(seq).ok()?;
+                let n = udp::build_opus_into(target, seq, payload, terminator != 0, buf)?;
                 write_byte_region(&env, &out_packet, 0, &buf[..n])?;
                 jint::try_from(n).ok()
             })
@@ -405,11 +406,12 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeParseUdpVoic
         }
         let header_slice_len = len.min(32);
         let parsed = with_read_bytes(&env, &data, 0, header_slice_len, |bytes| {
-            let (session, u1) = parse_mumble_varint(bytes.get(1..)?)?;
-            let seq_offset = 1 + u1;
-            let (seq, u2) = parse_mumble_varint(bytes.get(seq_offset..)?)?;
-            let payload_offset = seq_offset + u2;
-            Some([session, seq, i64::try_from(payload_offset).ok()?])
+            let h = udp::parse_relayed(bytes)?;
+            Some([
+                i64::from(h.session),
+                h.seq as i64,
+                i64::try_from(h.payload_offset).ok()?,
+            ])
         })
         .flatten();
         let Some(meta) = parsed else {

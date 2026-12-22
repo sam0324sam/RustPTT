@@ -753,71 +753,6 @@ impl RnnoiseDenoiser {
     }
 }
 
-/// Decodes a Mumble varint from `data`, returning `(value, bytes_consumed)`.
-/// Matches `se.lublin.humla.net.PacketBuffer.readLong()` bit-for-bit.
-pub fn parse_mumble_varint(data: &[u8]) -> Option<(i64, usize)> {
-    parse_mumble_varint_inner(data, false)
-}
-
-fn parse_mumble_varint_inner(data: &[u8], in_invert: bool) -> Option<(i64, usize)> {
-    let v = *data.first()?;
-    if (v & 0x80) == 0x00 {
-        return Some((i64::from(v & 0x7F), 1));
-    }
-    if (v & 0xC0) == 0x80 {
-        let b1 = *data.get(1)?;
-        return Some(((i64::from(v & 0x3F) << 8) | i64::from(b1), 2));
-    }
-    if (v & 0xF0) == 0xF0 {
-        let tmp = v & 0xFC;
-        return match tmp {
-            0xF0 => {
-                let bytes = data.get(1..5)?;
-                let val = (i64::from(bytes[0]) << 24)
-                    | (i64::from(bytes[1]) << 16)
-                    | (i64::from(bytes[2]) << 8)
-                    | i64::from(bytes[3]);
-                Some((val, 5))
-            }
-            0xF4 => {
-                let bytes = data.get(1..9)?;
-                let val = (i64::from(bytes[0]) << 56)
-                    | (i64::from(bytes[1]) << 48)
-                    | (i64::from(bytes[2]) << 40)
-                    | (i64::from(bytes[3]) << 32)
-                    | (i64::from(bytes[4]) << 24)
-                    | (i64::from(bytes[5]) << 16)
-                    | (i64::from(bytes[6]) << 8)
-                    | i64::from(bytes[7]);
-                Some((val, 9))
-            }
-            0xF8 => {
-                if in_invert {
-                    return None;
-                }
-                let (inner, used) = parse_mumble_varint_inner(data.get(1..)?, true)?;
-                Some((!inner, 1 + used))
-            }
-            0xFC => Some((!(i64::from(v & 0x03)), 1)),
-            _ => None,
-        };
-    }
-    if (v & 0xF0) == 0xE0 {
-        let bytes = data.get(1..4)?;
-        let val = (i64::from(v & 0x0F) << 24)
-            | (i64::from(bytes[0]) << 16)
-            | (i64::from(bytes[1]) << 8)
-            | i64::from(bytes[2]);
-        return Some((val, 4));
-    }
-    if (v & 0xE0) == 0xC0 {
-        let bytes = data.get(1..3)?;
-        let val = (i64::from(v & 0x1F) << 16) | (i64::from(bytes[0]) << 8) | i64::from(bytes[1]);
-        return Some((val, 3));
-    }
-    None
-}
-
 /// Mixes normalized `[-1.0, 1.0]` float speaker streams into clipped 16-bit PCM output.
 pub fn mix_float_to_short(sources: &[&[f32]], out: &mut [i16], accum: &mut Vec<f32>) {
     let len = out.len();
@@ -1015,8 +950,14 @@ impl VoiceTxPipeline {
             return Ok(0);
         }
         let seq = (*frame_counter - i64::try_from(self.frames_per_packet).unwrap_or(1)).max(0);
-        build_mumble_opus_udp_packet(target_id, seq, &opus_buf[..enc_len], false, out_udp_packet)
-            .ok_or(OPUS_BAD_ARG)
+        rustptt_wire::udp::build_opus_into(
+            target_id,
+            seq.max(0) as u64,
+            &opus_buf[..enc_len],
+            false,
+            out_udp_packet,
+        )
+        .ok_or(OPUS_BAD_ARG)
     }
 
     /// Flushes remaining buffered frames into a terminator Mumble `UDPVoiceOpus` packet.
@@ -1030,8 +971,14 @@ impl VoiceTxPipeline {
         if before == 0 {
             let seq = (*frame_counter).max(0);
             *frame_counter = frame_counter.saturating_add(1);
-            return build_mumble_opus_udp_packet(target_id, seq, &[], true, out_udp_packet)
-                .ok_or(OPUS_BAD_ARG);
+            return rustptt_wire::udp::build_opus_into(
+                target_id,
+                seq.max(0) as u64,
+                &[],
+                true,
+                out_udp_packet,
+            )
+            .ok_or(OPUS_BAD_ARG);
         }
         let mut opus_buf = [0u8; 960];
         let enc_len = self.flush_and_encode(&mut opus_buf)?;
@@ -1041,66 +988,15 @@ impl VoiceTxPipeline {
             return Ok(0);
         }
         let seq = (*frame_counter - i64::try_from(self.frames_per_packet).unwrap_or(1)).max(0);
-        build_mumble_opus_udp_packet(target_id, seq, &opus_buf[..enc_len], true, out_udp_packet)
-            .ok_or(OPUS_BAD_ARG)
+        rustptt_wire::udp::build_opus_into(
+            target_id,
+            seq.max(0) as u64,
+            &opus_buf[..enc_len],
+            true,
+            out_udp_packet,
+        )
+        .ok_or(OPUS_BAD_ARG)
     }
-}
-
-/// Encodes a non-negative Mumble varint into `out`, returning bytes written.
-pub fn write_mumble_varint(val: u64, out: &mut [u8]) -> Option<usize> {
-    if val < 0x80 {
-        *out.first_mut()? = val as u8;
-        Some(1)
-    } else if val < 0x4000 {
-        let s = out.get_mut(..2)?;
-        s[0] = ((val >> 8) as u8 & 0x3F) | 0x80;
-        s[1] = (val & 0xFF) as u8;
-        Some(2)
-    } else if val < 0x20_0000 {
-        let s = out.get_mut(..3)?;
-        s[0] = ((val >> 16) as u8 & 0x1F) | 0xC0;
-        s[1] = ((val >> 8) & 0xFF) as u8;
-        s[2] = (val & 0xFF) as u8;
-        Some(3)
-    } else if val < 0x1000_0000 {
-        let s = out.get_mut(..4)?;
-        s[0] = ((val >> 24) as u8 & 0x0F) | 0xE0;
-        s[1] = ((val >> 16) & 0xFF) as u8;
-        s[2] = ((val >> 8) & 0xFF) as u8;
-        s[3] = (val & 0xFF) as u8;
-        Some(4)
-    } else {
-        let s = out.get_mut(..5)?;
-        s[0] = 0xF0;
-        s[1] = ((val >> 24) & 0xFF) as u8;
-        s[2] = ((val >> 16) & 0xFF) as u8;
-        s[3] = ((val >> 8) & 0xFF) as u8;
-        s[4] = (val & 0xFF) as u8;
-        Some(5)
-    }
-}
-
-pub fn build_mumble_opus_udp_packet(
-    target_id: u8,
-    seq: i64,
-    opus_payload: &[u8],
-    terminator: bool,
-    out: &mut [u8],
-) -> Option<usize> {
-    if out.is_empty() || opus_payload.len() >= (1 << 13) {
-        return None;
-    }
-    out[0] = (4u8 << 5) | (target_id & 0x1F);
-    let mut pos = 1usize;
-    pos += write_mumble_varint(u64::try_from(seq.max(0)).ok()?, out.get_mut(pos..)?)?;
-    let mut header = u64::try_from(opus_payload.len()).ok()?;
-    if terminator {
-        header |= 1 << 13;
-    }
-    pos += write_mumble_varint(header, out.get_mut(pos..)?)?;
-    let dst = out.get_mut(pos..pos + opus_payload.len())?;
-    dst.copy_from_slice(opus_payload);
-    Some(pos + opus_payload.len())
 }
 
 #[cfg(test)]
@@ -1289,35 +1185,6 @@ mod tests {
             voiced_rms > 1_500.0,
             "expected voiced tone to stay audible, rms={voiced_rms:.1}"
         );
-    }
-
-    #[test]
-    fn opus_voice_packet_has_the_mumble_client_layout() {
-        // Header (type 4 << 5 | 5-bit target), seq varint, length varint with bit 13 as the
-        // terminator, payload: the layout Java's AudioRecord path also sends through this.
-        let mut out = [0u8; 16];
-        let n = build_mumble_opus_udp_packet(3, 300, &[1, 2, 3], false, &mut out).unwrap();
-        assert_eq!(&out[..n], &[0x83, 0x81, 0x2C, 0x03, 1, 2, 3]);
-        let n = build_mumble_opus_udp_packet(0x3F, 0, &[9], true, &mut out).unwrap();
-        assert_eq!(&out[..n], &[0x9F, 0x00, 0xA0, 0x01, 9]);
-        let n = build_mumble_opus_udp_packet(0, 5, &[], true, &mut out).unwrap();
-        assert_eq!(&out[..n], &[0x80, 0x05, 0xA0, 0x00]);
-        // Too small an output buffer is refused, not truncated.
-        assert!(build_mumble_opus_udp_packet(0, 0, &[1, 2, 3], false, &mut out[..4]).is_none());
-    }
-
-    #[test]
-    fn mumble_varint_decodes_positive_negative_and_wide_values() {
-        assert_eq!(parse_mumble_varint(&[0x00]), Some((0, 1)));
-        assert_eq!(parse_mumble_varint(&[0x7F]), Some((127, 1)));
-        assert_eq!(parse_mumble_varint(&[0x81, 0x2C]), Some((300, 2)));
-        assert_eq!(
-            parse_mumble_varint(&[0xC1, 0x00, 0x05]),
-            Some(((1 << 16) + 5, 3))
-        );
-        assert_eq!(parse_mumble_varint(&[0xFD]), Some((-2, 1)));
-        assert_eq!(parse_mumble_varint(&[0xF8, 0x05]), Some((!5, 2)));
-        assert_eq!(parse_mumble_varint(&[0xF8, 0xF8, 0x01]), None);
     }
 
     #[test]

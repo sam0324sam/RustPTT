@@ -4,10 +4,12 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
+use rustptt_wire::udp;
+
 use crate::{
     JITTER_BUFFER_GET_AVAILABLE_COUNT, JITTER_BUFFER_MISSING, JITTER_BUFFER_OK,
     JITTER_BUFFER_SET_MARGIN, JitterBuffer, OpusDecoder, packet_get_nb_frames,
-    packet_get_samples_per_frame, parse_mumble_varint,
+    packet_get_samples_per_frame,
     tx_dsp::{BiquadFilter, soft_limit},
 };
 
@@ -614,12 +616,11 @@ impl RxSession {
         if payload.is_empty() || payload.len() > 4096 {
             return;
         }
-        let Some((header, hdr_len)) = parse_mumble_varint(payload) else {
+        let Some((audio_len, terminator, hdr_len)) = udp::parse_opus_header(payload) else {
             return;
         };
         self.last_push_at = Instant::now();
-        let audio_len = (header & ((1 << 13) - 1)) as usize;
-        if header & (1 << 13) != 0 {
+        if terminator {
             self.terminator_queued = true;
         }
         let audio_slice = payload.get(hdr_len..hdr_len + audio_len);
@@ -754,14 +755,11 @@ impl RxSession {
                             );
                         }
                         self.uc_flags = (outcome.user_data & 0xFF) as u8;
-                        if let Some((header, hdr_len)) =
-                            parse_mumble_varint(&self.get_scratch[..pkt_len])
+                        if let Some((size, has_term, hdr_len)) =
+                            udp::parse_opus_header(&self.get_scratch[..pkt_len])
+                            && hdr_len + size <= pkt_len
                         {
-                            let size = (header & ((1 << 13) - 1)) as usize;
-                            let has_term = (header & (1 << 13)) != 0;
-                            if hdr_len + size <= pkt_len {
-                                pkt_slice = Some((hdr_len, hdr_len + size, has_term));
-                            }
+                            pkt_slice = Some((hdr_len, hdr_len + size, has_term));
                         }
                         if avail_packets >= self.avg_avail {
                             self.avg_avail = avail_packets;
@@ -991,7 +989,7 @@ pub fn decode_mop1_to_48k(raw: &[u8], gain: f32, out: &mut Vec<i16>) -> usize {
 
 /// True if a Mumble Opus voice payload (after the session/sequence varints) has the terminator bit.
 fn is_terminator_packet(payload: &[u8]) -> bool {
-    matches!(parse_mumble_varint(payload), Some((header, _)) if header & (1 << 13) != 0)
+    matches!(udp::parse_opus_header(payload), Some((_, true, _)))
 }
 
 /// Manages all active RX speaker jitter buffers, Opus decoders, and mixing in native Rust.

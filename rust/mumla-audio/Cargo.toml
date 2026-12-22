@@ -10,6 +10,7 @@ description = "Opus and Speex audio codec, preprocessor, resampler, and adaptive
 crate-type = ["rlib"]
 
 [dependencies]
+rustptt-wire = { path = "../rustptt-wire" }
 nnnoiseless = { version = "0.5.2", default-features = false }
 
 [build-dependencies]
