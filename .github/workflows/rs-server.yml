@@ -6,6 +6,9 @@ on:
     paths:
       - 'server/**'
       - 'shared/**'
+      # tests/client_link.rs drives the client's connection core against the server.
+      - 'client/native/rustptt-link/**'
+      - 'client/native/ocb-aes128-rs/**'
       - '.github/workflows/rs-server.yml'
   workflow_dispatch:
 

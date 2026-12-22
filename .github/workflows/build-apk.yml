@@ -67,6 +67,9 @@ jobs:
           cargo test --manifest-path shared/rustptt-wire/Cargo.toml
           cargo clippy --manifest-path client/native/mumla-audio/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path client/native/mumla-audio/Cargo.toml
+          cargo fmt --manifest-path client/native/rustptt-link/Cargo.toml --check
+          cargo clippy --manifest-path client/native/rustptt-link/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path client/native/rustptt-link/Cargo.toml
           cargo clippy --manifest-path client/native/mumla-native/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path client/native/mumla-native/Cargo.toml
           cargo build --release --manifest-path client/native/mumla-native/Cargo.toml
@@ -146,8 +149,12 @@ jobs:
           mkdir -p client/app/src/main/jniLibs/arm64-v8a client/app/src/main/jniLibs/armeabi-v7a
           cp client/native/mumla-native/target/aarch64-linux-android/release/libmumla_native.so client/app/src/main/jniLibs/arm64-v8a/libmumla_native.so
           cp client/native/mumla-native/target/armv7-linux-androideabi/release/libmumla_native.so client/app/src/main/jniLibs/armeabi-v7a/libmumla_native.so
-          "$NDK_BIN/llvm-nm" -D --defined-only client/app/src/main/jniLibs/arm64-v8a/libmumla_native.so | grep -E "OcbAes128Native|NativeAudio"
-          "$NDK_BIN/llvm-nm" -D --defined-only client/app/src/main/jniLibs/armeabi-v7a/libmumla_native.so | grep -E "OcbAes128Native|NativeAudio"
+          for abi in arm64-v8a armeabi-v7a; do
+            "$NDK_BIN/llvm-nm" -D --defined-only "client/app/src/main/jniLibs/$abi/libmumla_native.so" > "/tmp/syms-$abi.txt"
+            grep -q "Java_se_lublin_humla_net_LinkNative_connect" "/tmp/syms-$abi.txt"
+            grep -q "Java_se_lublin_humla_net_ProbeNative_open" "/tmp/syms-$abi.txt"
+            grep -q "Java_se_lublin_humla_audio_NativeAudio_" "/tmp/syms-$abi.txt"
+          done
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
