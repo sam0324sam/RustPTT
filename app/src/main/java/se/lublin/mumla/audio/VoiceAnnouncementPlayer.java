@@ -16,7 +16,7 @@ import java.util.Calendar;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
-import se.lublin.humla.audio.CodecNative;
+import se.lublin.humla.audio.OpusDecoderNative;
 import se.lublin.mumla.R;
 import se.lublin.mumla.util.AppExecutors;
 
@@ -438,21 +438,14 @@ public class VoiceAnnouncementPlayer {
         if (totalSamples <= 0) {
             return;
         }
-        int[] err = new int[1];
-        long decoderHandle;
+        OpusDecoderNative decoder;
         try {
-            decoderHandle = CodecNative.opusDecoderCreate(VOICE_SAMPLE_RATE, 1, err);
+            decoder = OpusDecoderNative.open(VOICE_SAMPLE_RATE, 1);
         } catch (Exception e) {
             Log.w(TAG, "Failed to create OpusDecoder for MOP1 voice clip", e);
             return;
         }
-        if (decoderHandle == 0L || err[0] < 0) {
-            if (decoderHandle != 0L) {
-                CodecNative.opusDecoderDestroy(decoderHandle);
-            }
-            return;
-        }
-        try {
+        try (OpusDecoderNative d = decoder) {
             short[] pcmFrame = new short[OPUS_FRAME_SAMPLES];
             byte[] pcmBytes = new byte[OPUS_FRAME_SAMPLES * 2];
             int offset = 8;
@@ -463,8 +456,7 @@ public class VoiceAnnouncementPlayer {
                 if (frameLen <= 0 || offset + frameLen > rawData.length) {
                     break;
                 }
-                int decoded = CodecNative.opusDecodeShort(
-                        decoderHandle, rawData, offset, frameLen, pcmFrame, OPUS_FRAME_SAMPLES, 0);
+                int decoded = d.decode(rawData, offset, frameLen, pcmFrame, OPUS_FRAME_SAMPLES);
                 offset += frameLen;
                 if (decoded <= 0) {
                     break;
@@ -478,8 +470,6 @@ public class VoiceAnnouncementPlayer {
                 out.write(pcmBytes, 0, emitSamples * 2);
                 remaining -= emitSamples;
             }
-        } finally {
-            CodecNative.opusDecoderDestroy(decoderHandle);
         }
     }
 }

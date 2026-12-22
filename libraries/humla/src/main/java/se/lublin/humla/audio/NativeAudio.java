@@ -9,8 +9,8 @@
 
 package se.lublin.humla.audio;
 
+import se.lublin.humla.NativeLibrary;
 import se.lublin.humla.exception.NativeAudioException;
-import se.lublin.humla.net.OcbAes128Native;
 
 /**
  * The JNI binding of {@code libmumla_native.so}: the Rust exports bind to these declarations by
@@ -23,7 +23,7 @@ public final class NativeAudio {
     }
 
     public static boolean isAvailable() {
-        return OcbAes128Native.isAvailable();
+        return NativeLibrary.isLoaded();
     }
 
     static void ensureLoaded() throws NativeAudioException {

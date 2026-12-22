@@ -12,8 +12,8 @@ package se.lublin.humla.audio;
 import se.lublin.humla.exception.NativeAudioException;
 
 /**
- * Opus decoding and Speex resampling in {@code libmumla_native.so} (voice announcements and
- * the TX resampler).
+ * Opus decoding (behind {@link OpusDecoderNative}) and Speex resampling (the TX resampler)
+ * in {@code libmumla_native.so}.
  * The natives themselves stay declared on {@link NativeAudio}, whose JNI names the Rust
  * exports bind to; this facade holds the guarded wrappers its owners call.
  */
@@ -26,13 +26,13 @@ public final class CodecNative {
     public static final int OPUS_GET_BITRATE_REQUEST = 4003;
     public static final int RESAMPLER_ERR_SUCCESS = 0;
 
-    public static long opusDecoderCreate(int sampleRate, int channels, int[] outError)
+    static long opusDecoderCreate(int sampleRate, int channels, int[] outError)
             throws NativeAudioException {
         NativeAudio.ensureLoaded();
         return NativeAudio.nativeOpusDecoderCreate(sampleRate, channels, outError);
     }
 
-    public static int opusDecodeShort(long handle, byte[] data, int offset, int len,
+    static int opusDecodeShort(long handle, byte[] data, int offset, int len,
                                       short[] outPcm, int frameSize, int decodeFec) {
         if (!NativeAudio.isAvailable() || handle == 0L || outPcm == null) {
             return OPUS_BAD_ARG;
@@ -40,7 +40,7 @@ public final class CodecNative {
         return NativeAudio.nativeOpusDecodeShort(handle, data, offset, len, outPcm, frameSize, decodeFec);
     }
 
-    public static void opusDecoderDestroy(long handle) {
+    static void opusDecoderDestroy(long handle) {
         if (NativeAudio.isAvailable() && handle != 0L) {
             NativeAudio.nativeOpusDecoderDestroy(handle);
         }

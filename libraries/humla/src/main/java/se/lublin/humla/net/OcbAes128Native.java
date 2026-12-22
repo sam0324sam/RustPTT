@@ -9,26 +9,18 @@
 
 package se.lublin.humla.net;
 
+import se.lublin.humla.NativeLibrary;
+
 /**
- * Fast-path JNI bridge to the Rust {@code ocb_aes128_rs} native library.
+ * Fast-path JNI bridge to the Rust {@code ocb_aes128_rs} code in {@code libmumla_native.so}
+ * (loaded by {@link NativeLibrary}).
  *
  * <p>Holds pre-expanded AES-128 key schedules behind opaque native handles to avoid per-packet
  * key setup and heap allocation on low-end devices. Gracefully reports {@link #isAvailable()} as
- * {@code false} if the shared library cannot be loaded in the current environment.</p>
+ * {@code false} if the shared library could not be loaded.</p>
  */
 public final class OcbAes128Native {
-    private static final boolean AVAILABLE;
-
-    static {
-        boolean loaded;
-        try {
-            System.loadLibrary("mumla_native");
-            loaded = true;
-        } catch (Throwable ignored) {
-            loaded = false;
-        }
-        AVAILABLE = loaded;
-    }
+    private static final boolean AVAILABLE = NativeLibrary.isLoaded();
 
     private OcbAes128Native() {
     }
