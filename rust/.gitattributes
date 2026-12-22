@@ -1,0 +1,5 @@
+*.sh text eol=lf
+*.Dockerfile text eol=lf
+# Copied verbatim onto Linux servers (systemd units, nft rules): CRLF would break them.
+rustptt-server/deploy/** text eol=lf
+*.onnx binary

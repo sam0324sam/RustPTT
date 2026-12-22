@@ -1,0 +1,60 @@
+[Unit]
+Description=RustPTT-Server push-to-talk voice server
+Documentation=https://github.com/sam0324sam/RustPTT-Server
+Wants=network-online.target
+After=network-online.target rustptt-firewall.service
+# Restart=always must never give up (default: stop after 5 starts in 10 s).
+StartLimitIntervalSec=0
+
+[Service]
+# The server says READY=1 once it listens, then pings the watchdog every 10 s while its world
+# lock and UDP loop are alive. No ping for 30 s: systemd aborts it (SIGABRT, SIGKILL after 10 s)
+# and Restart=always brings it back. A panic aborts the process too (panic = "abort").
+Type=notify
+NotifyAccess=main
+WatchdogSec=30
+TimeoutStartSec=30
+TimeoutAbortSec=10
+# A clean stop takes at most ~10 s (net::SHUTDOWN_WAIT, checked against this value by a unit
+# test); a stop stuck on a hung disk is killed after 20 s instead of the default 90 s.
+TimeoutStopSec=20
+User=rustptt
+Group=rustptt
+EnvironmentFile=/etc/rustptt-server/rustptt-server.env
+ExecStart=/usr/local/bin/rustptt-server
+Restart=always
+RestartSec=2
+# Voice is latency sensitive; keep it ahead of everything else on a 1-vCPU box and away from
+# the OOM killer.
+Nice=-5
+OOMScoreAdjust=-500
+LimitNOFILE=65536
+
+# State (certificate, SuperUser hash, channels) lives in /var/lib/rustptt-server.
+StateDirectory=rustptt-server
+StateDirectoryMode=0700
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,35 @@
+name: Denoise benchmark (cloud vCPU)
+
+# Single-vCPU cost of the embedded DPDFNet denoiser on a cloud server CPU, a stand-in for the VPS.
+# Same example and allocator (mimalloc) as the server; the result goes to the run summary.
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'rust/rustptt-denoise/**'
+      - 'rust/build-env.Dockerfile'
+      - '.github/workflows/denoise-bench.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: CPU
+        run: |
+          lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Hypervisor)'
+          grep -o -w -E 'avx2|fma|avx512f' /proc/cpuinfo | sort | uniq -c
+      - name: Build
+        run: rust/cargo-linux.sh rustptt-denoise build --release --example dpdfnet_bench
+      - name: Run pinned to one vCPU (3 rounds)
+        run: |
+          for i in 1 2 3; do
+            EXTRA_DOCKER_ARGS="--cpuset-cpus=0" \
+              rust/cargo-linux.sh rustptt-denoise run --release --quiet --example dpdfnet_bench -- \
+              2000 | tee -a bench.txt
+          done
+          { echo '```'; lscpu | grep 'Model name'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

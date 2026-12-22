@@ -1,0 +1,26 @@
+[package]
+name = "rustptt-denoise"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Server-side DPDFNet neural speech enhancement library for RustPTT-Server"
+
+[lib]
+name = "rustptt_denoise"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# DPDFNet baseline (models/dpdfnet_baseline.onnx, embedded) runs on tract. 0.21.4 is the version
+# its output was checked against onnxruntime with (examples/dpdfnet_bench.rs, tools/dpdfnet_ref.py).
+tract-onnx = "=0.21.4"
+realfft = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
+
+[dev-dependencies]
+# Benchmarks the allocator the static musl server uses (musl malloc halves tract throughput).
+mimalloc = { version = "0.1", default-features = false }

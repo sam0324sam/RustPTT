@@ -1,0 +1,104 @@
+name: Build & Publish pure-Rust RustPTT-Server
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'rust/rustptt-server/**'
+      - 'rust/rustptt-denoise/**'
+      - 'rust/build-env.Dockerfile'
+      - 'rust/cargo-linux.sh'
+      - 'src/Mumble.proto'
+      - '.github/workflows/rs-server.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust/rustptt-server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/rustptt-server
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopus-dev
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --all-targets --locked --features denoise -- -D warnings
+      - run: cargo test --locked
+      - run: cargo test --locked --features denoise
+
+  test-windows:
+    # Windows release build path (static libopus from vcpkg, static CRT), same script as the
+    # release workflow, so Windows breakage shows on every push.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/rustptt-server
+      - uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: vcpkg-opus-x64-windows-static-v1
+      - name: cargo test --locked --features denoise
+        shell: pwsh
+        run: rust/rustptt-server/deploy/windows/cargo-windows.ps1 test --locked --features denoise
+
+  vps-bundle:
+    # Docker-free bundle for mainland China VPSes (which can't pull ghcr.io): static musl
+    # binary with denoise, install.sh and systemd units. Built with the same scripts used
+    # locally, then installed twice (fresh + upgrade) into a systemd Debian 13 container
+    # limited to 512 MB / 1 CPU.
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build bundle
+        run: rust/rustptt-server/deploy/vps/package.sh
+      - name: Install into a simulated Debian 13 VPS
+        run: rust/rustptt-server/deploy/vps/test/run-vps-sim.sh --server-password ci-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustptt-server-vps-x86_64
+          path: rust/dist/*.tar.gz
+          retention-days: 90
+
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.ref == 'refs/heads/master'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Pushes only from master; a manual run on another branch only builds.
+      - name: Build and push ghcr.io/sam0324sam/rustptt-server-rs (amd64 + arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: rust/rustptt-server/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.ref == 'refs/heads/master' }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          tags: |
+            ghcr.io/sam0324sam/rustptt-server-rs:latest
+            ghcr.io/sam0324sam/rustptt-server-rs:${{ github.sha }}
+          cache-from: type=gha,scope=rs-server
+          cache-to: type=gha,mode=max,scope=rs-server
