@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 
 import se.lublin.humla.Constants;
 import se.lublin.humla.HumlaService;
+import se.lublin.humla.protobuf.Mumble;
 import se.lublin.humla.protocol.AudioHandler;
 import se.lublin.mumla.R;
 import se.lublin.mumla.telemetry.TelemetryCodes;
@@ -116,6 +117,14 @@ final class PttController {
     /** Only the latest press's probe counts; PTT thread only. */
     private long mLivenessProbeSeq = 0L;
 
+    /** Floor control: whether this connection's server judges presses (see {@link FloorCapability}). */
+    final FloorCapability mFloor = new FloorCapability();
+    /** PTT thread: the current floor-mode press, or null (legacy press or none yet). */
+    private FloorPress mFloorPress;
+    private int mFloorRequestSeq = 0;
+    /** PTT thread: {@link HumlaService#armPttCapture} result of the current floor-mode press. */
+    private int mFloorArm = 0;
+
     /** Longest onDestroy waits for the PTT thread's final cleanup. */
     static final long PTT_CLEANUP_WAIT_MS = 1_000L;
     private final Runnable mTotRunnable = new Runnable() {
@@ -196,7 +205,8 @@ final class PttController {
     /** Another user started talking in our channel: yield the floor if we hold it. */
     void onRemoteSpeakerStarted(final int remoteSession, final String remoteName) {
                 runOnPtt(() -> {
-                    if (s.isTalking() || mPendingPermitTx) {
+                    // Floor mode: the server is the only judge, so there is no local yield.
+                    if (!mFloor.isFloorMode() && (s.isTalking() || mPendingPermitTx)) {
                         Log.w(TAG, "Floor conflict detected! Yielding floor to remote user: " + remoteName);
                         TelemetryStore telemetry = TelemetryStore.getInstance(s);
                         telemetry.incrementCounter(TelemetryCodes.PTT_FLOOR_YIELD_TOTAL);
@@ -355,6 +365,15 @@ final class PttController {
             return;
         }
 
+        // Floor mode: the server judges the press (REQUEST in parallel with the mic warm-up).
+        if (mFloor.isFloorMode()) {
+            if (s.isTalking() || mPendingPermitTx) {
+                return;
+            }
+            startFloorPress(pttStartMs, pressNanos);
+            return;
+        }
+
         // 2. Strict Exclusive Floor Control (搶MIC機制): prevent interrupting active incoming voice
         if (s.isFloorBusy()) {
             Log.w(TAG, "PTT rejected: Channel is busy with active speaker");
@@ -400,6 +419,11 @@ final class PttController {
         telemetry.incrementCounter(TelemetryCodes.PTT_SERVER_DOWN_TOTAL);
         Log.w(TAG, "PTT liveness probe: no answer from the server after " + elapsedMs
                 + " ms; playing the server-down tone and reconnecting now");
+        serverDownAndReconnect();
+    }
+
+    /** The server did not answer a press: server-down tone and reconnect (legacy probe and floor mode). */
+    private void serverDownAndReconnect() {
         // Voice held back for a dead server would only arrive stale.
         s.dropQueuedVoice();
         if (s.mPttSoundManager != null) {
@@ -410,8 +434,195 @@ final class PttController {
         s.reconnectNow();
     }
 
+    /**
+     * Floor mode press: REQUEST goes out first, then the mic arms at once with the permit tone
+     * held; {@link FloorPress} lets the tone play once the mic is ready and the floor GRANTED.
+     * GRANTED or DENIED is also the liveness answer (no separate probe).
+     */
+    private void startFloorPress(long pttStartMs, long pressNanos) {
+        FloorPress previous = mFloorPress;
+        if (previous != null) {
+            // Its RELEASE must not trail this press's REQUEST: it would free the new floor.
+            previous.onReleaseDeadline();
+        }
+        final FloorPress press = new FloorPress(++mFloorRequestSeq, SystemClock.elapsedRealtime(),
+                mFloorActions);
+        mFloorPress = press;
+        Log.i(TAG, "PTT floor request " + press.requestId()
+                + " sent; permit tone waits for the mic and GRANTED");
+        mFloorArm = grantTalkPermit(pttStartMs, pressNanos, true);
+        if ((mFloorArm & AudioHandler.ARM_GATED) == 0) {
+            // Not gated: the legacy path plays the tone at once, so the mic counts as ready.
+            press.onMicReady();
+        }
+        mPttHandler.postDelayed(() -> {
+            if (press == mFloorPress) {
+                press.onAnswerTimeout(SystemClock.elapsedRealtime());
+            }
+        }, FloorPress.ANSWER_TIMEOUT_MS);
+    }
+
+    private final FloorPress.Actions mFloorActions = new FloorPress.Actions() {
+        @Override
+        public void sendRequest(int requestId) {
+            sendFloor(Mumble.RustpttFloor.Kind.REQUEST, requestId);
+        }
+
+        @Override
+        public void playPermit() {
+            FloorPress press = mFloorPress;
+            Log.i("MumlaPttDiag", "floor=" + (press != null ? press.diag() : "?")
+                    + "; permit tone released");
+            s.releasePttPermitHold();
+            boolean playedNative = (mFloorArm & AudioHandler.ARM_NATIVE_TONE) != 0;
+            boolean gated = (mFloorArm & AudioHandler.ARM_GATED) != 0;
+            if (playedNative) {
+                s.markLocalSoundPlaying(PERMIT_TONE_LOCAL_SOUND_MS);
+            } else if (s.mPttSoundManager != null) {
+                s.mPttSoundManager.playPermitTone();
+            }
+            if (!gated && mPendingPermitTx && mPttHandler != null) {
+                mPttHandler.removeCallbacks(mDelayedPermitTxRunnable);
+                mPttHandler.postDelayed(mDelayedPermitTxRunnable, PERMIT_TONE_MIC_GUARD_MS);
+            }
+        }
+
+        @Override
+        public void deny(int holderSession, @NonNull String reason) {
+            Log.w(TAG, "PTT rejected: the server says the floor is held by session " + holderSession
+                    + " (" + reason + ")");
+            Log.i("MumlaPttDiag", "floor=denied");
+            TelemetryStore telemetry = TelemetryStore.getInstance(s);
+            telemetry.incrementCounter(TelemetryCodes.PTT_REJECT_TOTAL);
+            telemetry.recordEvent(TelemetryCodes.PTT_REJECT_FLOOR_BUSY, 0, 0);
+            stopTalkingAndCleanup();
+            if (s.mPttSoundManager != null) {
+                s.mPttSoundManager.stopAllActiveTones();
+                s.mPttSoundManager.playBusyTone();
+            }
+            s.triggerBusyLed();
+            s.showFloorBusyToast(R.string.ptt_toast_floor_busy);
+        }
+
+        @Override
+        public void serverDown(long elapsedMs) {
+            Log.w(TAG, "PTT floor request: no answer from the server after " + elapsedMs
+                    + " ms; playing the server-down tone and reconnecting now");
+            Log.i("MumlaPttDiag", "floor=no-answer");
+            TelemetryStore.getInstance(s).incrementCounter(TelemetryCodes.PTT_SERVER_DOWN_TOTAL);
+            stopTalkingAndCleanup();
+            serverDownAndReconnect();
+        }
+
+        @Override
+        public void revoke(@NonNull String reason) {
+            Log.w(TAG, "PTT floor revoked by the server (" + reason + "); TX stopped");
+            Log.i("MumlaPttDiag", "floor=revoked:" + reason);
+            talkKeyUp();
+            if ("tot".equals(reason)) {
+                s.playTotWarningTone();
+                s.triggerBusyLed();
+                s.showFloorBusyToast(R.string.ptt_toast_tot_cutoff);
+            } else {
+                if (s.mPttSoundManager != null) {
+                    s.mPttSoundManager.playBusyTone();
+                }
+                s.triggerBusyLed();
+                s.showFloorBusyToast(R.string.ptt_toast_floor_lost);
+            }
+        }
+
+        @Override
+        public void sendRelease(int requestId) {
+            sendFloor(Mumble.RustpttFloor.Kind.RELEASE, requestId);
+        }
+    };
+
+    private void sendFloor(Mumble.RustpttFloor.Kind kind, int requestId) {
+        boolean sent = s.sendRustpttFloor(Mumble.RustpttFloor.newBuilder()
+                .setKind(kind).setRequestId(requestId).build());
+        if (!sent) {
+            Log.w(TAG, "PTT floor " + kind + " " + requestId + " not sent: not synchronized");
+        }
+    }
+
+    /** A RustpttFloor from the server (main thread): the server does floor control from now on. */
+    void onFloorMessage(@NonNull Mumble.RustpttFloor msg) {
+        mFloor.onFloorMessage();
+        runOnPtt(() -> {
+            FloorPress press = mFloorPress;
+            switch (msg.getKind()) {
+                case GRANTED:
+                    if (press != null) {
+                        press.onGranted(msg.getRequestId(), SystemClock.elapsedRealtime());
+                    }
+                    break;
+                case DENIED:
+                    if (press != null) {
+                        press.onDenied(msg.getRequestId(), msg.getSession(), msg.getReason());
+                    }
+                    break;
+                case REVOKED:
+                    if (press != null) {
+                        press.onRevoked(msg.getReason());
+                    }
+                    break;
+                default:
+                    break;
+            }
+        });
+    }
+
+    /** The connection was reset: legacy mode until this connection's server sends RustpttFloor. */
+    void onConnectionReset() {
+        mFloor.onConnectionReset();
+    }
+
+    /** A granted press's mic delivered its first frame (any thread). */
+    void onPttMicReady() {
+        runOnPtt(() -> {
+            FloorPress press = mFloorPress;
+            if (press != null && mPendingPermitTx) {
+                press.onMicReady();
+            }
+        });
+    }
+
+    /** A spurt's voice terminator went out (an audio thread): RELEASE may follow. */
+    void onVoiceTerminatorSent() {
+        runOnPtt(() -> {
+            FloorPress press = mFloorPress;
+            if (press != null) {
+                press.onTerminatorSent();
+            }
+        });
+    }
+
+    /** Ends the floor side of the current press (PTT thread), before its audio is disarmed. */
+    private void endFloorPress() {
+        final FloorPress press = mFloorPress;
+        if (press == null || press.isKeyUp()) {
+            return;
+        }
+        press.onKeyUp();
+        s.setPttPressFloor(press.diag());
+        if (press.awaitsTerminator() && mPttHandler != null) {
+            mPttHandler.postDelayed(press::onReleaseDeadline, FloorPress.RELEASE_DEADLINE_MS);
+        }
+    }
+
     /** Plays the permit tone and opens the mic after its guard (step 3 of onTalkKeyDown). */
     private void grantTalkPermit(long pttStartMs, long pressNanos) {
+        grantTalkPermit(pttStartMs, pressNanos, false);
+    }
+
+    /**
+     * {@link #grantTalkPermit(long, long)}; {@code floorHold}: the permit tone (native or Java)
+     * and the ungated guard wait for {@link FloorPress.Actions#playPermit}.
+     *
+     * @return the {@link HumlaService#armPttCapture} result
+     */
+    private int grantTalkPermit(long pttStartMs, long pressNanos, boolean floorHold) {
         TelemetryStore telemetry = TelemetryStore.getInstance(s);
         if (s.mVoiceAnnouncementPlayer != null) {
             s.mVoiceAnnouncementPlayer.stop();
@@ -429,10 +640,12 @@ final class PttController {
         mPermitGateNanos = 0L;
         mPermitToneQueuedNanos = 0L;
         mPermitToneOrdinal = -1L;
-        int arm = s.armPttCapture(pressNanos);
+        int arm = floorHold ? s.armPttCapture(pressNanos, true) : s.armPttCapture(pressNanos);
         boolean playedNative = (arm & AudioHandler.ARM_NATIVE_TONE) != 0;
         boolean gated = (arm & AudioHandler.ARM_GATED) != 0;
-        if (playedNative) {
+        if (floorHold) {
+            // The tone, and an ungated press's guard, wait for the floor (FloorPress.playPermit).
+        } else if (playedNative) {
             s.markLocalSoundPlaying(PERMIT_TONE_LOCAL_SOUND_MS);
         } else if (s.mPttSoundManager != null) {
             s.mPttSoundManager.playPermitTone();
@@ -440,7 +653,9 @@ final class PttController {
         if (mPttHandler != null) {
             mPendingPermitTx = true;
             mPttHandler.removeCallbacks(mDelayedPermitTxRunnable);
-            if (gated) {
+            if (floorHold) {
+                Log.i(TAG, "PTT armed: permit tone waits for the mic and the floor");
+            } else if (gated) {
                 // The tone waits for the mic; its queue time arms the fallback
                 // (onPermitToneQueued) and its measured end opens the gate.
                 Log.i(TAG, "PTT granted: Rust DMR permit tone once the mic delivers;"
@@ -460,6 +675,7 @@ final class PttController {
         }
         s.updateHardwareLed(true);
         s.scheduleHardwareLedResync(HardwareLedController.LED_KEY_RESYNC_MS);
+        return arm;
     }
 
     void onPermitToneQueued(long nanoTime, long toneOrdinal) {
@@ -542,7 +758,11 @@ final class PttController {
         }
         Log.d(TAG, "onTalkKeyUp triggered");
         mPttKeyPrewarm.onRelease(SystemClock.elapsedRealtime());
-        boolean wasActive = s.isTalking() || mPendingPermitTx;
+        // Floor mode: a press whose beep never played (no floor yet) gets no roger tone either.
+        FloorPress floorPress = mFloorPress;
+        boolean floorTransmitted = floorPress == null || floorPress.isKeyUp()
+                || floorPress.permitPlayed();
+        boolean wasActive = (s.isTalking() || mPendingPermitTx) && floorTransmitted;
         stopTalkingAndCleanup();
         if (wasActive) {
             boolean playedNative = s.playNativePttTone(se.lublin.humla.audio.RxEngineNative.RX_LOCAL_TONE_END);
@@ -560,6 +780,7 @@ final class PttController {
      * Unified cleanup whenever PTT transmission ends (normal release, TOT timeout, floor yield, or disconnect).
      */
     void stopTalkingAndCleanup() {
+        endFloorPress();
         mPendingPermitTx = false;
         mPermitGateNanos = 0L;
         mPermitToneQueuedNanos = 0L;

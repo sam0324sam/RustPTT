@@ -1,0 +1,209 @@
+package se.lublin.mumla.service;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import androidx.annotation.NonNull;
+
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** {@link FloorPress} and {@link FloorCapability}: the floor-mode press decisions. */
+public class FloorPressTest {
+
+    /** Records the actions a press asks for, in order. */
+    private static final class Recorder implements FloorPress.Actions {
+        final List<String> calls = new ArrayList<>();
+
+        @Override
+        public void sendRequest(int requestId) {
+            calls.add("REQUEST " + requestId);
+        }
+
+        @Override
+        public void playPermit() {
+            calls.add("beep");
+        }
+
+        @Override
+        public void deny(int holderSession, @NonNull String reason) {
+            calls.add("deny " + holderSession + " " + reason);
+        }
+
+        @Override
+        public void serverDown(long elapsedMs) {
+            calls.add("server-down " + elapsedMs);
+        }
+
+        @Override
+        public void revoke(@NonNull String reason) {
+            calls.add("revoke " + reason);
+        }
+
+        @Override
+        public void sendRelease(int requestId) {
+            calls.add("RELEASE " + requestId);
+        }
+    }
+
+    private final Recorder rec = new Recorder();
+
+    private FloorPress press() {
+        return new FloorPress(7, 1_000L, rec);
+    }
+
+    @Test
+    public void requestGoesOutAtOnce() {
+        press();
+        assertEquals(List.of("REQUEST 7"), rec.calls);
+    }
+
+    @Test
+    public void grantBeforeMicReadyBeepsOnceTheMicIsReady() {
+        FloorPress p = press();
+        assertTrue(p.onGranted(7, 1_080L));
+        assertEquals(List.of("REQUEST 7"), rec.calls);
+        p.onMicReady();
+        assertEquals(List.of("REQUEST 7", "beep"), rec.calls);
+        assertEquals("granted@80", p.diag());
+    }
+
+    @Test
+    public void micReadyBeforeGrantBeepsOnTheGrant() {
+        FloorPress p = press();
+        p.onMicReady();
+        assertEquals(List.of("REQUEST 7"), rec.calls);
+        p.onGranted(7, 1_120L);
+        assertEquals(List.of("REQUEST 7", "beep"), rec.calls);
+        p.onMicReady(); // a second report never beeps twice
+        assertEquals(List.of("REQUEST 7", "beep"), rec.calls);
+    }
+
+    @Test
+    public void grantedPressReleasesAfterItsTerminator() {
+        FloorPress p = press();
+        p.onMicReady();
+        p.onGranted(7, 1_050L);
+        assertTrue(p.onKeyUp());
+        assertTrue(p.awaitsTerminator());
+        assertEquals(List.of("REQUEST 7", "beep"), rec.calls);
+        p.onTerminatorSent();
+        p.onReleaseDeadline();
+        assertEquals(List.of("REQUEST 7", "beep", "RELEASE 7"), rec.calls);
+    }
+
+    @Test
+    public void releaseDeadlineReleasesWithoutATerminator() {
+        FloorPress p = press();
+        p.onMicReady();
+        p.onGranted(7, 1_050L);
+        p.onKeyUp();
+        p.onReleaseDeadline();
+        assertEquals(List.of("REQUEST 7", "beep", "RELEASE 7"), rec.calls);
+    }
+
+    @Test
+    public void deniedGivesBusyFeedbackAndNoBeep() {
+        FloorPress p = press();
+        p.onMicReady();
+        assertTrue(p.onDenied(7, 42, "busy"));
+        assertEquals(List.of("REQUEST 7", "deny 42 busy"), rec.calls);
+        assertFalse(p.onKeyUp());
+        p.onAnswerTimeout(3_000L);
+        assertEquals(List.of("REQUEST 7", "deny 42 busy"), rec.calls);
+        assertEquals("denied", p.diag());
+    }
+
+    @Test
+    public void noAnswerWithinTwoSecondsIsServerDown() {
+        FloorPress p = press();
+        p.onMicReady();
+        p.onAnswerTimeout(1_000L + FloorPress.ANSWER_TIMEOUT_MS);
+        assertEquals(List.of("REQUEST 7", "server-down 2000"), rec.calls);
+        assertFalse(p.onGranted(7, 3_500L)); // a late grant changes nothing
+        assertEquals(List.of("REQUEST 7", "server-down 2000"), rec.calls);
+        assertEquals("no-answer", p.diag());
+    }
+
+    @Test
+    public void anAnswerStopsTheTimeout() {
+        FloorPress p = press();
+        p.onGranted(7, 1_100L);
+        p.onAnswerTimeout(3_000L);
+        assertEquals(List.of("REQUEST 7"), rec.calls);
+    }
+
+    @Test
+    public void revokedMidSpurtEndsTxWithoutRelease() {
+        FloorPress p = press();
+        p.onMicReady();
+        p.onGranted(7, 1_050L);
+        p.onRevoked("tot");
+        assertEquals(List.of("REQUEST 7", "beep", "revoke tot"), rec.calls);
+        assertFalse(p.onKeyUp());
+        p.onTerminatorSent();
+        p.onReleaseDeadline();
+        assertEquals(List.of("REQUEST 7", "beep", "revoke tot"), rec.calls);
+        assertEquals("revoked:tot(granted@50)", p.diag());
+    }
+
+    @Test
+    public void revokedBeforeTheGrantIsIgnored() {
+        FloorPress p = press();
+        p.onRevoked("silence");
+        assertEquals(List.of("REQUEST 7"), rec.calls);
+    }
+
+    @Test
+    public void quickTapReleasesBeforeTheGrantWithoutTxOrBeep() {
+        FloorPress p = press();
+        p.onMicReady();
+        assertFalse(p.onKeyUp());
+        assertEquals(List.of("REQUEST 7", "RELEASE 7"), rec.calls);
+        p.onGranted(7, 1_200L);
+        p.onTerminatorSent();
+        p.onReleaseDeadline();
+        p.onAnswerTimeout(3_000L);
+        assertEquals(List.of("REQUEST 7", "RELEASE 7"), rec.calls);
+        assertFalse(p.permitPlayed());
+    }
+
+    @Test
+    public void quickTapWithoutAnyAnswerStillDetectsAServerDown() {
+        FloorPress p = press();
+        p.onKeyUp();
+        p.onAnswerTimeout(3_000L);
+        assertEquals(List.of("REQUEST 7", "RELEASE 7", "server-down 2000"), rec.calls);
+    }
+
+    @Test
+    public void grantedButMicNeverReadyReleasesAtKeyUp() {
+        FloorPress p = press();
+        p.onGranted(7, 1_050L);
+        assertFalse(p.onKeyUp());
+        assertEquals(List.of("REQUEST 7", "RELEASE 7"), rec.calls);
+    }
+
+    @Test
+    public void answersForAnotherRequestAreIgnored() {
+        FloorPress p = press();
+        p.onMicReady();
+        assertFalse(p.onGranted(6, 1_050L));
+        assertFalse(p.onDenied(8, 1, "busy"));
+        assertEquals(List.of("REQUEST 7"), rec.calls);
+    }
+
+    @Test
+    public void legacyModeUntilTheServerSendsAFloorMessage() {
+        FloorCapability cap = new FloorCapability();
+        assertFalse(cap.isFloorMode());
+        cap.onFloorMessage();
+        assertTrue(cap.isFloorMode());
+        cap.onConnectionReset(); // a reconnect, maybe to an old server
+        assertFalse(cap.isFloorMode());
+        assertEquals("legacy", FloorPress.LEGACY_DIAG);
+    }
+}

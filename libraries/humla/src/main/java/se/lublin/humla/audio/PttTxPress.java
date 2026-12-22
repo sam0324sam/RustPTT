@@ -34,6 +34,8 @@ public final class PttTxPress {
     private volatile long mFirstEncodedCaptureNanos = -1L;
     private volatile long mFirstEncodedAtNanos = -1L;
     private volatile int mBacklogFrames;
+    /** Floor control outcome (see FloorPress.diag in the app); "legacy" without floor control. */
+    private volatile String mFloor = "legacy";
     private volatile boolean mGateBeforeRing;
     private volatile long mFirstPacketNanos = -1L;
     private volatile int mQueueHighWater;
@@ -170,7 +172,7 @@ public final class PttTxPress {
         return String.format(Locale.ROOT,
                 "press=0 micReady=%s%s beepQueued=%s beep=%s..%s(%s) gate=%s(%s) gate-beepEnd=%s"
                         + " firstEncoded=%s(capture %s, backlog %d frames%s) firstPacket=%s"
-                        + " queueHWM=%d released=%s micBeforeBeep=%s",
+                        + " queueHWM=%d released=%s micBeforeBeep=%s floor=%s",
                 rel(mMicReadyNanos), mMicWasWarm ? "(warm)" : "", rel(mToneQueuedNanos),
                 rel(mBeepStartNanos), rel(mBeepEndNanos), mBeepLevel,
                 rel(mGateNanos), mGateSource,
@@ -178,7 +180,12 @@ public final class PttTxPress {
                 rel(mFirstEncodedAtNanos), rel(mFirstEncodedCaptureNanos), mBacklogFrames,
                 mGateBeforeRing ? ", GATE BEFORE RING" : "",
                 rel(mFirstPacketNanos), mQueueHighWater, rel(mReleaseNanos),
-                micReadyBeforeBeep() ? "yes" : (mBeepStartNanos < 0L ? "-" : "NO"));
+                micReadyBeforeBeep() ? "yes" : (mBeepStartNanos < 0L ? "-" : "NO"), mFloor);
+    }
+
+    /** Floor control: this press's outcome for the summary's floor field. */
+    public void setFloor(String floor) {
+        mFloor = floor;
     }
 
     private String rel(long nanos) {

@@ -329,6 +329,11 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                 }
 
                 @Override
+                public void onVoiceTerminatorSent() {
+                    HumlaService.this.onVoiceTerminatorSent();
+                }
+
+                @Override
                 public void onPermitToneQueued(long nanoTime, long toneOrdinal) {
                     HumlaService.this.onPermitToneQueued(nanoTime, toneOrdinal);
                 }
@@ -1473,8 +1478,29 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
      *         0 means nothing happened and the caller plays its own tone
      */
     public int armPttCapture(long pressNanos) {
+        return armPttCapture(pressNanos, false);
+    }
+
+    /** {@link #armPttCapture(long)}; {@code holdPermit}: the tone also waits for {@link #releasePttPermitHold}. */
+    public int armPttCapture(long pressNanos, boolean holdPermit) {
         AudioHandler handler = mAudioHandler;
-        return handler != null ? handler.armTransmit(pressNanos) : 0;
+        return handler != null ? handler.armTransmit(pressNanos, holdPermit) : 0;
+    }
+
+    /** Floor control: the server granted the floor; the held permit tone may play. */
+    public void releasePttPermitHold() {
+        AudioHandler handler = mAudioHandler;
+        if (handler != null) {
+            handler.releasePermitHold();
+        }
+    }
+
+    /** Floor control: the MumlaPttDiag floor field of the current press. */
+    public void setPttPressFloor(String floor) {
+        AudioHandler handler = mAudioHandler;
+        if (handler != null) {
+            handler.setPressFloor(floor);
+        }
     }
 
     /**
@@ -1533,6 +1559,10 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
     /** A granted press's mic delivered nothing in time; the permit tone was not played. */
     protected void onPttMicFailed() {
+    }
+
+    /** A spurt's voice terminator was handed to the transport (an audio thread). */
+    protected void onVoiceTerminatorSent() {
     }
 
     /** The native permit tone {@code toneOrdinal} went into the mixer at {@code nanoTime}. */

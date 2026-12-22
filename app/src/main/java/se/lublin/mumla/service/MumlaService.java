@@ -190,6 +190,7 @@ public class MumlaService extends HumlaService implements
     private final HumlaObserver mObserver = new HumlaObserver() {
         @Override
         public void onConnecting() {
+            mPtt.onConnectionReset(); // legacy floor logic until this server sends RustpttFloor
             hideReconnectNotification();
 
             if (mNotification == null) {
@@ -230,6 +231,7 @@ public class MumlaService extends HumlaService implements
 
         @Override
         public void onDisconnected(HumlaException e) {
+            mPtt.onConnectionReset();
             mAutoJoinGeneration++;
             mPendingAutoJoinChannel = LastChannelStore.NONE;
             if (mReconnectAfterConfigChange) {
@@ -753,6 +755,12 @@ public class MumlaService extends HumlaService implements
             }
         }
 
+        /** Floor control (any kind marks the server floor-capable). Runs on the main thread. */
+        @Override
+        public void messageRustpttFloor(Mumble.RustpttFloor msg) {
+            mPtt.onFloorMessage(msg);
+        }
+
         /** Server answer to an OTA CHECK/GET. Runs on the main thread; AppUpdaterManager hands it off. */
         @Override
         public void messageRustpttOta(Mumble.RustpttOta msg) {
@@ -969,6 +977,11 @@ public class MumlaService extends HumlaService implements
         AppUpdaterManager.setSender(null);
     }
 
+    /** Sends a floor message (REQUEST, RELEASE) to the server; false when not synchronized. */
+    public boolean sendRustpttFloor(Mumble.RustpttFloor msg) {
+        return getRustpttLink().send(msg, HumlaTCPMessageType.RustpttFloor);
+    }
+
     /** Sends a location message (subscribe, locate-now) to the server; false when not synchronized. */
     public boolean sendRustpttLocation(Mumble.RustpttLocation msg) {
         return getRustpttLink().send(msg, HumlaTCPMessageType.RustpttLocation);
@@ -1066,6 +1079,16 @@ public class MumlaService extends HumlaService implements
     @Override
     protected void onPttMicFailed() {
         mPtt.onPttMicFailed();
+    }
+
+    @Override
+    protected void onPttMicReady(long nanoTime) {
+        mPtt.onPttMicReady();
+    }
+
+    @Override
+    protected void onVoiceTerminatorSent() {
+        mPtt.onVoiceTerminatorSent();
     }
 
     @Override
