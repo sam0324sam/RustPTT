@@ -29,6 +29,7 @@ class SiteConfig:
     ota_keys: list = field(default_factory=list)
     spot_max_price: str | None = None  # tencent only: the spot bid; unset means the type's pay-as-you-go price
     ota_source: str | None = None  # user@host of a server on the NAS's LAN whose APK this site follows
+    cache: bool = True  # same-region file cache (OSS/COS); off where the NAS reaches the VPS fast anyway (Hong Kong)
 
 
 PROVIDERS = ("aliyun", "tencent")
@@ -75,6 +76,11 @@ def load_site(config_dir: Path, name: str) -> SiteConfig:
     except ValueError as e:
         raise ConfigError(f"{path}: {e}") from None
     kw.update({k: sec[k] for k in _STRS if k in sec})
+    if "cache" in sec:
+        try:
+            kw["cache"] = sec.getboolean("cache")
+        except ValueError:
+            raise ConfigError(f"{path}: cache must be on or off, not '{sec['cache']}'") from None
     return SiteConfig(name=name, region=sec["region"], zone=sec["zone"], server_version=sec["server_version"],
                       provider=provider,
                       authorized_keys=_keys(config_dir / f"{name}.authorized_keys"),
