@@ -28,7 +28,6 @@ import com.google.protobuf.MessageLite;
 
 import java.io.IOException;
 import java.net.ConnectException;
-import java.nio.ByteBuffer;
 import java.security.InvalidKeyException;
 import java.security.KeyManagementException;
 import java.security.KeyStoreException;
@@ -46,7 +45,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 import se.lublin.humla.exception.NotConnectedException;
 import se.lublin.humla.exception.NotSynchronizedException;
@@ -135,30 +133,9 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         void onLivenessResult(boolean alive, long elapsedMs);
     }
 
-    private static final class LivenessProbe {
-        final LivenessCallback callback;
-        final long startMs;
-        volatile ScheduledFuture<?> timeout;
-
-        LivenessProbe(LivenessCallback callback, long startMs) {
-            this.callback = callback;
-            this.startMs = startMs;
-        }
-
-        void finish(boolean alive) {
-            ScheduledFuture<?> t = timeout;
-            if (t != null) {
-                t.cancel(false);
-            }
-            callback.onLivenessResult(alive, SystemClock.elapsedRealtime() - startMs);
-        }
-    }
-
     /** elapsedRealtime of the last data of any kind from the server, or 0 before any. */
     private volatile long mLastServerRxMs = 0L;
-    private final AtomicReference<LivenessProbe> mLivenessProbe = new AtomicReference<>();
     private volatile RustpttPingAttacher mRustpttAttacher;
-    private ScheduledFuture<?> mProbeTask;
     private ScheduledFuture<?> mVoiceUdpIdleTask;
     private final TransportController mTransport = new TransportController();
     private volatile VoiceActivityChecker mVoiceActivityChecker;
@@ -172,9 +149,55 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     // Ping watchdog
     private volatile boolean mAwaitingTcpPong = false;
     private final AtomicInteger mConsecutiveMissedTcpPings = new AtomicInteger(0);
-    private final AtomicLong mLastPongToken = new AtomicLong(0);
-    /** Notified on every TCP pong; see {@link #pingMainAndAwaitPong(long)}. */
-    private final Object mPongMonitor = new Object();
+    private final LivenessProber mProber = new LivenessProber(new LivenessProber.Link() {
+        @Override
+        public boolean isConnected() {
+            return mConnected;
+        }
+
+        @Override
+        public boolean isConnectedAndSynced() {
+            return mConnected && mSynchronized;
+        }
+
+        @Override
+        public LivenessProber.Scheduler scheduler() {
+            return LivenessProber.Scheduler.of(mPingExecutorService);
+        }
+
+        @Override
+        public long elapsedUs() {
+            return getElapsed();
+        }
+
+        @Override
+        public long nowMs() {
+            return SystemClock.elapsedRealtime();
+        }
+
+        @Override
+        public void sendPingBurst(long nowUs) {
+            if (!shouldForceTCP()) {
+                HumlaUDP udp = mUDP;
+                if (udp != null && udp.isRunning()) {
+                    sendUdpPingPacket(nowUs);
+                }
+            }
+            sendTcpPingPacket(nowUs);
+        }
+
+        @Override
+        public void sendTcpPing(long nowUs) {
+            sendTcpPingPacket(nowUs);
+        }
+
+        @Override
+        public void failProbe(String reason) {
+            mPingTimeoutCount.incrementAndGet();
+            handleFatalException(new HumlaException(reason,
+                    HumlaException.HumlaDisconnectReason.NETWORK_LOST));
+        }
+    });
     /** elapsedRealtime of the last scheduled keepalive tick, or 0 before the first. */
     private volatile long mLastPingTickMs = 0L;
 
@@ -302,10 +325,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
             }
             mAwaitingTcpPong = false;
             mConsecutiveMissedTcpPings.set(0);
-            mLastPongToken.incrementAndGet();
-            synchronized (mPongMonitor) {
-                mPongMonitor.notifyAll();
-            }
+            mProber.onPong();
 
             mCryptState.setRemoteStats(msg.getGood(), msg.getLate(), msg.getLost(), msg.getResync());
             syncNativeUdpStats();
@@ -519,48 +539,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
      * so HumlaService can immediately reconnect instead of stalling on a half-open socket.
      */
     public synchronized void triggerNetworkProbe() {
-        if (!mConnected || !mSynchronized || mPingExecutorService == null || mPingExecutorService.isShutdown()) {
-            return;
-        }
-        final long baselineToken = mLastPongToken.get();
-        final long nowUs = getElapsed();
-        Log.i(TAG, "Triggering rapid network switch ping probe (timeout=" + NETWORK_PROBE_TIMEOUT_MS + "ms)");
-
-        if (mProbeTask != null) {
-            mProbeTask.cancel(false);
-        }
-
-        try {
-            mPingExecutorService.execute(new Runnable() {
-                @Override
-                public void run() {
-                    if (!mConnected || !mSynchronized) {
-                        return;
-                    }
-                    if (!shouldForceTCP()) {
-                        HumlaUDP udp = mUDP;
-                        if (udp != null && udp.isRunning()) {
-                            sendUdpPingPacket(nowUs);
-                        }
-                    }
-                    sendTcpPingPacket(nowUs);
-                }
-            });
-            mProbeTask = mPingExecutorService.schedule(new Runnable() {
-                @Override
-                public void run() {
-                    if (mConnected && mSynchronized && mLastPongToken.get() == baselineToken) {
-                        Log.w(TAG, "Rapid network switch ping probe timed out; forcing reconnect.");
-                        mPingTimeoutCount.incrementAndGet();
-                        handleFatalException(new HumlaException(
-                                "Network switch ping probe timed out",
-                                HumlaException.HumlaDisconnectReason.NETWORK_LOST));
-                    }
-                }
-            }, NETWORK_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-        } catch (RejectedExecutionException e) {
-            Log.w(TAG, "Failed scheduling network probe", e);
-        }
+        mProber.probePongOrReconnect(NETWORK_PROBE_TIMEOUT_MS);
     }
 
     /**
@@ -569,10 +548,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
      */
     public void noteServerDataReceived() {
         mLastServerRxMs = SystemClock.elapsedRealtime();
-        LivenessProbe probe = mLivenessProbe.get();
-        if (probe != null && mLivenessProbe.compareAndSet(probe, null)) {
-            probe.finish(true);
-        }
+        mProber.onServerData();
     }
 
     /** Milliseconds since the server last sent anything, or {@link Long#MAX_VALUE} if never. */
@@ -590,51 +566,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
      * @return false if not connected, in which case the callback is never called.
      */
     public boolean probeLiveness(long timeoutMs, LivenessCallback callback) {
-        ScheduledExecutorService executor = mPingExecutorService;
-        if (!mConnected || !mSynchronized || executor == null || executor.isShutdown()) {
-            return false;
-        }
-        final LivenessProbe probe = new LivenessProbe(callback, SystemClock.elapsedRealtime());
-        LivenessProbe previous = mLivenessProbe.getAndSet(probe);
-        if (previous != null) {
-            ScheduledFuture<?> t = previous.timeout;
-            if (t != null) {
-                t.cancel(false);
-            }
-        }
-        try {
-            executor.execute(() -> {
-                if (!mConnected || !mSynchronized) {
-                    return;
-                }
-                long nowUs = getElapsed();
-                if (!shouldForceTCP()) {
-                    HumlaUDP udp = mUDP;
-                    if (udp != null && udp.isRunning()) {
-                        sendUdpPingPacket(nowUs);
-                    }
-                }
-                sendTcpPingPacket(nowUs);
-            });
-            probe.timeout = executor.schedule(() -> {
-                if (!mLivenessProbe.compareAndSet(probe, null)) {
-                    return;
-                }
-                Log.w(TAG, "Liveness probe: no answer in " + timeoutMs + " ms; forcing reconnect");
-                probe.callback.onLivenessResult(false, SystemClock.elapsedRealtime() - probe.startMs);
-                if (mConnected) {
-                    mPingTimeoutCount.incrementAndGet();
-                    handleFatalException(new HumlaException(
-                            "Liveness probe timed out",
-                            HumlaException.HumlaDisconnectReason.NETWORK_LOST));
-                }
-            }, timeoutMs, TimeUnit.MILLISECONDS);
-        } catch (RejectedExecutionException e) {
-            mLivenessProbe.compareAndSet(probe, null);
-            Log.w(TAG, "Liveness probe rejected", e);
-            return false;
-        }
-        return true;
+        return mProber.probeAnyData(timeoutMs, callback);
     }
 
     /**
@@ -646,34 +578,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
      * @return round-trip time in milliseconds, or -1 if no pong arrived within the timeout.
      */
     public long pingMainAndAwaitPong(long timeoutMs) throws InterruptedException {
-        ScheduledExecutorService executor = mPingExecutorService;
-        if (!mConnected || !mSynchronized || executor == null || executor.isShutdown()) {
-            return -1L;
-        }
-        final long baselineToken = mLastPongToken.get();
-        final long start = SystemClock.elapsedRealtime();
-        try {
-            executor.execute(new Runnable() {
-                @Override
-                public void run() {
-                    if (mConnected && mSynchronized) {
-                        sendTcpPingPacket(getElapsed());
-                    }
-                }
-            });
-        } catch (RejectedExecutionException e) {
-            return -1L;
-        }
-        synchronized (mPongMonitor) {
-            while (mLastPongToken.get() == baselineToken) {
-                long left = start + timeoutMs - SystemClock.elapsedRealtime();
-                if (left <= 0) {
-                    return -1L;
-                }
-                mPongMonitor.wait(left);
-            }
-        }
-        return SystemClock.elapsedRealtime() - start;
+        return mProber.pingAndAwaitPong(timeoutMs);
     }
 
     /**
@@ -1049,14 +954,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         mHost = null;
         mPort = 0;
 
-        if (mProbeTask != null) {
-            mProbeTask.cancel(true);
-            mProbeTask = null;
-        }
-        LivenessProbe liveness = mLivenessProbe.getAndSet(null);
-        if (liveness != null) {
-            liveness.finish(false);
-        }
+        mProber.cancel();
         if (mPingTask != null) {
             mPingTask.cancel(true);
             mPingTask = null;
