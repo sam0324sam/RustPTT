@@ -13,7 +13,6 @@ import se.lublin.humla.audio.RxEngineNative;
 import se.lublin.humla.audio.UdpEngineNative;
 import se.lublin.humla.audio.encoder.OpusEncoder;
 import se.lublin.humla.audio.encoder.ResamplingEncoder;
-import se.lublin.humla.net.PacketBuffer;
 import se.lublin.humla.protocol.AudioHandler;
 
 public class NativeAudioTest {
@@ -38,8 +37,8 @@ public class NativeAudioTest {
             short[] frame16k = synthSine(160, 16000.0, 440.0, 10000.0);
             int len = rs.encode(frame16k, 160);
             Assert.assertTrue(len > 2);
-            PacketBuffer pb = PacketBuffer.allocate(1024);
-            rs.getEncodedData(pb);
+            byte[] pkt = new byte[1024];
+            Assert.assertTrue(rs.writeVoicePacket(0, 0, pkt) > 4);
         } finally {
             rs.destroy();
         }
@@ -57,8 +56,14 @@ public class NativeAudioTest {
             int encoded = fused.encode(frame, AudioHandler.FRAME_SIZE);
             Assert.assertTrue(encoded > 2);
             Assert.assertTrue(fused.isReady());
-            PacketBuffer pb = PacketBuffer.allocate(1024);
-            fused.getEncodedData(pb);
+            byte[] pkt = new byte[1024];
+            int pktLen = fused.writeVoicePacket(3, 300, pkt);
+            // UDPVoiceOpus header with target 3, then seq 300 as a 2-byte varint.
+            Assert.assertTrue(pktLen > encoded + 3);
+            Assert.assertEquals((byte) 0x83, pkt[0]);
+            Assert.assertEquals((byte) 0x81, pkt[1]);
+            Assert.assertEquals((byte) 0x2C, pkt[2]);
+            Assert.assertFalse(fused.isReady());
             Assert.assertEquals(32000, fused.getBitrate());
         } finally {
             fused.destroy();
@@ -85,11 +90,10 @@ public class NativeAudioTest {
                 short[] frame = synthSine(AudioHandler.FRAME_SIZE, AudioHandler.SAMPLE_RATE, 440.0, 8000.0);
                 Assert.assertEquals(0, fused.encode(frame, AudioHandler.FRAME_SIZE));
                 Assert.assertTrue(fused.encode(frame, AudioHandler.FRAME_SIZE) > 2);
-                PacketBuffer pb = PacketBuffer.allocate(1024);
-                fused.getEncodedData(pb);
-                byte[] payload = new byte[pb.size()];
-                pb.rewind();
-                pb.readBytes(payload, 0, payload.length);
+                byte[] pkt = new byte[1024];
+                int pktLen = fused.writeVoicePacket(0, 0, pkt);
+                // Header byte and the 1-byte seq 0 come first; the mixer takes what follows.
+                byte[] payload = java.util.Arrays.copyOfRange(pkt, 2, pktLen);
 
                 RxEngineNative.rxMixerPushPacket(rxHandle, 9, 0, 0, payload, 0, payload.length);
                 short[] outPcm = new short[AudioHandler.FRAME_SIZE * 2];

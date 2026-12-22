@@ -25,18 +25,6 @@ public class VoiceSessionTest {
     }
 
     @Test
-    public void headerCarriesCodecAndFiveBitTarget() {
-        VoiceSession voice = new VoiceSession();
-        voice.setCodec(HumlaUDPMessageType.UDPVoiceOpus);
-        assertEquals(HumlaUDPMessageType.UDPVoiceOpus.ordinal() << 5, voice.headerFlags());
-        voice.setTargetId((byte) 3);
-        assertEquals((HumlaUDPMessageType.UDPVoiceOpus.ordinal() << 5) | 3, voice.headerFlags());
-        voice.setTargetId((byte) 0x3F);
-        assertEquals((HumlaUDPMessageType.UDPVoiceOpus.ordinal() << 5) | 0x1F, voice.headerFlags());
-        assertEquals(0x80, HumlaUDPMessageType.UDPVoiceOpus.ordinal() << 5);
-    }
-
-    @Test
     public void holdsSessionCodecAndTarget() {
         VoiceSession voice = new VoiceSession();
         voice.setSession(42);

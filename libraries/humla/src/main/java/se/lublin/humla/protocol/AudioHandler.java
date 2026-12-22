@@ -53,7 +53,6 @@ import se.lublin.humla.exception.NativeAudioException;
 import se.lublin.humla.model.User;
 import se.lublin.humla.net.HumlaConnection;
 import se.lublin.humla.net.HumlaUDPMessageType;
-import se.lublin.humla.net.PacketBuffer;
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.humla.util.HumlaLogger;
 import se.lublin.humla.util.HumlaNetworkListener;
@@ -110,7 +109,6 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
 
     private final Object mEncoderLock;
     private final byte[] mSendPacketBuffer = new byte[1024];
-    private final PacketBuffer mSendPacket = new PacketBuffer(mSendPacketBuffer, mSendPacketBuffer.length);
 
     private final AtomicLong mOpusEncodeAvgUs = new AtomicLong(0);
     // Drain AudioRecord for 400ms after PTT release (covers release tone without HAL invalidation
@@ -1560,21 +1558,18 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
 
     /**
      * Fetches the buffered audio from the current encoder and sends it to the server.
-     * Reuses mSendPacketBuffer and mSendPacket for zero-GC operation on the UDP fast path.
+     * Reuses mSendPacketBuffer for zero-GC operation on the UDP fast path; the packet layout
+     * itself is built in Rust (shared with the AAudio TX path).
      */
     private void sendEncodedAudio() {
         int frames = mEncoder.getBufferedFrames();
-
-        int flags = mVoice.headerFlags();
-
         final byte[] packetBuffer = mSendPacketBuffer;
-        packetBuffer[0] = (byte) (flags & 0xFF);
-
-        mSendPacket.clear();
-        mSendPacket.skip(1);
-        mSendPacket.writeLong(mVoice.sequenceFor(frames));
-        mEncoder.getEncodedData(mSendPacket);
-        int length = mSendPacket.size();
+        int length = mEncoder.writeVoicePacket(
+                mVoice.targetId(), mVoice.sequenceFor(frames), packetBuffer);
+        if (length <= 0) {
+            Log.w(TAG, "Could not build a voice packet; dropped " + frames + " frames");
+            return;
+        }
 
         // Through the send queue: out at once while the transport can take it, held in order
         // (sequence numbers already set) while it cannot.

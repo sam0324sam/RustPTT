@@ -21,7 +21,6 @@ import java.nio.BufferUnderflowException;
 
 import se.lublin.humla.audio.CodecNative;
 import se.lublin.humla.exception.NativeAudioException;
-import se.lublin.humla.net.PacketBuffer;
 
 /**
  * Wraps around another encoder, resampling up/down all input using the Speex resampler.
@@ -68,8 +67,9 @@ public class ResamplingEncoder implements IEncoder {
     }
 
     @Override
-    public void getEncodedData(PacketBuffer packetBuffer) throws BufferUnderflowException {
-        mEncoder.getEncodedData(packetBuffer);
+    public int writeVoicePacket(int targetId, long sequence, byte[] outPacket)
+            throws BufferUnderflowException {
+        return mEncoder.writeVoicePacket(targetId, sequence, outPacket);
     }
 
     @Override

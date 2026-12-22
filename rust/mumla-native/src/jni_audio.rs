@@ -7,7 +7,7 @@ use jni::objects::{JByteArray, JClass, JIntArray, JLongArray, JShortArray};
 use jni::sys::{jboolean, jint, jlong};
 use mumla_audio::{
     OPUS_BAD_ARG, OpusDecoder, RESAMPLER_ERR_INVALID_ARG, SpeexResampler, VoiceTxPipeline,
-    parse_mumble_varint,
+    build_mumble_opus_udp_packet, parse_mumble_varint,
 };
 
 use crate::jni_support::{
@@ -349,6 +349,45 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeTxPipelineDe
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         TX_PIPELINES.remove(handle);
     }));
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeBuildOpusVoicePacket`; nothing else defines it.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeBuildOpusVoicePacket<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    target_id: jint,
+    seq: jlong,
+    opus: JByteArray<'local>,
+    opus_len: jint,
+    terminator: jboolean,
+    out_packet: JByteArray<'local>,
+) -> jint {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if out_packet.is_null() {
+            return -1;
+        }
+        let Ok(out_cap) = env
+            .get_array_length(&out_packet)
+            .map(|n| usize::try_from(n).unwrap_or(0))
+        else {
+            let _ = env.exception_clear();
+            return -1;
+        };
+        // The target is 5 bits on the wire; the header byte masks it.
+        let target = (target_id & 0x1F) as u8;
+        let built = with_read_bytes(&env, &opus, 0, opus_len, |payload| {
+            with_byte_scratch(out_cap, |buf| {
+                let n = build_mumble_opus_udp_packet(target, seq, payload, terminator != 0, buf)?;
+                write_byte_region(&env, &out_packet, 0, &buf[..n])?;
+                jint::try_from(n).ok()
+            })
+        })
+        .flatten();
+        built.unwrap_or(-1)
+    }))
+    .unwrap_or(-1)
 }
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeParseUdpVoiceHeader`; nothing else defines it.

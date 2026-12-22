@@ -50,6 +50,8 @@ public final class NativeAudio {
     static native int nativeTxPipelineCtlGetInt(long handle, int request);
     static native void nativeTxPipelineDestroy(long handle);
 
+    static native int nativeBuildOpusVoicePacket(int targetId, long seq, byte[] opus, int opusLen,
+                                                 boolean terminator, byte[] outPacket);
     static native boolean nativeParseUdpVoiceHeader(byte[] data, int len, long[] outMeta);
     static native long nativeRxMixerCreate(int requestedSamples);
     static native void nativeRxMixerPushPacket(long handle, int session, int flags, int seq,

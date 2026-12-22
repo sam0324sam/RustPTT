@@ -20,7 +20,6 @@ package se.lublin.humla.audio.encoder;
 import java.nio.BufferUnderflowException;
 
 import se.lublin.humla.exception.NativeAudioException;
-import se.lublin.humla.net.PacketBuffer;
 
 /**
  * IEncoder provides an interface for native audio encoders to buffer and serve encoded audio
@@ -48,11 +47,14 @@ public interface IEncoder {
     public boolean isReady();
 
     /**
-     * Writes the currently encoded audio data into the provided {@link PacketBuffer}.
+     * Writes the encoded audio as a complete UDPVoiceOpus packet for {@code targetId} with
+     * sequence {@code sequence} into {@code outPacket}, and starts the next packet.
      * Use {@link #isReady()} to determine whether or not this should be called.
+     * @return the packet length, or -1 if it could not be built (the audio is dropped).
      * @throws BufferUnderflowException if insufficient audio data has been buffered.
      */
-    public void getEncodedData(PacketBuffer packetBuffer) throws BufferUnderflowException;
+    public int writeVoicePacket(int targetId, long sequence, byte[] outPacket)
+            throws BufferUnderflowException;
 
     /**
      * Informs the encoder that there are no more audio packets to be queued. Often, this will

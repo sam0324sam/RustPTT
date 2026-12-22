@@ -1,10 +1,11 @@
-//! The numbers Java and Rust exchange over JNI without a type: tone types, talk states, LED
-//! states, UDP engine events, the permit tone length. Each side has its own copy; this test
-//! reads the Java facades' sources and fails when a copy drifts, so CI catches it before a radio.
+//! What Java and Rust must agree on without a compiler to check it: the set of `NativeAudio`
+//! natives, and the numbers exchanged over JNI without a type (tone types, talk states, LED
+//! states, UDP engine events, the permit tone length). These tests read the Java sources and
+//! fail when the two sides drift, so CI catches it before a radio does.
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeSet, HashMap};
     use std::path::PathBuf;
 
     use mumla_audio::rx_mixer;
@@ -134,5 +135,57 @@ mod tests {
             assert_eq!(state as i32, raw);
         }
         assert!(LedState::from_i32(7).is_none());
+    }
+
+    /// Method names after `prefix` in `src`, up to the next non-identifier character.
+    fn names_after(src: &str, prefix: &str) -> BTreeSet<String> {
+        src.match_indices(prefix)
+            .map(|(i, _)| {
+                src[i + prefix.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect::<String>()
+            })
+            .filter(|n| !n.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn native_audio_declarations_match_the_exports() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let java = std::fs::read_to_string(
+            root.join("../../libraries/humla/src/main/java/se/lublin/humla/audio/NativeAudio.java"),
+        )
+        .expect("NativeAudio.java");
+        // `static native <type> nativeFoo(`: the name is the token right before `(`.
+        let declared: BTreeSet<String> = java
+            .split("static native ")
+            .skip(1)
+            .filter_map(|decl| {
+                let head = decl.split('(').next()?;
+                Some(head.split_whitespace().last()?.to_owned())
+            })
+            .collect();
+        let mut exported = BTreeSet::new();
+        for entry in std::fs::read_dir(root.join("src")).expect("src dir") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                let src = std::fs::read_to_string(&path).expect("rust source");
+                exported.extend(names_after(
+                    &src,
+                    "fn Java_se_lublin_humla_audio_NativeAudio_",
+                ));
+            }
+        }
+        let missing: Vec<_> = declared.difference(&exported).collect();
+        let unused: Vec<_> = exported.difference(&declared).collect();
+        assert!(
+            missing.is_empty(),
+            "declared in Java, not exported: {missing:?}"
+        );
+        assert!(
+            unused.is_empty(),
+            "exported, not declared in Java: {unused:?}"
+        );
     }
 }

@@ -41,6 +41,21 @@ public final class TxEngineNative {
         return NativeAudio.nativeTxPipelineFlush(handle, outData, maxDataBytes);
     }
 
+    /**
+     * Writes a complete client UDPVoiceOpus packet (header with the 5-bit target, sequence,
+     * Opus length with the terminator bit, payload) into {@code outPacket}. The wire format
+     * lives only in Rust, shared with the AAudio TX path. Returns the length, or -1.
+     */
+    public static int buildOpusVoicePacket(int targetId, long seq, byte[] opus, int opusLen,
+                                           boolean terminator, byte[] outPacket) {
+        if (!NativeAudio.isAvailable() || opus == null || outPacket == null || opusLen < 0
+                || opusLen > opus.length) {
+            return -1;
+        }
+        return NativeAudio.nativeBuildOpusVoicePacket(
+                targetId, seq, opus, opusLen, terminator, outPacket);
+    }
+
     public static int txPipelineCtlGetInt(long handle, int request) {
         if (!NativeAudio.isAvailable() || handle == 0L) {
             return CodecNative.OPUS_BAD_ARG;

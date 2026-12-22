@@ -24,7 +24,7 @@ import se.lublin.humla.net.HumlaUDPMessageType;
  *     <li>our session id (RX: our own UserState updates);</li>
  *     <li>the codec of the current encoder;</li>
  *     <li>the voice target;</li>
- *     <li>the TX frame sequence, written into every voice packet header.</li>
+ *     <li>the TX frame sequence, written into every voice packet header (built in Rust).</li>
  * </ul>
  * It lives exactly as long as its AudioHandler, so the sequence starts at 0 for each handler
  * (a new connection or an audio rebuild), as it always has.
@@ -66,14 +66,6 @@ final class VoiceSession {
     /** Counts frames that went into the encoder (encoded or padded at the end of a talk spurt). */
     void addFrames(int frames) {
         mFrameCounter += frames;
-    }
-
-    /** Header byte of an outgoing voice packet: the codec type and the 5-bit target. */
-    int headerFlags() {
-        int flags = 0;
-        flags |= mCodec.ordinal() << 5;
-        flags |= mTargetId & 0x1F;
-        return flags;
     }
 
     /** Sequence number of a packet carrying the {@code bufferedFrames} most recent frames. */

@@ -23,7 +23,6 @@ import java.nio.BufferUnderflowException;
 import se.lublin.humla.audio.CodecNative;
 import se.lublin.humla.audio.TxEngineNative;
 import se.lublin.humla.exception.NativeAudioException;
-import se.lublin.humla.net.PacketBuffer;
 
 /**
  * Opus through the fused Rust TX pipeline (HPF + wind guard + peak limiter + Opus); the only
@@ -117,21 +116,19 @@ public class OpusEncoder implements IEncoder {
     }
 
     @Override
-    public void getEncodedData(PacketBuffer packetBuffer) throws BufferUnderflowException {
+    public int writeVoicePacket(int targetId, long sequence, byte[] outPacket)
+            throws BufferUnderflowException {
         if (!isReady()) {
             throw new BufferUnderflowException();
         }
 
-        int size = mEncodedLength;
-        if (mTerminated) {
-            size |= 1 << 13;
-        }
-        packetBuffer.writeLong(size);
-        packetBuffer.append(mBuffer, mEncodedLength);
+        int length = TxEngineNative.buildOpusVoicePacket(
+                targetId, sequence, mBuffer, mEncodedLength, mTerminated, outPacket);
 
         mBufferedFrames = 0;
         mEncodedLength = 0;
         mTerminated = false;
+        return length;
     }
 
     @Override

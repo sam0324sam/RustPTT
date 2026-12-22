@@ -1292,6 +1292,21 @@ mod tests {
     }
 
     #[test]
+    fn opus_voice_packet_has_the_mumble_client_layout() {
+        // Header (type 4 << 5 | 5-bit target), seq varint, length varint with bit 13 as the
+        // terminator, payload: the layout Java's AudioRecord path also sends through this.
+        let mut out = [0u8; 16];
+        let n = build_mumble_opus_udp_packet(3, 300, &[1, 2, 3], false, &mut out).unwrap();
+        assert_eq!(&out[..n], &[0x83, 0x81, 0x2C, 0x03, 1, 2, 3]);
+        let n = build_mumble_opus_udp_packet(0x3F, 0, &[9], true, &mut out).unwrap();
+        assert_eq!(&out[..n], &[0x9F, 0x00, 0xA0, 0x01, 9]);
+        let n = build_mumble_opus_udp_packet(0, 5, &[], true, &mut out).unwrap();
+        assert_eq!(&out[..n], &[0x80, 0x05, 0xA0, 0x00]);
+        // Too small an output buffer is refused, not truncated.
+        assert!(build_mumble_opus_udp_packet(0, 0, &[1, 2, 3], false, &mut out[..4]).is_none());
+    }
+
+    #[test]
     fn mumble_varint_decodes_positive_negative_and_wide_values() {
         assert_eq!(parse_mumble_varint(&[0x00]), Some((0, 1)));
         assert_eq!(parse_mumble_varint(&[0x7F]), Some((127, 1)));
