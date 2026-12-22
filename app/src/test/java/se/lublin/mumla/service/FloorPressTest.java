@@ -92,6 +92,43 @@ public class FloorPressTest {
         assertTrue(p.mayTransmit());
     }
 
+    /** A late terminator of an older spurt freed our floor: IDLE naming ourselves ends TX. */
+    @Test
+    public void idleNamingOurselvesWhileHoldingEndsTxAsLost() {
+        FloorPress p = press();
+        p.onMicReady();
+        p.onGranted(7, 1_050L);
+        assertTrue(p.onFloorChanged(true, 3, 3));
+        assertEquals(List.of("REQUEST 7", "beep", "revoke lost"), rec.calls);
+        assertFalse(p.mayTransmit());
+        assertEquals("revoked:lost(granted@50)", p.diag());
+        // The floor is not ours: no RELEASE at key up.
+        assertFalse(p.onKeyUp());
+        assertEquals(List.of("REQUEST 7", "beep", "revoke lost"), rec.calls);
+    }
+
+    @Test
+    public void takenNamingAnotherSessionWhileHoldingEndsTxAsLost() {
+        FloorPress p = press();
+        p.onMicReady();
+        p.onGranted(7, 1_050L);
+        assertFalse(p.onFloorChanged(false, 3, 3)); // our own TAKEN: still ours
+        assertTrue(p.onFloorChanged(false, 9, 3));
+        assertEquals(List.of("REQUEST 7", "beep", "revoke lost"), rec.calls);
+    }
+
+    @Test
+    public void idleOrTakenBeforeTheGrantChangesNothing() {
+        FloorPress p = press();
+        // The IDLE of our previous press, sent before this REQUEST's GRANTED.
+        assertFalse(p.onFloorChanged(true, 3, 3));
+        assertFalse(p.onFloorChanged(false, 9, 3));
+        p.onMicReady();
+        p.onGranted(7, 1_050L);
+        assertTrue(p.mayTransmit());
+        assertEquals(List.of("REQUEST 7", "beep"), rec.calls);
+    }
+
     @Test
     public void grantedPressReleasesAfterItsTerminator() {
         FloorPress p = press();

@@ -160,6 +160,27 @@ final class FloorPress {
         mActions.revoke(reason);
     }
 
+    /** REVOKED-like reason for a floor the server gave to someone else or freed under us. */
+    static final String REASON_LOST = "lost";
+
+    /**
+     * IDLE ({@code idle}) or TAKEN for {@code session} while this press may hold the floor. While
+     * it holds the floor, an IDLE (for anyone, ourselves included: a late terminator of an older
+     * spurt freed it) or a TAKEN naming another session means the floor is gone: TX must end
+     * with the floor-lost feedback, like REVOKED, instead of talking into a dropped floor.
+     *
+     * @return true if the press lost the floor
+     */
+    boolean onFloorChanged(boolean idle, int session, int ownSession) {
+        if (!holdsFloor() || (!idle && session == ownSession)) {
+            return false;
+        }
+        mState = State.REVOKED;
+        mRevokeReason = REASON_LOST;
+        mActions.revoke(REASON_LOST);
+        return true;
+    }
+
     /**
      * Key up (or any other end of the press). A press that has sent voice sends RELEASE after
      * its terminator ({@link #onTerminatorSent}, or {@link #onReleaseDeadline} at the latest);

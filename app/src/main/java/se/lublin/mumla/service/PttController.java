@@ -367,6 +367,9 @@ final class PttController {
             // Its RELEASE must not trail this press's REQUEST: it would free the new floor.
             previous.onReleaseDeadline();
         }
+        // Voice of the previous spurt still waiting for the transport (the network was down)
+        // must not go out after this REQUEST: its terminator would free the new floor.
+        s.dropQueuedVoice();
         final FloorPress press = new FloorPress(++mFloorRequestSeq, SystemClock.elapsedRealtime(),
                 mFloorActions);
         mFloorPress = press;
@@ -495,7 +498,15 @@ final class PttController {
                         press.onRevoked(msg.getReason());
                     }
                     break;
+                case TAKEN:
+                    if (press != null && msg.hasSession()) {
+                        press.onFloorChanged(false, msg.getSession(), s.getSessionId());
+                    }
+                    break;
                 case IDLE:
+                    if (press != null && msg.hasSession()) {
+                        press.onFloorChanged(true, msg.getSession(), s.getSessionId());
+                    }
                     if (msg.hasSession() && s.endRxSpurtOnFloorIdle(msg.getSession())) {
                         Log.i("MumlaPttDiag", "floor idle: RX spurt of session " + msg.getSession()
                                 + " ends once drained");

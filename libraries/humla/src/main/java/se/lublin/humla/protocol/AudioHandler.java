@@ -914,13 +914,13 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     }
 
     /**
-     * Drops every voice packet still waiting for the transport (the server is dead; they
-     * would only arrive stale).
+     * Drops every voice packet still waiting for the transport: the server is dead (they would
+     * only arrive stale), or a new press starts (the old spurt must not follow its REQUEST).
      */
     public void dropQueuedVoice() {
         int n = mSendQueue.dropAll();
         if (n > 0) {
-            Log.w("MumlaPttDiag", "dropped " + n + " queued voice packets (server dead)");
+            Log.w("MumlaPttDiag", "dropped " + n + " queued voice packets");
         }
     }
 
