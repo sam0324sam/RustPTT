@@ -204,34 +204,43 @@ impl VoiceSink for MixerSink {
 
 struct LinkEntry {
     link: Link,
-    /// The link's UDP engine as registered in `udp_engine` (engine address, handle).
-    udp: Mutex<Option<(usize, i64)>>,
+    udp: Mutex<UdpReg>,
+}
+
+/// The link's UDP engine as registered in `udp_engine`.
+#[derive(Default)]
+struct UdpReg {
+    /// (engine address, handle).
+    current: Option<(usize, i64)>,
+    /// Set by disconnect: an audio thread racing it must not register the engine again (that
+    /// registration would never be removed).
+    closed: bool,
 }
 
 impl LinkEntry {
     fn udp_handle(&self, engine: &Arc<UdpEngine>) -> i64 {
         let key = Arc::as_ptr(engine) as usize;
         let mut reg = self.udp.lock().unwrap_or_else(PoisonError::into_inner);
-        match *reg {
+        if reg.closed {
+            return 0;
+        }
+        match reg.current {
             Some((k, h)) if k == key => h,
             old => {
                 if let Some((_, h)) = old {
                     udp_engine::unregister(h);
                 }
                 let h = udp_engine::register(engine.clone());
-                *reg = Some((key, h));
+                reg.current = Some((key, h));
                 h
             }
         }
     }
 
     fn unregister_udp(&self) {
-        if let Some((_, h)) = self
-            .udp
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+        let mut reg = self.udp.lock().unwrap_or_else(PoisonError::into_inner);
+        reg.closed = true;
+        if let Some((_, h)) = reg.current.take() {
             udp_engine::unregister(h);
         }
     }
@@ -302,7 +311,9 @@ pub extern "system" fn Java_se_lublin_humla_net_LinkNative_connect<'local>(
             return 0;
         };
         let (Ok(port), Ok(interval)) = (u16::try_from(port), u32::try_from(ping_interval_s)) else {
-            log_error(&format!("connect: bad port {port} or ping interval {ping_interval_s}"));
+            log_error(&format!(
+                "connect: bad port {port} or ping interval {ping_interval_s}"
+            ));
             return 0;
         };
         let app = match JavaHost::new(&mut env, &callbacks) {
@@ -324,7 +335,7 @@ pub extern "system" fn Java_se_lublin_humla_net_LinkNative_connect<'local>(
         let link = Link::connect(cfg, Arc::new(app), None);
         LINKS.insert(Arc::new(LinkEntry {
             link,
-            udp: Mutex::new(None),
+            udp: Mutex::new(UdpReg::default()),
         }))
     })
 }
