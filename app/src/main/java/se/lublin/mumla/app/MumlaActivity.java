@@ -833,7 +833,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             mRuntimeState.setLastServer(server.getId());
         }
 
-        ServerConnectTask connectTask = new ServerConnectTask(this, mDatabase, mDatabase);
+        ServerConnectTask connectTask = new ServerConnectTask(this, mDatabase);
         connectTask.execute(server);
     }
 

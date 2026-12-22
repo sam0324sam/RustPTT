@@ -777,7 +777,7 @@ public class AudioOutput implements Runnable {
             int seq = (int) mHeaderMetaScratch[1];
             int payloadOffset = (int) mHeaderMetaScratch[2];
             User user = mListener.getUser(session);
-            if (user == null || user.isLocalMuted()) {
+            if (user == null) {
                 return;
             }
             long rxHandle = mNativeRxHandle;

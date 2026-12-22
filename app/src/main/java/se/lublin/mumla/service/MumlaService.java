@@ -455,7 +455,7 @@ public class MumlaService extends HumlaService implements
                 mRuntimeState.setLastServer(server.getId());
             }
             MumlaSQLiteDatabase db = MumlaSQLiteDatabase.getInstance(getApplicationContext());
-            new ServerConnectTask(getApplicationContext(), db, db).execute(server);
+            new ServerConnectTask(getApplicationContext(), db).execute(server);
         }
     };
 

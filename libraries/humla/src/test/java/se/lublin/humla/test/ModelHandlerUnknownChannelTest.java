@@ -21,7 +21,7 @@ public class ModelHandlerUnknownChannelTest {
     public void userStateForUnknownChannelStillAppliesFieldsAndNotifies() {
         RecordingObserver observer = new RecordingObserver();
         ModelHandler handler = new ModelHandler((id, args) -> "s" + id, (tag, message) -> { }, observer,
-                new NullLogger(), null, null);
+                new NullLogger());
 
         handler.messageUserState(Mumble.UserState.newBuilder()
                 .setSession(7).setName("radio").build());

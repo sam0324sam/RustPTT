@@ -35,7 +35,7 @@ import se.lublin.mumla.R;
 import se.lublin.mumla.service.SessionGateway;
 
 /**
- * Simplified user popup menu: local mute, ignore messages, and (admins only) move to channel.
+ * User popup menu: (admins only) move to channel.
  */
 public class UserMenu implements PermissionsPopupMenu.IOnMenuPrepareListener, PopupMenu.OnMenuItemClickListener {
     private static final String TAG = UserMenu.class.getName();
@@ -43,14 +43,11 @@ public class UserMenu implements PermissionsPopupMenu.IOnMenuPrepareListener, Po
     private final Context mContext;
     private final IUser mUser;
     private final IHumlaService mService;
-    private final IUserLocalStateListener mStateListener;
 
-    public UserMenu(Context context, IUser user, IHumlaService service,
-                    IUserLocalStateListener stateListener) {
+    public UserMenu(Context context, IUser user, IHumlaService service) {
         mContext = context;
         mUser = user;
         mService = service;
-        mStateListener = stateListener;
     }
 
     @Override
@@ -60,25 +57,13 @@ public class UserMenu implements PermissionsPopupMenu.IOnMenuPrepareListener, Po
             return;
         }
         boolean self = mUser.getSession() == selfSession;
-        menu.findItem(R.id.context_local_mute).setVisible(!self);
-        menu.findItem(R.id.context_ignore_messages).setVisible(!self);
-        menu.findItem(R.id.context_local_mute).setChecked(mUser.isLocalMuted());
-        menu.findItem(R.id.context_ignore_messages).setChecked(mUser.isLocalIgnored());
         menu.findItem(R.id.context_move_user).setVisible(ChannelAdmin.canMoveUser(permissions, self));
     }
 
     @Override
     public boolean onMenuItemClick(final MenuItem menuItem) {
         int itemId = menuItem.getItemId();
-        if (itemId == R.id.context_local_mute) {
-            mUser.setLocalMuted(!mUser.isLocalMuted());
-            mStateListener.onLocalUserStateUpdated(mUser);
-            return true;
-        } else if (itemId == R.id.context_ignore_messages) {
-            mUser.setLocalIgnored(!mUser.isLocalIgnored());
-            mStateListener.onLocalUserStateUpdated(mUser);
-            return true;
-        } else if (itemId == R.id.context_move_user) {
+        if (itemId == R.id.context_move_user) {
             showMoveDialog();
             return true;
         }
@@ -110,9 +95,5 @@ public class UserMenu implements PermissionsPopupMenu.IOnMenuPrepareListener, Po
         PermissionsPopupMenu popupMenu = new PermissionsPopupMenu(mContext, anchor,
                 R.menu.context_user, this, this, mUser.getChannel(), mService);
         popupMenu.show();
-    }
-
-    public interface IUserLocalStateListener {
-        void onLocalUserStateUpdated(IUser user);
     }
 }

@@ -32,7 +32,7 @@ public class ModelHandlerTest {
     private final Recorder rec = new Recorder();
     private final ModelHandler handler = new ModelHandler(
             (id, args) -> id + Arrays.toString(args), (tag, message) -> rec.debug.add(message),
-            rec, rec, null, null);
+            rec, rec);
 
     private static String hl(String name) {
         return MessageFormatter.highlightString(name);
@@ -161,16 +161,6 @@ public class ModelHandlerTest {
                 .setType(Mumble.PermissionDenied.DenyType.Permission).setReason("nope").build());
         assertEquals(List.of("denied " + R.string.deny_reason_channel_full + "[]",
                 "denied " + R.string.deny_reason_other + "[nope]"), rec.events);
-    }
-
-    @Test
-    public void textFromAnIgnoredUserIsDropped() {
-        user(2, 0, "radio");
-        handler.getUser(2).setLocalIgnored(true);
-        handler.messageTextMessage(Mumble.TextMessage.newBuilder().setActor(2).setMessage("hi").build());
-        handler.messageTextMessage(Mumble.TextMessage.newBuilder().setActor(77).setMessage("srv").build());
-        assertEquals("message " + R.string.server + "[]: srv", rec.events.get(rec.events.size() - 1));
-        assertEquals(1, rec.events.stream().filter(e -> e.startsWith("message")).count());
     }
 
     /** Observer + chat logger that records what the model reported. */

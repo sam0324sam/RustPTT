@@ -115,10 +115,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     public static final String EXTRAS_HALF_DUPLEX = "half_duplex";
     /** RustPTT device role announced on Authenticate: 0 = undeclared, 1 = radio, 2 = phone. */
     public static final String EXTRAS_RUSTPTT_ROLE = "rustptt_role";
-    /** A list of users that should be local muted upon connection. */
-    public static final String EXTRAS_LOCAL_MUTE_HISTORY = "local_mute_history";
-    /** A list of users that should be local ignored upon connection. */
-    public static final String EXTRAS_LOCAL_IGNORE_HISTORY = "local_ignore_history";
     public static final String EXTRAS_ENABLE_PREPROCESSOR = "enable_preprocessor";
     public static final String EXTRAS_ECHO_CANCELLATION_METHOD = "echo_cancellation_method";
 
@@ -133,8 +129,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     private int mRustpttRole;
     private String mClientName;
     private List<String> mAccessTokens;
-    private List<Integer> mLocalMuteHistory;
-    private List<Integer> mLocalIgnoreHistory;
     private AudioHandler.Builder mAudioBuilder;
     private int mTransmitMode;
 
@@ -638,8 +632,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             mConnection.setForceTCP(mForceTcp);
             mConnection.setUseTor(mUseTor);
 
-            mModelHandler = new ModelHandler(this::modelString, Log::w, mCallbacks, this,
-                    mLocalMuteHistory, mLocalIgnoreHistory);
+            mModelHandler = new ModelHandler(this::modelString, Log::w, mCallbacks, this);
             mConnection.addTCPMessageHandlers(mModelHandler);
             mRustpttLink.applyTo(mConnection);
 
@@ -1144,14 +1137,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             mHalfDuplexPref = extras.getBoolean(EXTRAS_HALF_DUPLEX);
             mAudioBuilder.setHalfDuplexEnabled(
                     mTransmitMode == Constants.TRANSMIT_PUSH_TO_TALK && mHalfDuplexPref);
-        }
-        if (extras.containsKey(EXTRAS_LOCAL_MUTE_HISTORY)) {
-            mLocalMuteHistory = extras.getIntegerArrayList(EXTRAS_LOCAL_MUTE_HISTORY);
-            reconnectNeeded = true;
-        }
-        if (extras.containsKey(EXTRAS_LOCAL_IGNORE_HISTORY)) {
-            mLocalIgnoreHistory = extras.getIntegerArrayList(EXTRAS_LOCAL_IGNORE_HISTORY);
-            reconnectNeeded = true;
         }
         if (extras.containsKey(EXTRAS_ENABLE_PREPROCESSOR)) {
             mAudioBuilder.setPreprocessorEnabled(extras.getBoolean(EXTRAS_ENABLE_PREPROCESSOR));

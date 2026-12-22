@@ -53,13 +53,5 @@ public interface IUser {
 
     boolean isRecording();
 
-    boolean isLocalMuted();
-
-    boolean isLocalIgnored();
-
-    void setLocalMuted(boolean muted);
-
-    void setLocalIgnored(boolean ignored);
-
     TalkState getTalkState();
 }

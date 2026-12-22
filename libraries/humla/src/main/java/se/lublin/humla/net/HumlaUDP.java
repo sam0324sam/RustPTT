@@ -184,13 +184,6 @@ public class HumlaUDP implements Runnable {
         mCryptState.syncEngineStats();
     }
 
-    public void setMutedSessions(int[] sessions, int count) {
-        long udpHandle = mNativeUdpHandle;
-        if (udpHandle != 0L) {
-            UdpEngineNative.udpEngineSetMutedSessions(udpHandle, sessions, count);
-        }
-    }
-
     public void sendMessage(@NotNull final byte[] data, final int length) {
         if (!mCryptState.isValid()) {
             Log.w(TAG, "Invalid cryptstate prior to sendMessage call.");

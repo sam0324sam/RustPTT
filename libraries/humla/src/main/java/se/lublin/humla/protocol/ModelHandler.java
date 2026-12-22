@@ -59,23 +59,17 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
     private final DebugLog mLog;
     private final Map<Integer, Channel> mChannels;
     private final Map<Integer, User> mUsers;
-    private final List<Integer> mLocalMuteHistory;
-    private final List<Integer> mLocalIgnoreHistory;
     private final IHumlaObserver mObserver;
     private final HumlaLogger mLogger;
     private ServerSettings mServerSettings;
     private int mPermissions;
     private int mSession;
 
-    public ModelHandler(Strings strings, DebugLog log, IHumlaObserver observer, HumlaLogger logger,
-                        @Nullable List<Integer> localMuteHistory,
-                        @Nullable List<Integer> localIgnoreHistory) {
+    public ModelHandler(Strings strings, DebugLog log, IHumlaObserver observer, HumlaLogger logger) {
         mStrings = strings;
         mLog = log;
         mChannels = new ConcurrentHashMap<>();
         mUsers = new ConcurrentHashMap<>();
-        mLocalMuteHistory = localMuteHistory;
-        mLocalIgnoreHistory = localIgnoreHistory;
         mObserver = observer;
         mLogger = logger;
     }
@@ -258,13 +252,6 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
 
         if(msg.hasUserId()) {
             user.setUserId(msg.getUserId());
-            // Restore local mute and ignore from history
-            if (mLocalMuteHistory != null && mLocalMuteHistory.contains(user.getUserId())) {
-                user.setLocalMuted(true);
-            }
-            if (mLocalIgnoreHistory != null && mLocalIgnoreHistory.contains(user.getUserId())) {
-                user.setLocalIgnored(true);
-            }
         }
 
         if(msg.hasHash()) {
@@ -494,9 +481,6 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
     @Override
     public void messageTextMessage(Mumble.TextMessage msg) {
         User sender = mUsers.get(msg.getActor());
-
-        if(sender != null && sender.isLocalIgnored())
-            return;
 
         List<Channel> channels = new ArrayList<Channel>(msg.getChannelIdCount());
         for(int channelId : msg.getChannelIdList()) channels.add(mChannels.get(channelId));

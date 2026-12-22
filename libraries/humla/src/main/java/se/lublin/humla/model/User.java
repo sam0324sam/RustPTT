@@ -46,9 +46,6 @@ public class User implements IUser, Comparable<User> {
 
     private TalkState mTalkState = TalkState.PASSIVE;
 
-    // Local state
-    private volatile boolean mLocalMuted;
-    private volatile boolean mLocalIgnored;
 
     /** The number of samples normally available from the user. */
     private float mAverageAvailable;
@@ -212,23 +209,6 @@ public class User implements IUser, Comparable<User> {
         this.mRecording = mRecording;
     }
 
-    @Override
-    public boolean isLocalMuted() {
-        return mLocalMuted;
-    }
-
-    public void setLocalMuted(boolean mLocalMuted) {
-        this.mLocalMuted = mLocalMuted;
-    }
-
-    @Override
-    public boolean isLocalIgnored() {
-        return mLocalIgnored;
-    }
-
-    public void setLocalIgnored(boolean localIgnored) {
-        mLocalIgnored = localIgnored;
-    }
 
     @Override
     public TalkState getTalkState() {

@@ -38,7 +38,6 @@ import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.telemetry.TelemetryCodes;
 import se.lublin.mumla.db.AccessTokenStore;
-import se.lublin.mumla.db.UserPrefsStore;
 
 /**
  * Constructs an intent for connection to a MumlaService and executes it.
@@ -49,13 +48,11 @@ public class ServerConnectTask extends AsyncTask<Server, Void, Intent> {
 
     private final Context mAppContext;
     private final AccessTokenStore mTokens;
-    private final UserPrefsStore mUserPrefs;
     private final Settings mSettings;
 
-    public ServerConnectTask(Context context, AccessTokenStore tokens, UserPrefsStore userPrefs) {
+    public ServerConnectTask(Context context, AccessTokenStore tokens) {
         mAppContext = context.getApplicationContext();
         mTokens = tokens;
-        mUserPrefs = userPrefs;
         mSettings = Settings.getInstance(mAppContext);
     }
 
@@ -93,12 +90,6 @@ public class ServerConnectTask extends AsyncTask<Server, Void, Intent> {
         connectIntent.putExtra(HumlaService.EXTRAS_RUSTPTT_ROLE, DeviceRole.current(mAppContext));
         connectIntent.putExtra(HumlaService.EXTRAS_ENABLE_PREPROCESSOR, mSettings.isPreprocessorEnabled());
         connectIntent.putExtra(HumlaService.EXTRAS_ECHO_CANCELLATION_METHOD, mSettings.getEchoCancellationMethod());
-        if (server.isSaved()) {
-            ArrayList<Integer> muteHistory = (ArrayList<Integer>) mUserPrefs.getLocalMutedUsers(server.getId());
-            ArrayList<Integer> ignoreHistory = (ArrayList<Integer>) mUserPrefs.getLocalIgnoredUsers(server.getId());
-            connectIntent.putExtra(HumlaService.EXTRAS_LOCAL_MUTE_HISTORY, muteHistory);
-            connectIntent.putExtra(HumlaService.EXTRAS_LOCAL_IGNORE_HISTORY, ignoreHistory);
-        }
 
         connectIntent.setAction(HumlaService.ACTION_CONNECT);
         return connectIntent;

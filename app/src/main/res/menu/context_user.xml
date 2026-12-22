@@ -19,18 +19,6 @@
 
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
-    <item android:id="@+id/context_local_mute"
-        android:title="@string/user_menu_local_mute"
-        android:icon="@drawable/ic_action_audio_muted"
-        android:checkable="true"
-        app:showAsAction="never"
-        />
-    <item android:id="@+id/context_ignore_messages"
-        android:title="@string/user_menu_ignore_messages"
-        android:icon="@drawable/ic_action_bad"
-        android:checkable="true"
-        app:showAsAction="never"
-        />
     <item android:id="@+id/context_move_user"
         android:title="@string/user_menu_move_to_channel"
         android:icon="@drawable/ic_action_move"

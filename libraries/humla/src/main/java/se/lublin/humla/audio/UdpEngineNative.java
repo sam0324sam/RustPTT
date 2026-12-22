@@ -48,12 +48,6 @@ public final class UdpEngineNative {
         }
     }
 
-    public static void udpEngineSetMutedSessions(long handle, int[] sessions, int count) {
-        if (NativeAudio.isAvailable() && handle != 0L) {
-            NativeAudio.nativeUdpEngineSetMutedSessions(handle, sessions, count);
-        }
-    }
-
     public static boolean udpEngineSend(long handle, byte[] plainData, int len) {
         return NativeAudio.isAvailable() && handle != 0L && plainData != null && len > 0
                 && NativeAudio.nativeUdpEngineSend(handle, plainData, len);

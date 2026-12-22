@@ -71,7 +71,6 @@ public final class NativeAudio {
     static native boolean nativeUdpEngineSetDecryptIv(long handle, byte[] decIv);
     static native boolean nativeUdpEngineGetEncryptIv(long handle, byte[] outEncIv);
     static native void nativeUdpEngineSetRxMixer(long handle, long rxMixerHandle);
-    static native void nativeUdpEngineSetMutedSessions(long handle, int[] sessions, int count);
     static native boolean nativeUdpEngineSend(long handle, byte[] plainData, int len);
     static native int nativeUdpEnginePollEvent(long handle, byte[] outPingBytes, long timeoutMs);
     static native void nativeUdpEngineGetStats(long handle, long[] outStats);

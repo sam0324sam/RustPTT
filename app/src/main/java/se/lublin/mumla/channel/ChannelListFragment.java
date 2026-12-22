@@ -57,9 +57,6 @@ import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.HumlaServiceFragment;
 import se.lublin.mumla.service.SessionGateway;
 import se.lublin.mumla.telemetry.TelemetryCodes;
-import se.lublin.humla.model.Server;
-import se.lublin.mumla.db.UserPrefsStore;
-import se.lublin.mumla.util.AppExecutors;
 
 public class ChannelListFragment extends HumlaServiceFragment implements OnChannelClickListener, OnUserClickListener,
         ChannelListCallbacks, SharedPreferences.OnSharedPreferenceChangeListener {
@@ -371,35 +368,8 @@ public class ChannelListFragment extends HumlaServiceFragment implements OnChann
     public void onUserMore(View anchor, IUser user) {
         IHumlaService service = getService();
         if (service != null) {
-            new UserMenu(getActivity(), user, service, this::onLocalStateChanged).showPopup(anchor);
+            new UserMenu(getActivity(), user, service).showPopup(anchor);
         }
-    }
-
-    @Override
-    public void onLocalStateChanged(final IUser user) {
-        if (mChannelListAdapter != null) {
-            mChannelListAdapter.notifyDataSetChanged();
-        }
-        IHumlaService service = getService();
-        if (service == null || user == null || mDatabaseProvider == null) {
-            return;
-        }
-        final Server server = service.getTargetServer();
-        if (server == null || !LocalUserStateSaver.shouldSave(server.isSaved(), user.getUserId())) {
-            return;
-        }
-        final UserPrefsStore userPrefs = mDatabaseProvider.getDatabase();
-        final long serverId = server.getId();
-        final int userId = user.getUserId();
-        final boolean localMuted = user.isLocalMuted();
-        final boolean localIgnored = user.isLocalIgnored();
-        AppExecutors.io().execute(() -> {
-            try {
-                LocalUserStateSaver.save(userPrefs, serverId, userId, localMuted, localIgnored);
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to persist local mute/ignore state", e);
-            }
-        });
     }
 
     /**

@@ -15,7 +15,4 @@ public interface ChannelListCallbacks {
 
     /** The more button (or a long press) of a user row. */
     void onUserMore(View anchor, IUser user);
-
-    /** A user's local mute or ignore changed: redraw and remember it. */
-    void onLocalStateChanged(IUser user);
 }

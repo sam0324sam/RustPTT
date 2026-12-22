@@ -3,16 +3,16 @@
 //! `OcbAes128Cipher`, parses Mumble Varint headers, and pushes Opus voice frames straight
 //! into `RxMixerEngine` without touching the Java heap or main thread.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::{ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass, JIntArray, JLongArray, JString};
+use jni::objects::{JByteArray, JClass, JLongArray, JString};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong};
 use mumla_audio::parse_mumble_varint;
 use ocb_aes128_rs::ocb::{AES_BLOCK_SIZE, OcbAes128Cipher};
@@ -236,7 +236,6 @@ struct UdpEngineShared {
     socket: UdpSocket,
     rx_mixer_handle: AtomicI64,
     crypt: Mutex<CryptStateInner>,
-    muted_sessions: RwLock<HashSet<i32>>,
     events: Mutex<VecDeque<UdpEvent>>,
     event_cv: Condvar,
     rx_decrypt_errors: AtomicU64,
@@ -318,30 +317,22 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
                                     parse_mumble_varint(&plain_buf[1 + u1..plain_len])
                             {
                                 let session = session_i64 as i32;
-                                let muted = shared
-                                    .muted_sessions
-                                    .read()
-                                    .map(|s| s.contains(&session))
-                                    .unwrap_or(false);
-                                if !muted {
-                                    let payload_start = 1 + u1 + u2;
-                                    if payload_start < plain_len {
-                                        let rx_handle =
-                                            shared.rx_mixer_handle.load(Ordering::Acquire);
-                                        if rx_handle > 0 {
-                                            let elapsed_ms =
-                                                shared.start_instant.elapsed().as_millis() as u64;
-                                            shared
-                                                .last_voice_rx_ms
-                                                .store(elapsed_ms, Ordering::Relaxed);
-                                            push_rx_mixer_packet(
-                                                rx_handle,
-                                                session,
-                                                flags,
-                                                seq_i64 as i32,
-                                                &plain_buf[payload_start..plain_len],
-                                            );
-                                        }
+                                let payload_start = 1 + u1 + u2;
+                                if payload_start < plain_len {
+                                    let rx_handle = shared.rx_mixer_handle.load(Ordering::Acquire);
+                                    if rx_handle > 0 {
+                                        let elapsed_ms =
+                                            shared.start_instant.elapsed().as_millis() as u64;
+                                        shared
+                                            .last_voice_rx_ms
+                                            .store(elapsed_ms, Ordering::Relaxed);
+                                        push_rx_mixer_packet(
+                                            rx_handle,
+                                            session,
+                                            flags,
+                                            seq_i64 as i32,
+                                            &plain_buf[payload_start..plain_len],
+                                        );
                                     }
                                 }
                             }
@@ -423,7 +414,6 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineCon
             socket,
             rx_mixer_handle: AtomicI64::new(rx_mixer_handle),
             crypt: Mutex::new(CryptStateInner::new()),
-            muted_sessions: RwLock::new(HashSet::new()),
             events: Mutex::new(VecDeque::with_capacity(8)),
             event_cv: Condvar::new(),
             rx_decrypt_errors: AtomicU64::new(0),
@@ -579,40 +569,6 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSet
             shared
                 .rx_mixer_handle
                 .store(rx_mixer_handle, Ordering::Release);
-        });
-    }));
-}
-
-// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeUdpEngineSetMutedSessions`; nothing else defines it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeUdpEngineSetMutedSessions<
-    'local,
->(
-    env: JNIEnv<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    sessions: JIntArray<'local>,
-    count: jint,
-) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Ok(cnt) = usize::try_from(count) else {
-            return;
-        };
-        let mut buf = vec![0i32; cnt];
-        if cnt > 0
-            && !sessions.is_null()
-            && env.get_int_array_region(&sessions, 0, &mut buf).is_err()
-        {
-            let _ = env.exception_clear();
-            return;
-        }
-        with_udp_shared(handle, |shared| {
-            if let Ok(mut set) = shared.muted_sessions.write() {
-                set.clear();
-                for s in buf {
-                    set.insert(s);
-                }
-            }
         });
     }));
 }

@@ -389,68 +389,6 @@ public class MumlaSQLiteDatabase extends SQLiteOpenHelper implements MumlaDataba
     }
 
     @Override
-    public List<Integer> getLocalMutedUsers(long serverId) {
-        List<Integer> users = new ArrayList<>();
-        try (Cursor cursor = getReadableDatabase().query(
-                TABLE_LOCAL_MUTE,
-                new String[]{LOCAL_MUTE_USER},
-                LOCAL_MUTE_SERVER + "=?",
-                new String[]{String.valueOf(serverId)},
-                null, null, null)) {
-            while (cursor.moveToNext()) {
-                users.add(cursor.getInt(0));
-            }
-        }
-        return users;
-    }
-
-    @Override
-    public void addLocalMutedUser(long serverId, int userId) {
-        ContentValues values = new ContentValues();
-        values.put(LOCAL_MUTE_SERVER, serverId);
-        values.put(LOCAL_MUTE_USER, userId);
-        getWritableDatabase().insertWithOnConflict(TABLE_LOCAL_MUTE, null, values, SQLiteDatabase.CONFLICT_IGNORE);
-    }
-
-    @Override
-    public void removeLocalMutedUser(long serverId, int userId) {
-        getWritableDatabase().delete(TABLE_LOCAL_MUTE,
-                LOCAL_MUTE_SERVER + "=? AND " + LOCAL_MUTE_USER + "=?",
-                new String[]{String.valueOf(serverId), String.valueOf(userId)});
-    }
-
-    @Override
-    public List<Integer> getLocalIgnoredUsers(long serverId) {
-        List<Integer> users = new ArrayList<>();
-        try (Cursor cursor = getReadableDatabase().query(
-                TABLE_LOCAL_IGNORE,
-                new String[]{LOCAL_IGNORE_USER},
-                LOCAL_IGNORE_SERVER + "=?",
-                new String[]{String.valueOf(serverId)},
-                null, null, null)) {
-            while (cursor.moveToNext()) {
-                users.add(cursor.getInt(0));
-            }
-        }
-        return users;
-    }
-
-    @Override
-    public void addLocalIgnoredUser(long serverId, int userId) {
-        ContentValues values = new ContentValues();
-        values.put(LOCAL_IGNORE_SERVER, serverId);
-        values.put(LOCAL_IGNORE_USER, userId);
-        getWritableDatabase().insertWithOnConflict(TABLE_LOCAL_IGNORE, null, values, SQLiteDatabase.CONFLICT_IGNORE);
-    }
-
-    @Override
-    public void removeLocalIgnoredUser(long serverId, int userId) {
-        getWritableDatabase().delete(TABLE_LOCAL_IGNORE,
-                LOCAL_IGNORE_SERVER + "=? AND " + LOCAL_IGNORE_USER + "=?",
-                new String[]{String.valueOf(serverId), String.valueOf(userId)});
-    }
-
-    @Override
     public boolean isCommentSeen(String hash, byte[] commentHash) {
         if (hash == null || commentHash == null) {
             return false;

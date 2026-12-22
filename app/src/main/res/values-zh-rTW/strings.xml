@@ -9,7 +9,6 @@
     <string name="user_menu_mute">靜音 (發話)</string>
     <string name="user_menu_move">移動</string>
     <string name="perm_denied">權限被拒絕。</string>
-    <string name="user_menu_ignore_messages">忽略訊息</string>
     <string name="user_menu_move_to_channel">移動到頻道…</string>
     <string name="move_user_title">將 %1$s 移到</string>
     <string name="user_menu_register">註冊</string>
@@ -167,7 +166,6 @@
     <string name="mute">靜音 (發話)</string>
     <string name="deafen">靜音 (收話)</string>
     <string name="control_channel">控制頻道</string>
-    <string name="user_menu_local_mute">僅在自己這端靜音</string>
     <string name="user_menu_priority_speaker">優先發話</string>
     <string name="user_menu_deafen">靜音 (收話)</string>
     <string name="user_menu_ban">加入黑名單</string>
