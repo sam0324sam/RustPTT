@@ -144,7 +144,8 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
     private volatile HumlaException mError;
     private final AtomicBoolean mExceptionHandled = new AtomicBoolean(false);
     private volatile long mStartTimestamp; // Time that the connection was initiated in nanoseconds
-    private final CryptState mCryptState = new CryptState();
+    /** The one owner of this connection's OCB key, nonces and counters. */
+    private final CryptSession mCryptState = new CryptSession();
 
     // Ping watchdog
     private volatile boolean mAwaitingTcpPong = false;
@@ -288,7 +289,7 @@ public class HumlaConnection implements HumlaTCP.TCPConnectionListener, HumlaUDP
         @Override
         public void messageCryptSetup(Mumble.CryptSetup msg) {
             try {
-                byte[] reply = CryptSetupHandler.apply(mCryptState, mUDP,
+                byte[] reply = mCryptState.applyCryptSetup(mUDP != null,
                         msg.hasKey() ? msg.getKey().toByteArray() : null,
                         msg.hasClientNonce() ? msg.getClientNonce().toByteArray() : null,
                         msg.hasServerNonce() ? msg.getServerNonce().toByteArray() : null);

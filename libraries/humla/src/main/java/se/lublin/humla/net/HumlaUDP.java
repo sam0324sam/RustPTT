@@ -43,14 +43,14 @@ import se.lublin.humla.audio.UdpEngineNative;
  * UDP connection with native Rust UdpSocket + OCB-AES128 RX/TX fast path and zero-GC Java fallback.
  * Class to maintain and receive packets from the UDP connection to a Mumble server.
  */
-public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
+public class HumlaUDP implements Runnable {
     private static final String TAG = HumlaUDP.class.getName();
 
     private static final int BUFFER_SIZE = 2048;
     private static final int SEND_QUEUE_CAPACITY = 32;
     private static final int MAX_CONSECUTIVE_SEND_ERRORS = 3;
 
-    private final CryptState mCryptState;
+    private final CryptSession mCryptState;
 
     private volatile DatagramSocket mUDPSocket;
     private final UDPConnectionListener mListener;
@@ -78,11 +78,11 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
 
     /**
      * Sets up a new UDP connection context.
-     * @param cryptState Cryptographic state provider.
+     * @param cryptState The connection's crypt owner; this socket links its native engine to it.
      * @param listener Callback target. Messages will be posted on the callback handler given.
      * @param callbackHandler Handler to post listener invocations on.
      */
-    public HumlaUDP(@NotNull CryptState cryptState, @NotNull UDPConnectionListener listener,
+    public HumlaUDP(@NotNull CryptSession cryptState, @NotNull UDPConnectionListener listener,
                     @NotNull Handler callbackHandler) {
         mCryptState = cryptState;
         mListener = listener;
@@ -134,10 +134,12 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
                 long nativeHandle = UdpEngineNative.udpEngineConnect(mHost, mPort, mNativeRxMixerHandle);
                 if (nativeHandle != 0L) {
                     mNativeUdpHandle = nativeHandle;
-                    syncCryptStateKeys();
+                    mCryptState.attachEngine(nativeHandle);
+                    mCryptState.syncKeysToEngine();
                     if (mStopping) {
                         UdpEngineNative.udpEngineDisconnect(nativeHandle);
                         mNativeUdpHandle = 0L;
+                        mCryptState.detachEngine();
                         return;
                     }
                     mConnected = true;
@@ -231,6 +233,7 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
             long nativeHandle = mNativeUdpHandle;
             if (nativeHandle != 0L) {
                 mNativeUdpHandle = 0L;
+                mCryptState.detachEngine();
                 UdpEngineNative.udpEngineDisconnect(nativeHandle);
             }
         }
@@ -271,57 +274,9 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
         }
     }
 
-    @Override
-    public boolean hasNativeEngine() {
-        return mNativeUdpHandle != 0L;
-    }
-
-    /**
-     * Pushes the Java TX IV into the native engine. SAFETY: this is only safe because UDP is never
-     * restarted within one TCP connection (see {@link UdpStartGuard}); once Rust encrypts, the Java
-     * TX IV is stale, and reusing it under the same key would be OCB2 nonce reuse.
-     */
-    public void syncCryptStateKeys() {
-        long udpHandle = mNativeUdpHandle;
-        if (udpHandle != 0L && mCryptState.isValid()) {
-            UdpEngineNative.udpEngineSetCryptKeys(
-                    udpHandle,
-                    mCryptState.getRawKeyCopy(),
-                    mCryptState.getEncryptIV(),
-                    mCryptState.getDecryptIV());
-        }
-    }
-
-    @Override
-    public boolean setNativeDecryptIv(byte[] div) {
-        long udpHandle = mNativeUdpHandle;
-        return udpHandle != 0L && UdpEngineNative.udpEngineSetDecryptIv(udpHandle, div);
-    }
-
-    @Override
-    @Nullable
-    public byte[] getNativeEncryptIv() {
-        long udpHandle = mNativeUdpHandle;
-        if (udpHandle == 0L) {
-            return null;
-        }
-        byte[] encIv = new byte[CryptState.AES_BLOCK_SIZE];
-        return UdpEngineNative.udpEngineGetEncryptIv(udpHandle, encIv) ? encIv : null;
-    }
-
+    /** Copies the native engine's RX counters into the connection's crypt statistics. */
     public void syncNativeCryptStats() {
-        long udpHandle = mNativeUdpHandle;
-        if (udpHandle == 0L) {
-            return;
-        }
-        synchronized (mNativeStatsScratch) {
-            UdpEngineNative.udpEngineGetStats(udpHandle, mNativeStatsScratch);
-            mCryptState.setNativeRxStats(
-                    mNativeStatsScratch[0],
-                    mNativeStatsScratch[1],
-                    mNativeStatsScratch[2],
-                    mNativeStatsScratch[3]);
-        }
+        mCryptState.syncEngineStats();
     }
 
     public void setMutedSessions(int[] sessions, int count) {
@@ -394,6 +349,7 @@ public class HumlaUDP implements Runnable, CryptSetupHandler.NativeCrypt {
         long udpHandle = mNativeUdpHandle;
         if (udpHandle != 0L) {
             mNativeUdpHandle = 0L;
+            mCryptState.detachEngine();
             UdpEngineNative.udpEngineDisconnect(udpHandle);
         }
         DatagramSocket socket = mUDPSocket;
