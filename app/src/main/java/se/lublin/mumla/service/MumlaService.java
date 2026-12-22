@@ -35,6 +35,7 @@ import android.util.Log;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.StringRes;
 import androidx.core.content.ContextCompat;
 import androidx.preference.PreferenceManager;
 
@@ -266,7 +267,7 @@ public class MumlaService extends HumlaService implements
                 onTalkKeyUp();
                 playTotWarningTone();
                 triggerBusyLed();
-                showFloorBusyToast("發話超時 (60s) 強制切斷");
+                showFloorBusyToast(R.string.ptt_toast_tot_cutoff);
             }
         }
     };
@@ -502,7 +503,7 @@ public class MumlaService extends HumlaService implements
                                     mPttSoundManager.playBusyTone();
                                 }
                                 triggerBusyLed();
-                                showFloorBusyToast("搶MIC失敗，頻道已被佔用");
+                                showFloorBusyToast(R.string.ptt_toast_floor_lost);
                             } else {
                                 updateHardwareLed(false);
                             }
@@ -1068,7 +1069,7 @@ public class MumlaService extends HumlaService implements
         return mErrorShown;
     }
 
-    private void showFloorBusyToast(final String message) {
+    private void showFloorBusyToast(@StringRes final int message) {
         long now = SystemClock.elapsedRealtime();
         if (now - mLastBusyToastTime > 1500) {
             mLastBusyToastTime = now;
@@ -1315,7 +1316,7 @@ public class MumlaService extends HumlaService implements
             if (mPttSoundManager != null) {
                 mPttSoundManager.playServerDownTone();
             }
-            showFloorBusyToast("未連線至對講伺服器");
+            showFloorBusyToast(R.string.ptt_toast_not_connected);
             reconnectNow();
             return;
         }
@@ -1329,7 +1330,7 @@ public class MumlaService extends HumlaService implements
                 mPttSoundManager.playBusyTone();
             }
             triggerBusyLed();
-            showFloorBusyToast("頻道佔線中");
+            showFloorBusyToast(R.string.ptt_toast_floor_busy);
             return;
         }
 
@@ -1371,7 +1372,7 @@ public class MumlaService extends HumlaService implements
             mPttSoundManager.stopAllActiveTones();
             mPttSoundManager.playServerDownTone();
         }
-        showFloorBusyToast("對講伺服器無回應，重新連線中");
+        showFloorBusyToast(R.string.ptt_toast_server_down);
         reconnectNow();
     }
 
@@ -1470,7 +1471,7 @@ public class MumlaService extends HumlaService implements
             if (mPttSoundManager != null) {
                 mPttSoundManager.playServerDownTone();
             }
-            showFloorBusyToast("麥克風無法啟動");
+            showFloorBusyToast(R.string.ptt_toast_mic_failed);
         });
     }
 

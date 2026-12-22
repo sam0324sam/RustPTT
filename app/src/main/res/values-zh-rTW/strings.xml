@@ -259,4 +259,10 @@
     <string name="update_download_label">下載新版</string>
     <string name="update_download_label_version">下載新版 (%1$s)</string>
     <string name="update_installer_failed">無法開啟安裝器: %1$s</string>
+    <string name="ptt_toast_tot_cutoff">發話超時 (60s) 強制切斷</string>
+    <string name="ptt_toast_floor_lost">搶MIC失敗，頻道已被佔用</string>
+    <string name="ptt_toast_not_connected">未連線至對講伺服器</string>
+    <string name="ptt_toast_floor_busy">頻道佔線中</string>
+    <string name="ptt_toast_server_down">對講伺服器無回應，重新連線中</string>
+    <string name="ptt_toast_mic_failed">麥克風無法啟動</string>
 </resources>
