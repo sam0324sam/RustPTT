@@ -34,7 +34,6 @@ import se.lublin.humla.exception.AudioInitializationException;
 import se.lublin.humla.exception.NativeAudioException;
 import se.lublin.humla.model.TalkState;
 import se.lublin.humla.model.User;
-import se.lublin.humla.net.HumlaUDPMessageType;
 import se.lublin.humla.protocol.AudioHandler;
 
 /**
@@ -64,7 +63,6 @@ public class AudioOutput implements Runnable {
     private final AtomicLong mJitterMissingFrames = new AtomicLong(0);
     private final AtomicLong mOpusDecodeAvgUs = new AtomicLong(0);
     private int mLastObservedTrackUnderruns = 0;
-    private final long[] mHeaderMetaScratch = new long[3];
     private volatile long mNativeRxHandle = 0L;
     private volatile long mNativeAaudioHandle = 0L;
     private volatile int mNativeSpeakingCount = 0;
@@ -773,35 +771,6 @@ public class AudioOutput implements Runnable {
     public int playNativeMop1(byte[] packedClips, float gain) {
         long handle = mNativeRxHandle;
         return handle != 0L ? RxEngineNative.rxMixerPlayMop1(handle, packedClips, gain) : 0;
-    }
-
-    public void queueVoiceData(byte[] data, HumlaUDPMessageType messageType) {
-        queueVoiceData(data, data != null ? data.length : 0, messageType);
-    }
-
-    public void queueVoiceData(byte[] data, int length, HumlaUDPMessageType messageType) {
-        if (!mRunning || data == null || length < 2 || length > data.length) {
-            return;
-        }
-
-        mLastVoicePacketTime = android.os.SystemClock.elapsedRealtime();
-
-        byte msgFlags = (byte) (data[0] & 0x1f);
-        if (RxEngineNative.parseUdpVoiceHeader(data, length, mHeaderMetaScratch)) {
-            int session = (int) mHeaderMetaScratch[0];
-            int seq = (int) mHeaderMetaScratch[1];
-            int payloadOffset = (int) mHeaderMetaScratch[2];
-            User user = mListener.getUser(session);
-            if (user == null) {
-                return;
-            }
-            long rxHandle = mNativeRxHandle;
-            if (rxHandle != 0L && messageType == HumlaUDPMessageType.UDPVoiceOpus) {
-                RxEngineNative.rxMixerPushPacket(
-                        rxHandle, session, msgFlags, seq, data, payloadOffset, length - payloadOffset);
-            }
-        }
-        // Anything else (non-Opus, or a header the native parser rejects) has no RX path: dropped.
     }
 
     public boolean hasActiveSpeech() {

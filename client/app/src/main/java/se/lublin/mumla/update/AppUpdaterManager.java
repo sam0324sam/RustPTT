@@ -154,7 +154,7 @@ public final class AppUpdaterManager {
         OTA_EXECUTOR.execute(() -> client(appCtx).download(info));
     }
 
-    /** A RustpttOta message from the server; called on the main thread (HumlaTCP posts non-voice messages to the main looper). */
+    /** A RustpttOta message from the server; called on the main thread (HumlaConnection posts server messages to the main looper). */
     public static void onOtaMessage(@NonNull Mumble.RustpttOta msg) {
         OTA_EXECUTOR.execute(() -> {
             if (sClient != null) {

@@ -17,15 +17,13 @@
 
 package se.lublin.humla.util;
 
-import se.lublin.humla.net.HumlaUDPMessageType;
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.humla.protocol.HumlaTCPMessageListener;
-import se.lublin.humla.protocol.HumlaUDPMessageListener;
 
 /**
  * Created by andrew on 23/04/14.
  */
-public class HumlaNetworkListener implements HumlaTCPMessageListener, HumlaUDPMessageListener {
+public class HumlaNetworkListener implements HumlaTCPMessageListener {
     @Override
     public void messageAuthenticate(Mumble.Authenticate msg) {
 
@@ -181,13 +179,4 @@ public class HumlaNetworkListener implements HumlaTCPMessageListener, HumlaUDPMe
 
     }
 
-    @Override
-    public void messageUDPPing(byte[] data) {
-
-    }
-
-    @Override
-    public void messageVoiceData(byte[] data, HumlaUDPMessageType messageType) {
-
-    }
 }

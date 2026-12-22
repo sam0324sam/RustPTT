@@ -15,8 +15,8 @@ import se.lublin.humla.exception.NativeAudioException;
 /**
  * The JNI binding of {@code libmumla_native.so}: the Rust exports bind to these declarations by
  * name ({@code Java_se_lublin_humla_audio_NativeAudio_native*}), so they stay here. Only the
- * facades call them: {@link CodecNative}, {@link TxEngineNative}, {@link RxEngineNative},
- * {@link HardwareLedNative} and {@link UdpEngineNative}.
+ * facades call them: {@link CodecNative}, {@link TxEngineNative}, {@link RxEngineNative} and
+ * {@link HardwareLedNative}.
  */
 public final class NativeAudio {
     private NativeAudio() {
@@ -56,7 +56,6 @@ public final class NativeAudio {
     static native long nativeRxMixerCreate(int requestedSamples);
     static native void nativeRxMixerPushPacket(long handle, int session, int flags, int seq,
                                                        byte[] payload, int offset, int len);
-    static native boolean nativeRxMixerPushRawVoicePacket(long handle, byte[] rawVoice, int len);
     static native int nativeRxMixerMixFrame(long handle, short[] outPcm, int requestedSamples,
                                                     int[] outTalkEvents, long[] outStats);
     static native boolean nativeRxMixerWaitForAudio(long handle, long timeoutMs);
@@ -68,17 +67,6 @@ public final class NativeAudio {
     static native boolean nativeRxMixerEndSessionOnIdle(long handle, int session);
     static native void nativeRxMixerClear(long handle);
     static native void nativeRxMixerDestroy(long handle);
-
-    static native long nativeUdpEngineConnect(String host, int port, long rxMixerHandle);
-    static native boolean nativeUdpEngineSetCryptKeys(long handle, byte[] key, byte[] encIv, byte[] decIv);
-    static native boolean nativeUdpEngineSetDecryptIv(long handle, byte[] decIv);
-    static native boolean nativeUdpEngineGetEncryptIv(long handle, byte[] outEncIv);
-    static native void nativeUdpEngineSetRxMixer(long handle, long rxMixerHandle);
-    static native boolean nativeUdpEngineSend(long handle, byte[] plainData, int len);
-    static native int nativeUdpEnginePollEvent(long handle, byte[] outPingBytes, long timeoutMs);
-    static native void nativeUdpEngineGetStats(long handle, long[] outStats);
-    static native long nativeUdpEngineLastRxAgeMs(long handle);
-    static native void nativeUdpEngineDisconnect(long handle);
 
     static native long nativeAaudioOutputCreate(long rxHandle, int usage);
     static native boolean nativeAaudioOutputStart(long handle);

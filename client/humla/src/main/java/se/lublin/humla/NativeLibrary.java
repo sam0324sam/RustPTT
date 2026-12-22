@@ -11,7 +11,7 @@ package se.lublin.humla;
 
 /**
  * Loads {@code libmumla_native.so} once, the single Rust library behind the audio and crypto
- * bindings ({@link se.lublin.humla.audio.NativeAudio}, {@link se.lublin.humla.net.OcbAes128Native}).
+ * bindings ({@link se.lublin.humla.audio.NativeAudio}, {@link se.lublin.humla.net.LinkNative}).
  * Reports {@link #isLoaded()} as {@code false} where it cannot load (e.g. host unit tests without
  * a built library), so each binding can degrade instead of crashing.
  */

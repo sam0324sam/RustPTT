@@ -82,8 +82,6 @@ public class Settings {
     public static final String PREF_DEFAULT_USERNAME = "defaultUsername";
     public static final String DEFAULT_DEFAULT_USERNAME = "Mumla_User"; // funny var name
 
-    public static final String PREF_USE_TOR = "useTor";
-    public static final Boolean DEFAULT_USE_TOR = false;
 
     public static final String PREF_FRAMES_PER_PACKET = "audio_per_packet";
     public static final String DEFAULT_FRAMES_PER_PACKET = "2";
@@ -161,7 +159,7 @@ public class Settings {
             "hotCorner", "useTts", "shortTtsMessages", "disableOpus", "handset_mode",
             "stay_awake", "load_images", "peer_wifi_location_fallback",
             "input_quality", "chatNotify", "autoReconnect", "theme", "lowResClarityMode",
-            "forceTcp", "half_duplex", "preprocessor_enabled", "echo_cancellation_method",
+            "forceTcp", "useTor", "half_duplex", "preprocessor_enabled", "echo_cancellation_method",
             "audioInputMethod",
             "lastServerId", "userDisconnected", "background_location_asked", "cached_log_username"};
 
@@ -256,20 +254,12 @@ public class Settings {
         return true;
     }
 
-    public boolean isTcpForced() {
-        return false;
-    }
-
     /**
      * Cellular power-save standby: voice tunnels over TCP and the keepalive ping drops from 25s to 120s.
      * Requires the server inactivity timeout >= 250s (the server defaults to timeout=900).
      */
     public boolean isCellularTcpStandbyEnabled() {
         return true;
-    }
-
-    public boolean isTorEnabled() {
-        return preferences.getBoolean(PREF_USE_TOR, DEFAULT_USE_TOR);
     }
 
     public int getFramesPerPacket() {

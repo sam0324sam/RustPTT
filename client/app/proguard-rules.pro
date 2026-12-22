@@ -17,10 +17,6 @@
 -keep class se.lublin.humla.protobuf.** { *; }
 -keep class com.google.protobuf.** { *; }
 
-# 3. MiniDNS (SRV DNS resolution)
--keep class org.minidns.** { *; }
--dontwarn org.minidns.**
-
 # 5. Android Fragments, Preferences, Parcelables, Views, Services, Receivers
 -keep public class * extends androidx.fragment.app.Fragment { public <init>(); }
 -keep public class * extends androidx.preference.Preference { public <init>(...); }

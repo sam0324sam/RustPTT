@@ -35,7 +35,6 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.util.Log;
 
-import org.minidns.dnsserverlookup.android21.AndroidUsingLinkProperties;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -103,10 +102,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     public static final String EXTRAS_TRANSMIT_MODE = "transmit_mode";
     public static final String EXTRAS_INPUT_RATE = "input_frequency";
     public static final String EXTRAS_INPUT_QUALITY = "input_quality";
-    public static final String EXTRAS_FORCE_TCP = "force_tcp";
     /** Boolean: on cellular, tunnel voice over TCP and ping every 120s (server timeout must be >= 270s). */
     public static final String EXTRAS_CELLULAR_TCP_STANDBY = "cellular_tcp_standby";
-    public static final String EXTRAS_USE_TOR = "use_tor";
     public static final String EXTRAS_CLIENT_NAME = "client_name";
     public static final String EXTRAS_ACCESS_TOKENS = "access_tokens";
     public static final String EXTRAS_AUDIO_SOURCE = "audio_source";
@@ -121,10 +118,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     // Service settings
     private Server mServer;
     private boolean mAutoReconnect;
-    private boolean mForceTcpPref;
-    private boolean mForceTcp;
     private boolean mCellularTcpStandbyPref;
-    private boolean mUseTor;
     private boolean mHalfDuplexPref;
     private int mRustpttRole;
     private String mClientName;
@@ -308,7 +302,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                 public void onAudioEncoded(byte[] data, int length) {
                     final HumlaConnection conn = mConnection;
                     if (conn != null && conn.isSynchronized()) {
-                        conn.sendUDPMessage(data, length, false);
+                        conn.sendVoice(data, length);
                     }
                 }
 
@@ -469,9 +463,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         mActivityInputMode = new ActivityInputMode(0);
         mContinuousInputMode = new ContinuousInputMode();
         mWhisperTargetList = new WhisperTargetList();
-
-        // initialize minidns dns lookup mechanisms
-        AndroidUsingLinkProperties.setup(this);
 
         // Register NetworkCallback to trigger reconnection or rapid network-switch probe on main thread
         try {
@@ -639,8 +630,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             mConnection.setVoiceActivityChecker(
                     () -> mLocalTalking || (mAudioHandler != null && mAudioHandler.isAudioOutputActive()));
             applyTransportKeepalivePolicy(mConnection);
-            mConnection.setForceTCP(mForceTcp);
-            mConnection.setUseTor(mUseTor);
 
             mModelHandler = new ModelHandler(this::modelString, Log::w, mCallbacks, this);
             mConnection.addTCPMessageHandlers(mModelHandler);
@@ -801,7 +790,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                     mConnection.getMaxBandwidth(), mConnection.getCodec(),
                     mVoiceTargetId);
             mConnection.addTCPMessageHandlers(mAudioHandler);
-            mConnection.addUDPMessageHandlers(mAudioHandler);
             mConnection.setNativeRxMixerHandle(mAudioHandler.getOutputNativeRxHandle());
         } catch (AudioException e) {
             e.printStackTrace();
@@ -988,7 +976,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         boolean rebuilt = mAudioHandler != null;
         if (rebuilt) {
             mConnection.removeTCPMessageHandler(mAudioHandler);
-            mConnection.removeUDPMessageHandler(mAudioHandler);
             mAudioHandler.shutdown();
         }
 
@@ -998,7 +985,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                     mConnection.getMaxBandwidth(), mConnection.getCodec(),
                     mVoiceTargetId);
             mConnection.addTCPMessageHandlers(mAudioHandler);
-            mConnection.addUDPMessageHandlers(mAudioHandler);
             mConnection.setNativeRxMixerHandle(mAudioHandler.getOutputNativeRxHandle());
         } catch (NotSynchronizedException e) {
             throw new RuntimeException("Attempted to create audio handler when not synchronized!");
@@ -1092,16 +1078,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         }
         if (extras.containsKey(EXTRAS_INPUT_QUALITY)) {
             mAudioBuilder.setTargetBitrate(extras.getInt(EXTRAS_INPUT_QUALITY));
-        }
-        if (extras.containsKey(EXTRAS_USE_TOR)) {
-            mUseTor = extras.getBoolean(EXTRAS_USE_TOR);
-            mForceTcp = mForceTcpPref || mUseTor;
-            reconnectNeeded = true;
-        }
-        if (extras.containsKey(EXTRAS_FORCE_TCP)) {
-            mForceTcpPref = extras.getBoolean(EXTRAS_FORCE_TCP);
-            mForceTcp = mForceTcpPref || mUseTor;
-            reconnectNeeded = true;
         }
         if (extras.containsKey(EXTRAS_CELLULAR_TCP_STANDBY)) {
             boolean standby = extras.getBoolean(EXTRAS_CELLULAR_TCP_STANDBY);
@@ -1482,7 +1458,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         AudioHandler handler = mAudioHandler;
         int armed = handler != null ? handler.armTransmit(pressNanos) : 0;
         // After arming, so the capture start is not delayed: ping UDP now so its pong can
-        // prove UDP fresh before the first voice packet (see UdpTxPath).
+        // prove UDP fresh before the first voice packet (the TX path rule in rustptt-link).
         HumlaConnection conn = mConnection;
         if (conn != null) {
             conn.onTxPress();

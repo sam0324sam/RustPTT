@@ -39,11 +39,6 @@ public final class RxEngineNative {
         }
     }
 
-    public static boolean rxMixerPushRawVoicePacket(long handle, byte[] rawVoice, int len) {
-        return NativeAudio.isAvailable() && handle != 0L && rawVoice != null && len >= 3
-                && NativeAudio.nativeRxMixerPushRawVoicePacket(handle, rawVoice, len);
-    }
-
     public static int rxMixerMixFrame(long handle, short[] outPcm, int requestedSamples,
                                       int[] outTalkEvents, long[] outStats) {
         if (!NativeAudio.isAvailable() || handle == 0L || outPcm == null) {

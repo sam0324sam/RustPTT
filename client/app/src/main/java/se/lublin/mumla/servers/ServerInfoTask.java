@@ -62,7 +62,7 @@ public class ServerInfoTask extends AsyncTask<Server, Void, ServerInfoResponse> 
             buffer.putInt(0); // Request type
             buffer.putLong(server.getId()); // Identifier
             DatagramPacket requestPacket = new DatagramPacket(buffer.array(), 12,
-                    InetAddress.getByName(server.getSrvHost()), server.getSrvPort());
+                    InetAddress.getByName(server.getHost()), server.getEffectivePort());
 
             // Send packet and wait for response
             socket.setSoTimeout(1000);

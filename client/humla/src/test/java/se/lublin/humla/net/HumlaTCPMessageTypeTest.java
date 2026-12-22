@@ -31,7 +31,7 @@ public class HumlaTCPMessageTypeTest {
     public void unknownIdsAreNull() {
         assertNull(HumlaTCPMessageType.fromWireId(26));
         assertNull(HumlaTCPMessageType.fromWireId(99));
-        // HumlaTCP logs an unknown wire id ("Got unsupported messageType") and reads on: that is
+        // an unknown wire id is skipped and the connection reads on: that is
         // how 88f5a999 clients skip RustpttFloor (103), and how this client skips newer types.
         assertNull(HumlaTCPMessageType.fromWireId(104));
         assertNull(HumlaTCPMessageType.fromWireId(-1));

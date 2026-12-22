@@ -842,9 +842,6 @@ public class MumlaService extends HumlaService implements
             case Settings.PREF_FRAMES_PER_PACKET:
                 changedExtras.putInt(EXTRAS_FRAMES_PER_PACKET, mSettings.getFramesPerPacket());
                 break;
-            case Settings.PREF_USE_TOR:
-                requiresReconnect = true;
-                break;
             default:
                 break;
         }

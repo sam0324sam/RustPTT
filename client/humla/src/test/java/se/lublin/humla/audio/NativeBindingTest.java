@@ -15,8 +15,6 @@ import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import se.lublin.humla.net.OcbAes128Native;
-
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -31,7 +29,7 @@ public class NativeBindingTest {
     private static final Pattern EXPORT = Pattern.compile("\\bfn\\s+(Java_se_lublin_[A-Za-z0-9_]+)\\s*[<(]");
     private static final Class<?>[] FACADES = {
             CodecNative.class, TxEngineNative.class, RxEngineNative.class,
-            HardwareLedNative.class, UdpEngineNative.class,
+            HardwareLedNative.class,
     };
 
     @Test
@@ -40,8 +38,13 @@ public class NativeBindingTest {
     }
 
     @Test
-    public void everyOcbNativeMethodHasARustExport() throws IOException {
-        assertBound(OcbAes128Native.class);
+    public void everyLinkNativeMethodHasARustExport() throws IOException, ClassNotFoundException {
+        assertBound(Class.forName("se.lublin.humla.net.LinkNative"));
+    }
+
+    @Test
+    public void everyProbeNativeMethodHasARustExport() throws IOException, ClassNotFoundException {
+        assertBound(Class.forName("se.lublin.humla.net.ProbeNative"));
     }
 
     @Test
