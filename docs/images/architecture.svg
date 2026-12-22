@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="660" viewBox="0 0 1200 660" font-family="'Noto Sans TC','PingFang TC','Microsoft JhengHei','Segoe UI',Helvetica,Arial,sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b45309"/>
+    </marker>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.10"/>
+    </filter>
+  </defs>
+
+  <!-- canvas: solid background so the picture reads on GitHub light and dark themes -->
+  <rect x="0" y="0" width="1200" height="660" rx="16" fill="#f8fafc"/>
+
+  <!-- ============ Client ============ -->
+  <rect x="40" y="36" width="410" height="420" rx="14" fill="#eff6ff" stroke="#3b82f6" stroke-width="2" filter="url(#shadow)"/>
+  <text x="245" y="74" text-anchor="middle" font-size="22" font-weight="700" fill="#1e3a8a">RustPTT App</text>
+  <text x="245" y="100" text-anchor="middle" font-size="15" fill="#3b5bab">對講機／手機（Android）· client/</text>
+
+  <g>
+    <rect x="64" y="120" width="362" height="92" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.5"/>
+    <text x="84" y="152" font-size="18" font-weight="700" fill="#1e293b" font-family="Consolas,'SF Mono',Menlo,monospace">app</text>
+    <rect x="356" y="136" width="54" height="22" rx="11" fill="#fde68a"/>
+    <text x="383" y="152" text-anchor="middle" font-size="13" font-weight="700" fill="#78350f">Java</text>
+    <text x="84" y="186" font-size="15" fill="#475569">介面、PTT 按鍵、鎖定、地圖</text>
+  </g>
+  <g>
+    <rect x="64" y="226" width="362" height="92" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.5"/>
+    <text x="84" y="258" font-size="18" font-weight="700" fill="#1e293b" font-family="Consolas,'SF Mono',Menlo,monospace">humla</text>
+    <rect x="356" y="242" width="54" height="22" rx="11" fill="#fde68a"/>
+    <text x="383" y="258" text-anchor="middle" font-size="13" font-weight="700" fill="#78350f">Java</text>
+    <text x="84" y="292" font-size="15" fill="#475569">連線、協定、音訊流程</text>
+  </g>
+  <g>
+    <rect x="64" y="332" width="362" height="100" rx="10" fill="#ffffff" stroke="#93c5fd" stroke-width="1.5"/>
+    <text x="84" y="364" font-size="18" font-weight="700" fill="#1e293b" font-family="Consolas,'SF Mono',Menlo,monospace">libmumla_native.so</text>
+    <rect x="356" y="348" width="54" height="22" rx="11" fill="#fdba74"/>
+    <text x="383" y="364" text-anchor="middle" font-size="13" font-weight="700" fill="#7c2d12">Rust</text>
+    <text x="84" y="396" font-size="15" fill="#475569">加密、Opus 編解碼、混音、抖動緩衝</text>
+    <text x="84" y="418" font-size="15" fill="#475569">UDP 收發、提示音、LED · 零 GC</text>
+  </g>
+
+  <!-- ============ Server ============ -->
+  <rect x="750" y="36" width="410" height="420" rx="14" fill="#ecfdf5" stroke="#10b981" stroke-width="2" filter="url(#shadow)"/>
+  <text x="955" y="74" text-anchor="middle" font-size="22" font-weight="700" fill="#065f46">RustPTT-Server</text>
+  <text x="955" y="100" text-anchor="middle" font-size="15" fill="#2f7a5c">Rust 單一執行檔，免資料庫 · server/</text>
+
+  <g>
+    <rect x="774" y="120" width="362" height="92" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.5"/>
+    <text x="794" y="152" font-size="18" font-weight="700" fill="#1e293b">控制</text>
+    <text x="794" y="186" font-size="15" fill="#475569">登入、頻道、發話權仲裁</text>
+  </g>
+  <g>
+    <rect x="774" y="226" width="362" height="92" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.5"/>
+    <text x="794" y="258" font-size="18" font-weight="700" fill="#1e293b">語音</text>
+    <text x="794" y="292" font-size="15" fill="#475569">轉發 + DPDFNet AI 降噪</text>
+  </g>
+  <g>
+    <rect x="774" y="332" width="362" height="100" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.5"/>
+    <text x="794" y="364" font-size="18" font-weight="700" fill="#1e293b">維運</text>
+    <text x="794" y="396" font-size="15" fill="#475569">定位、OTA 更新、日誌</text>
+    <text x="794" y="418" font-size="15" fill="#475569">systemd watchdog，當掉數秒內重啟</text>
+  </g>
+
+  <!-- ============ Links ============ -->
+  <!-- control channel -->
+  <line x1="460" y1="166" x2="740" y2="166" stroke="#475569" stroke-width="2.5" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="600" y="150" text-anchor="middle" font-size="16" font-weight="700" fill="#1e293b">控制訊息</text>
+  <text x="600" y="192" text-anchor="middle" font-size="14" fill="#64748b">TLS · TCP 64738</text>
+
+  <!-- voice channel -->
+  <line x1="460" y1="300" x2="740" y2="300" stroke="#475569" stroke-width="2.5" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="600" y="284" text-anchor="middle" font-size="16" font-weight="700" fill="#1e293b">語音</text>
+  <text x="600" y="326" text-anchor="middle" font-size="14" fill="#64748b">OCB2-AES128 · UDP 64738</text>
+  <text x="600" y="348" text-anchor="middle" font-size="13" fill="#94a3b8">UDP 不通時改走 TCP</text>
+
+  <!-- ============ Shared ============ -->
+  <line x1="245" y1="530" x2="245" y2="466" stroke="#b45309" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow-amber)"/>
+  <line x1="955" y1="530" x2="955" y2="466" stroke="#b45309" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow-amber)"/>
+  <text x="600" y="496" text-anchor="middle" font-size="14" fill="#92400e">兩端編譯時都引用同一份，不會各說各話</text>
+
+  <rect x="40" y="530" width="1120" height="100" rx="14" fill="#fffbeb" stroke="#f59e0b" stroke-width="2" filter="url(#shadow)"/>
+  <text x="70" y="568" font-size="20" font-weight="700" fill="#78350f">shared/</text>
+  <text x="70" y="600" font-size="14" fill="#92400e">App 與伺服器共用</text>
+
+  <text x="300" y="568" font-size="16" font-weight="700" fill="#1e293b" font-family="Consolas,'SF Mono',Menlo,monospace">proto/Mumble.proto</text>
+  <text x="300" y="598" font-size="14" fill="#475569">唯一一份訊息定義</text>
+
+  <text x="640" y="568" font-size="16" font-weight="700" fill="#1e293b" font-family="Consolas,'SF Mono',Menlo,monospace">rustptt-wire</text>
+  <text x="640" y="598" font-size="14" fill="#475569">UDP 封包格式、訊息編號、時間常數</text>
+  <text x="640" y="618" font-size="12" fill="#94a3b8">Java 端由 java_abi.rs 測試比對，不一致時 CI 失敗</text>
+</svg>

@@ -63,18 +63,9 @@
 
 ## 架構
 
-```
-  對講機／手機（RustPTT App）                       RustPTT-Server
- ┌───────────────────────────────┐   TLS (TCP 64738)  ┌────────────────────────────┐
- │ app        UI、PTT、鎖定、地圖  │ ◀───── 控制訊息 ──▶ │ 登入、頻道、發話權仲裁       │
- │ humla      連線、協定、音訊流程 │   OCB2 (UDP 64738) │ 語音轉發 + DPDFNet 降噪     │
- │ libmumla_native.so (Rust)     │ ◀────── 語音 ─────▶ │ 定位、OTA、日誌              │
- │  加密、Opus、混音、UDP、LED    │  UDP 不通時改走 TCP │                            │
- └───────────────────────────────┘                    └────────────────────────────┘
-                 ▲                                                  ▲
-                 └──── 共用：shared/proto/Mumble.proto、shared/rustptt-wire ──┘
-                       （訊息格式、UDP 封包格式、訊息編號、時間常數）
-```
+<p align="center">
+  <img src="docs/images/architecture.svg" alt="RustPTT 架構：App（app、humla、libmumla_native.so）透過 TLS 控制訊息與 OCB2 加密 UDP 語音連到 RustPTT-Server，兩端共用 shared/ 的 Mumble.proto 與 rustptt-wire" width="900">
+</p>
 
 * **協定**：沿用 Mumble 1.2 協定的子集（TLS 控制通道 + OCB2-AES128 加密 UDP 語音），再加上 RustPTT 自己的擴充：發話權、定位、OTA、日誌與探測連線。雙方只有一份訊息定義 [`shared/proto/Mumble.proto`](shared/proto/Mumble.proto)；封包格式與兩邊必須一致的常數在共用 crate [`shared/rustptt-wire`](shared/rustptt-wire)。Java 端無法直接引用 Rust 常數，所以由 [`java_abi.rs`](client/native/mumla-native/src/java_abi.rs) 的測試比對，兩邊不一致時 CI 直接失敗。
 * **App**：Java 負責 UI 與連線流程；語音熱路徑（加密、編解碼、混音、抖動緩衝、UDP 收發、提示音、LED）全在 Rust 原生函式庫裡，通話期間零 GC 分配。
