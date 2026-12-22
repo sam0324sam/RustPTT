@@ -81,10 +81,9 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     private final AudioOutput.AudioOutputListener mOutputListener;
     private final AudioEncodeListener mEncodeListener;
 
-    private int mSession;
-    private HumlaUDPMessageType mCodec;
+    /** Session id, codec, voice target and TX frame sequence (see {@link VoiceSession}). */
+    private final VoiceSession mVoice = new VoiceSession();
     private IEncoder mEncoder;
-    private int mFrameCounter;
 
     private final int mAudioStream;
     private final int mAudioSource;
@@ -111,7 +110,6 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     private final Object mEncoderLock;
     private final byte[] mSendPacketBuffer = new byte[1024];
     private final PacketBuffer mSendPacket = new PacketBuffer(mSendPacketBuffer, mSendPacketBuffer.length);
-    private volatile byte mTargetId;
 
     private final AtomicLong mOpusEncodeAvgUs = new AtomicLong(0);
     // Drain AudioRecord for 400ms after PTT release (covers release tone without HAL invalidation
@@ -244,7 +242,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             }
         });
         mTalking = false;
-        mTargetId = targetId;
+        mVoice.setTargetId(targetId);
 
         mAudioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
         mEncoderLock = new Object();
@@ -374,7 +372,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
      */
     public synchronized void initialize(User self, int maxBandwidth, HumlaUDPMessageType codec) throws AudioException {
         if (mInitialized) return;
-        mSession = self.getSession();
+        mVoice.setSession(self.getSession());
 
         setMaxBandwidth(maxBandwidth);
         setCodec(codec);
@@ -473,7 +471,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             }
             long udpHandle = mEncodeListener.getActiveNativeUdpHandle();
             TxEngineNative.aaudioInputSetConfig(
-                    handle, true, mMuted, mTargetId, mAmplitudeBoost, udpHandle);
+                    handle, true, mMuted, mVoice.targetId(), mAmplitudeBoost, udpHandle);
             if (!TxEngineNative.aaudioInputStart(handle)) {
                 Log.w(TAG, "AAudio input start failed");
                 try {
@@ -492,7 +490,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             while (mAaudioTxRunning && toggle.isTalkingOn() && !mMuted) {
                 long curUdp = mEncodeListener.getActiveNativeUdpHandle();
                 TxEngineNative.aaudioInputSetConfig(
-                        handle, true, mMuted, mTargetId, mAmplitudeBoost, curUdp);
+                        handle, true, mMuted, mVoice.targetId(), mAmplitudeBoost, curUdp);
                 if (curUdp == 0L) {
                     drainAaudioFallbackPackets(handle, fallbackBuf);
                 }
@@ -511,7 +509,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             // audio + terminator land in the fallback queue: send them NOW (0 ms), never after the
             // mic-suspend sleep, or the receiver conceals for 400 ms and then replays the late tail.
             TxEngineNative.aaudioInputSetConfig(
-                    handle, false, mMuted, mTargetId, mAmplitudeBoost,
+                    handle, false, mMuted, mVoice.targetId(), mAmplitudeBoost,
                     mEncodeListener.getActiveNativeUdpHandle());
             drainAaudioFallbackPackets(handle, fallbackBuf);
             mEncodeListener.onTalkingStateChanged(false);
@@ -828,15 +826,15 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     }
 
     public HumlaUDPMessageType getCodec() {
-        return mCodec;
+        return mVoice.codec();
     }
 
     public void recreateEncoder() throws NativeAudioException {
-        setCodec(mCodec);
+        setCodec(mVoice.codec());
     }
 
     public void setCodec(HumlaUDPMessageType codec) throws NativeAudioException {
-        mCodec = codec;
+        mVoice.setCodec(codec);
 
         if (mEncoder != null) {
             mEncoder.destroy();
@@ -1050,7 +1048,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
             codec = HumlaUDPMessageType.UDPVoiceCELTAlpha;
         }
 
-        if (codec != mCodec) {
+        if (codec != mVoice.codec()) {
             try {
                 synchronized (mEncoderLock) {
                     setCodec(codec);
@@ -1077,7 +1075,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
         }
 
         // Update individual mute flags so partial delta updates do not clobber other mute states.
-        if (msg.hasSession() && msg.getSession() == mSession &&
+        if (msg.hasSession() && msg.getSession() == mVoice.session() &&
                 (msg.hasMute() || msg.hasSelfMute() || msg.hasSuppress())) {
             if (msg.hasMute()) {
                 mServerMuted = msg.getMute();
@@ -1171,7 +1169,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                         mEncoder.terminate();
                         int paddedFrames = mEncoder.getBufferedFrames() - beforeFrames;
                         if (paddedFrames > 0) {
-                            mFrameCounter += paddedFrames;
+                            mVoice.addFrames(paddedFrames);
                         }
                     } catch (NativeAudioException e) {
                         Log.w(TAG, "Encoder terminate failed", e);
@@ -1319,7 +1317,7 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
                         long prev = mOpusEncodeAvgUs.get();
                         mOpusEncodeAvgUs.lazySet(prev == 0L ? elapsedUs : ((prev * 7L + elapsedUs) / 8L));
                     }
-                    mFrameCounter++;
+                    mVoice.addFrames(1);
                 } catch (NativeAudioException e) {
                     Log.w(TAG, "Encoder encode failed", e);
                 }
@@ -1440,12 +1438,12 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     }
 
     public void setVoiceTargetId(byte id) {
-        mTargetId = id;
+        mVoice.setTargetId(id);
     }
 
     public void clearVoiceTarget() {
         // A target ID of 0 indicates normal talking.
-        mTargetId = 0;
+        mVoice.setTargetId((byte) 0);
     }
 
     /**
@@ -1455,16 +1453,14 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
     private void sendEncodedAudio() {
         int frames = mEncoder.getBufferedFrames();
 
-        int flags = 0;
-        flags |= mCodec.ordinal() << 5;
-        flags |= mTargetId & 0x1F;
+        int flags = mVoice.headerFlags();
 
         final byte[] packetBuffer = mSendPacketBuffer;
         packetBuffer[0] = (byte) (flags & 0xFF);
 
         mSendPacket.clear();
         mSendPacket.skip(1);
-        mSendPacket.writeLong(mFrameCounter - frames);
+        mSendPacket.writeLong(mVoice.sequenceFor(frames));
         mEncoder.getEncodedData(mSendPacket);
         int length = mSendPacket.size();
 
