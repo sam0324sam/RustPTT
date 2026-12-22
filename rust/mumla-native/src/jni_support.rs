@@ -89,6 +89,19 @@ impl<V: Clone> GenTable<V> {
         slot.value.clone()
     }
 
+    /// Runs `f` on the object behind a current `handle` while the table's read guard is held,
+    /// without cloning the stored value. A concurrent `take` waits for the guard, so the caller
+    /// of `with_ref` never ends up owning the value and never runs its `Drop`.
+    pub(crate) fn with_ref<R>(&self, handle: jlong, f: impl FnOnce(&V) -> R) -> Option<R> {
+        let (idx, generation) = Self::decode(handle)?;
+        let guard = self.table().read().ok()?;
+        let slot = guard.get(idx)?;
+        if slot.generation != generation {
+            return None;
+        }
+        slot.value.as_ref().map(f)
+    }
+
     /// Frees the slot of a current `handle` and returns its object; stale handles free nothing.
     pub(crate) fn take(&self, handle: jlong) -> Option<V> {
         let (idx, generation) = Self::decode(handle)?;
@@ -408,5 +421,52 @@ mod tests {
         let new = table.insert(vec![2]);
         assert_eq!(table.with(old, |v| v.clone()), None);
         assert_eq!(table.with(new, |v| v.clone()), Some(vec![2]));
+    }
+
+    struct DropProbe {
+        dropped_on: std::sync::Arc<std::sync::Mutex<Option<std::thread::ThreadId>>>,
+    }
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            *self.dropped_on.lock().unwrap() = Some(std::thread::current().id());
+        }
+    }
+
+    #[test]
+    fn with_ref_callers_never_become_the_last_owner() {
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        let table: Arc<GenTable<Arc<DropProbe>>> = Arc::new(GenTable::new());
+        let dropped_on = Arc::new(Mutex::new(None));
+        let handle = table.insert(Arc::new(DropProbe {
+            dropped_on: dropped_on.clone(),
+        }));
+        assert!(handle > 0);
+
+        let caller = std::thread::current().id();
+        let mut taker = None;
+        let seen = table.with_ref(handle, |probe| {
+            // No clone of the stored value is made for the caller.
+            assert_eq!(Arc::strong_count(probe), 1);
+            // A concurrent take (disconnect) cannot free the value while the caller uses it.
+            let t = table.clone();
+            taker = Some(std::thread::spawn(move || {
+                let removed = t.take(handle);
+                assert!(removed.is_some());
+                drop(removed);
+                std::thread::current().id()
+            }));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(dropped_on.lock().unwrap().is_none());
+            7
+        });
+        assert_eq!(seen, Some(7));
+        let taker_id = taker.unwrap().join().unwrap();
+        let dropped = dropped_on.lock().unwrap().expect("value dropped by take");
+        assert_eq!(dropped, taker_id);
+        assert_ne!(dropped, caller);
+        assert_eq!(table.with_ref(handle, |_| ()), None);
     }
 }

@@ -374,7 +374,10 @@ fn run_udp_rx_loop(shared: Arc<UdpEngineShared>) {
 static UDP_ENGINES: GenTable<Arc<UdpEngineHandle>> = GenTable::new();
 
 fn with_udp_shared<R>(handle: jlong, f: impl FnOnce(&Arc<UdpEngineShared>) -> R) -> Option<R> {
-    let shared = UDP_ENGINES.get(handle)?.shared.clone();
+    // Clone only the inner `shared` Arc under the table's read guard. The `UdpEngineHandle` Arc
+    // stays owned by the table, so its Drop (which joins the RX thread) runs only on the
+    // disconnect caller that `take`s it, never on a real-time caller such as the AAudio callback.
+    let shared = UDP_ENGINES.with_ref(handle, |engine| engine.shared.clone())?;
     Some(f(&shared))
 }
 
