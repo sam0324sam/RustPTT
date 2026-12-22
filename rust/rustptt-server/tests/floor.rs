@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use rustptt_server::proto::{mp, MsgType};
-use rustptt_server::server::UDP_PROOF;
+use rustptt_server::client::UDP_PROOF;
 use rustptt_wire::udp;
 use std::time::Duration;
 

@@ -3,7 +3,7 @@
 //! phones on request, resuming from any offset.
 
 use crate::proto::{frame, mp, MsgType};
-use crate::server::Client;
+use crate::client::Client;
 use mp::rustptt_ota::Kind;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};

@@ -19,7 +19,7 @@ use tokio::net::UdpSocket;
 use tracing::warn;
 
 use crate::proto::tunnel_frame;
-use crate::server::Client;
+use crate::client::Client;
 
 /// Delays of the extra copies of a terminator sent over UDP.
 pub const TERMINATOR_RESENDS: [Duration; 2] = [Duration::from_millis(20), Duration::from_millis(40)];

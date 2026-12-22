@@ -2,6 +2,7 @@
 //! that the RustPTT Android client uses (TLS control channel, OCB2-encrypted legacy UDP
 //! voice with TCP tunnel fallback, channels, a single SuperUser admin, keepalive probes).
 
+pub mod client;
 pub mod config;
 pub mod crypt;
 pub mod guard;

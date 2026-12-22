@@ -21,7 +21,7 @@ use rustptt_denoise::{DenoiseConfig, Model, Outcome, Speaker, MAX_OPUS_PACKET};
 use tracing::{debug, info, warn};
 
 pub use crate::server::DenoiseCounts;
-use crate::server::Client;
+use crate::client::Client;
 use rustptt_wire::udp;
 use crate::voice_out::VoiceOut;
 

@@ -1,11 +1,12 @@
 //! Sockets and per-connection tasks.
 
 use crate::config::Config;
-use crate::guard::{ip_key, LogGate, PreAuthGuard};
+use crate::guard::{ip_key, LogGate, PreAuthGuard, LOG_GATE_EVERY};
 use crate::loc_io::{self, LocDir};
 use crate::proto::MAX_FRAME_LEN;
+use crate::client::{Out, OutQueue, OUT_QUEUE, VOICE_MAX_AGE};
 use crate::server::{
-    Flow, Out, OutQueue, Server, FLOOR_TICK, LOG_GATE_EVERY, OUT_QUEUE, STATE_FLUSH_WAIT, STATUS_INTERVAL, VOICE_MAX_AGE,
+    Flow, Server, FLOOR_TICK, STATE_FLUSH_WAIT, STATUS_INTERVAL,
 };
 use crate::state::Store;
 use crate::tls;
@@ -339,7 +340,7 @@ pub(crate) async fn finish_writer(mut writer: JoinHandle<()>, grace: Duration) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::Client;
+    use crate::client::Client;
     use bytes::Bytes;
 
     /// A `Key=<seconds>` setting of the shipped systemd unit.
@@ -409,7 +410,7 @@ mod tests {
         assert_eq!(rest, b"ctrl");
         assert_eq!(q.voice_dropped(), 1);
         // The stale frame's budget was released: a full budget fits again.
-        for _ in 0..crate::server::VOICE_QUEUE_MAX_FRAMES {
+        for _ in 0..crate::client::VOICE_QUEUE_MAX_FRAMES {
             assert!(q.reserve_voice(1));
         }
     }

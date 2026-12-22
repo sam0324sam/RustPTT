@@ -144,6 +144,9 @@ impl Drop for PreAuthGuard {
     }
 }
 
+/// Rate-limited warnings log at most one line per this interval, with a suppressed count.
+pub const LOG_GATE_EVERY: Duration = Duration::from_secs(60);
+
 /// Allows one log line per interval and counts the lines suppressed in between.
 #[derive(Default)]
 pub struct LogGate {
