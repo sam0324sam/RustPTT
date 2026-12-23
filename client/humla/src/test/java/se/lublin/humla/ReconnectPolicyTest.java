@@ -1,6 +1,5 @@
 package se.lublin.humla;
 
-import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -39,17 +38,5 @@ public class ReconnectPolicyTest {
                 HumlaException.HumlaDisconnectReason.SOCKET_IO_ERROR)));
         assertFalse(HumlaService.needsUserAction(new HumlaException("timeout",
                 HumlaException.HumlaDisconnectReason.PING_TIMEOUT)));
-    }
-
-    @Test
-    public void backoffGrowsToTenSecondsAndStaysThere() {
-        // A reclaimed server drops every radio just before it goes; each must find the rebuilt
-        // one within about 10 s, not after a minute-long wait.
-        int[] expected = {6000, 10000, 10000, 10000};
-        int delay = 3000;
-        for (int want : expected) {
-            delay = HumlaService.nextReconnectDelay(delay);
-            assertEquals(want, delay);
-        }
     }
 }
