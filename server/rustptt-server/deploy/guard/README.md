@@ -127,6 +127,8 @@ chown -R 1000:1000 data      # 用 root／sudo 建的檔案，容器（uid 1000�
 ls -ln data/japan/state-seed.json   # 應顯示 -rw------- 1000 1000
 ```
 
+種子不含 `names.json`（哪台裝置用哪個名稱）。重建後各裝置照 App 裡的名稱重新登入；同名的裝置誰先連上誰拿到原名，編號可能和重建前不同。
+
 ## 3.5 確認能拉取映像
 
 CI 第一次發佈後，先在 NAS 確認拉得到：
@@ -155,6 +157,7 @@ docker compose run --rm rustptt-guard resume japan  # 恢復看守
 注意：
 
 - `watch` 只負責「重建」；必須先成功 `up` 過一次（記錄了已部署的實例），否則回報 `not-set-up` 而不動作。
+- 改 `server_version` 只影響下一次重建，不會重啟或更換運作中的伺服器；要立刻換版請用 `redeploy`。伺服器 0.1.9 起不接受沒送裝置識別碼的舊 App。
 - 站點所用雲端的金鑰沒有設定時，該站點的指令會以 1 結束（`status` 會把它列為設定錯誤）。
 - `up` 缺少 `data/japan/state-seed.json` 會直接停下來；站點已 `pause` 時 `up` 也會拒絕執行（先 `resume`）。
 - 對已在運作的站點再跑一次 `up`，會重新匯入身分種子並重啟伺服器：之後新增的頻道、註冊會遺失。

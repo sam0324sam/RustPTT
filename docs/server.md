@@ -228,6 +228,8 @@ cd rustptt-server-<ver>-linux-x86_64        # 解開後含 rustptt-server 的資
 | `--ota-key FILE` | 建立 CI 推送 APK 用的受限 SSH 帳號（見〈更新 APK〉） |
 | `--rollback` | 退回上次升級前的版本（必須單獨使用，見下方） |
 
+從 0.1.8 以前升級時，先把所有裝置的 App 更新到會送裝置識別碼的版本，再升級伺服器，否則舊 App 會連不上。
+
 再執行一次 `install.sh` 就是升級：執行檔與 unit 檔會更新並重新啟動，設定檔、狀態、硬碟與 OTA 設定都保留。
 新版執行檔與已安裝的不同時，舊的執行檔與 unit 檔會先留成 `.prev`；新版若 20 秒內沒有啟動並回應 UDP ping，`install.sh` 會自動換回舊版、重新啟動，並以結束碼 1 回報升級失敗。
 要手動退回上一版（例如用手機 ssh），在 VPS 上任一個 bundle 目錄執行 `./install.sh --rollback`：它只對調目前版本與 `.prev`，設定檔、防火牆與狀態都不動；再執行一次就換回來。
