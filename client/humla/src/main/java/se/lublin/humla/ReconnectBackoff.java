@@ -7,6 +7,7 @@ import se.lublin.humla.util.HumlaException.HumlaDisconnectReason;
 /**
  * How long to wait before each reconnect attempt: 3, 6, then every 10 s, and after 10 minutes of
  * failures up to every 60 s. The first retry after a working connection broke runs within 500 ms.
+ * A TLS failure waits 60 s: whatever answered is not a working server, so it rarely helps to hurry.
  * Main thread only.
  */
 final class ReconnectBackoff {
@@ -23,6 +24,7 @@ final class ReconnectBackoff {
     /** An outage this long is no server rebuild: the delay may grow to {@link #LONG_OUTAGE_MAX_DELAY_MS}. */
     static final long LONG_OUTAGE_MS = 10 * 60_000L;
     static final int LONG_OUTAGE_MAX_DELAY_MS = 60_000;
+    static final int TLS_FAILURE_DELAY_MS = 60_000;
     /**
      * A connection that breaks sooner than this after login does not start the backoff over, so
      * "connects, then drops at once" slows down like any other failure.
@@ -64,6 +66,9 @@ final class ReconnectBackoff {
         mSynchronizedAtMs = NONE;
         if (mFailingSinceMs == NONE) {
             mFailingSinceMs = nowMs;
+        }
+        if (reason == HumlaDisconnectReason.TLS_HANDSHAKE_FAILED) {
+            return TLS_FAILURE_DELAY_MS;
         }
         if (wasSynchronized && !mFastRetryUsed && brokeSuddenly(reason)) {
             mFastRetryUsed = true;

@@ -97,4 +97,20 @@ public class ReconnectBackoffTest {
             assertEquals(want, mBackoff.nextDelayMs(HumlaDisconnectReason.PING_TIMEOUT, now));
         }
     }
+
+    @Test
+    public void tlsFailureRetriesOnceAMinuteFromTheFirst() {
+        ReconnectBackoff backoff = new ReconnectBackoff(new Random(1));
+        for (int i = 0; i < 5; i++) {
+            assertEquals(60_000, backoff.nextDelayMs(HumlaDisconnectReason.TLS_HANDSHAKE_FAILED, i * 60_000L));
+        }
+    }
+
+    @Test
+    public void tlsFailureDoesNotSlowDownOtherFailures() {
+        ReconnectBackoff backoff = new ReconnectBackoff(new Random(1));
+        assertEquals(60_000, backoff.nextDelayMs(HumlaDisconnectReason.TLS_HANDSHAKE_FAILED, 0));
+        assertEquals(3_000, backoff.nextDelayMs(HumlaDisconnectReason.CONNECT_TIMEOUT, 60_000));
+        assertEquals(6_000, backoff.nextDelayMs(HumlaDisconnectReason.CONNECT_TIMEOUT, 63_000));
+    }
 }

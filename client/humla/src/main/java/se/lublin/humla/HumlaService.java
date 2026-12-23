@@ -890,14 +890,15 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
     /**
      * Disconnects that retrying cannot fix: being kicked (e.g. the same name logged in on another
-     * device — reconnecting would kick that device back, and the two would fight forever), a wrong
-     * password or username, or a TLS failure. These stop auto-reconnect and wait for the user.
+     * device — reconnecting would kick that device back, and the two would fight forever), or a
+     * wrong password or username. These stop auto-reconnect and wait for the user.
      * "Username in use" keeps retrying: older servers refuse until a ghost session times out.
+     * So does a TLS failure, once a minute (see {@link ReconnectBackoff}): one unreadable answer
+     * on a bad network is not a refusal by the server.
      */
     static boolean needsUserAction(HumlaException e) {
         switch (e.getReason()) {
             case USER_REMOVE:
-            case TLS_HANDSHAKE_FAILED:
                 return true;
             case REJECT:
                 Mumble.Reject reject = e.getReject();

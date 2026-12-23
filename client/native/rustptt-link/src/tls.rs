@@ -217,7 +217,7 @@ pub fn connect(
             return Err(if is_timeout(&e) {
                 timed_out()
             } else if e.kind() == ErrorKind::InvalidData {
-                // rustls reports TLS errors as InvalidData. This reason stops auto-reconnect.
+                // rustls reports TLS errors as InvalidData. This reason is retried only once a minute.
                 ConnectError::new(
                     DisconnectReason::TlsHandshakeFailed,
                     format!("TLS handshake failed: {e}"),
