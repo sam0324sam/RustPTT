@@ -341,6 +341,17 @@ public class HumlaConnection {
     }
 
     /**
+     * The same probe after a PTT press that got no answer. While one still waits for its pong
+     * this does nothing, so repeated presses neither stack probes nor put off the verdict.
+     */
+    public void checkLink() {
+        long link = mLink;
+        if (link != 0L) {
+            LinkNative.checkLink(link);
+        }
+    }
+
+    /**
      * Sends an extra TCP ping on the main connection and waits for the next pong. Blocking; call
      * only from a background thread.
      *

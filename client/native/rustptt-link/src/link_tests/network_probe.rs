@@ -46,3 +46,43 @@ fn probes_of_a_flapping_network_end_a_dead_link_once() {
     assert!(events.recv_timeout(PROBE_VERDICT).is_err());
     link.disconnect();
 }
+
+/// PTT presses that get no answer, one after the other, on a dead link.
+#[test]
+fn repeated_link_checks_neither_stack_nor_extend_the_deadline() {
+    let srv = synced_server(|n| n == 0);
+    let (link, events) = connect(srv.port, true, 435);
+    expect(&events, "connected", Duration::from_secs(5));
+    expect(&events, "synchronized", Duration::from_secs(5));
+    thread::sleep(Duration::from_millis(300)); // the pong of the login's own ping
+    let start = Instant::now();
+    for _ in 0..5 {
+        link.check_link();
+        thread::sleep(Duration::from_millis(500));
+    }
+    expect(&events, "NETWORK_LOST", PROBE_VERDICT);
+    // The first check counts, not the last (2 s later).
+    let took = start.elapsed();
+    assert!(took >= Duration::from_millis(2900), "{took:?}");
+    assert!(took < Duration::from_millis(4000), "{took:?}");
+    assert_eq!(srv.pings.load(Ordering::SeqCst), 1 + 1);
+    assert!(events.recv_timeout(PROBE_VERDICT).is_err());
+    link.disconnect();
+}
+
+#[test]
+fn link_checks_keep_a_live_link_and_an_answered_one_can_be_repeated() {
+    let srv = synced_server(|_| true);
+    let (link, events) = connect(srv.port, true, 435);
+    expect(&events, "connected", Duration::from_secs(5));
+    expect(&events, "synchronized", Duration::from_secs(5));
+    thread::sleep(Duration::from_millis(300));
+    for _ in 0..2 {
+        link.check_link();
+        thread::sleep(Duration::from_millis(500)); // its pong
+    }
+    assert_eq!(srv.pings.load(Ordering::SeqCst), 1 + 2);
+    assert!(events.recv_timeout(PROBE_VERDICT).is_err());
+    assert!(link.is_synchronized());
+    link.disconnect();
+}

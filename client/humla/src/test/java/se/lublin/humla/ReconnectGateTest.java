@@ -19,7 +19,13 @@ public class ReconnectGateTest {
     public void pressDuringTheWaitRetriesNow() {
         assertEquals(Press.RETRY_NOW, press(true, ConnectionState.CONNECTION_LOST));
         assertEquals(Press.RETRY_AFTER_ATTEMPT, press(false, ConnectionState.CONNECTING));
-        assertEquals(Press.RETRY_AFTER_ATTEMPT, press(false, ConnectionState.CONNECTED));
+    }
+
+    /** Still connected as far as the app knows: a healthy link must survive the press. */
+    @Test
+    public void pressWhileConnectedChecksTheLink() {
+        assertEquals(Press.CHECK_LINK, press(false, ConnectionState.CONNECTED));
+        assertEquals(Press.NONE, gate.onPress(false, false, ConnectionState.CONNECTED));
     }
 
     @Test

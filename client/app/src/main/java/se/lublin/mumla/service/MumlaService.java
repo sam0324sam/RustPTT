@@ -941,8 +941,13 @@ public class MumlaService extends HumlaService implements
         long now = SystemClock.elapsedRealtime();
         if (now - mLastBusyToastTime > 1500) {
             mLastBusyToastTime = now;
-            mUiHandler.post(() -> Toast.makeText(getApplicationContext(), message, Toast.LENGTH_SHORT).show());
+            showPttToast(message);
         }
+    }
+
+    /** Like {@link #showFloorBusyToast}, but never dropped because another one was just shown. */
+    void showPttToast(@StringRes final int message) {
+        mUiHandler.post(() -> Toast.makeText(getApplicationContext(), message, Toast.LENGTH_SHORT).show());
     }
 
     /** True when connected, synchronized and in a channel: the only state that allows OTA. */

@@ -13,6 +13,7 @@ import se.lublin.humla.Constants;
 import se.lublin.humla.IHumlaSession;
 import se.lublin.humla.audio.RxEngineNative;
 import se.lublin.humla.protobuf.Mumble;
+import se.lublin.mumla.R;
 import se.lublin.mumla.audio.PttSoundManager;
 
 /**
@@ -111,8 +112,61 @@ public class PttControllerDisconnectTest {
         assertEquals(List.of(ROGER), service.tones);
     }
 
+    @Test
+    public void noAnswerWhileConnectedSaysTheLinkIsBeingChecked() {
+        ptt.mFloorActions.serverDown(2_000L);
+        assertEquals(List.of(SERVER_DOWN), service.tones);
+        assertEquals(List.of(R.string.ptt_toast_checking_link), service.toasts);
+        assertEquals(1, service.reconnectRequests);
+    }
+
+    @Test
+    public void noAnswerBecauseTheConnectionIsGoneSaysReconnecting() {
+        service.synced = false;
+        ptt.mFloorActions.serverDown(2_000L);
+        assertEquals(List.of(R.string.ptt_toast_server_down), service.toasts);
+        assertEquals(1, service.reconnectRequests);
+    }
+
+    @Test
+    public void failedCheckAnnouncesTheReconnectOnce() {
+        ptt.mFloorActions.serverDown(2_000L);
+        loseLink(true);
+        assertEquals(List.of(SERVER_DOWN, SERVER_DOWN), service.tones);
+        assertEquals(List.of(R.string.ptt_toast_checking_link, R.string.ptt_toast_server_down),
+                service.toasts);
+        loseLink(true);
+        assertEquals(2, service.tones.size());
+    }
+
+    /** Kicked, or disconnected by hand, during the check: nothing reconnects. */
+    @Test
+    public void checkEndedWithoutAReconnectAnnouncesNone() {
+        ptt.mFloorActions.serverDown(2_000L);
+        loseLink(false);
+        assertEquals(List.of(SERVER_DOWN), service.tones);
+        assertEquals(List.of(R.string.ptt_toast_checking_link), service.toasts);
+    }
+
+    @Test
+    public void connectionLostLongAfterACheckIsSilent() {
+        ptt.mFloorActions.serverDown(2_000L);
+        ptt.mLinkCheckMs = -60_000L; // the test clock stands at 0
+        loseLink(true);
+        assertEquals(List.of(SERVER_DOWN), service.tones);
+    }
+
+    private void loseLink(boolean reconnecting) {
+        service.reconnecting = reconnecting;
+        ptt.onConnectionEnding(false);
+        ptt.onAudioReleased();
+    }
+
     static final class FakeService extends MumlaService {
         final List<Integer> tones = new ArrayList<>();
+        final List<Integer> toasts = new ArrayList<>();
+        int reconnectRequests;
+        boolean reconnecting;
         boolean synced = true;
         boolean talking;
         boolean remoteFloorTaken;
@@ -122,7 +176,9 @@ public class PttControllerDisconnectTest {
         }
 
         @Override public boolean playNativePttTone(int tone) {
-            tones.add(tone);
+            if (tone != RxEngineNative.RX_LOCAL_TONE_STOP) {
+                tones.add(tone);
+            }
             return true;
         }
         @Override public int getSessionId() {
@@ -137,6 +193,11 @@ public class PttControllerDisconnectTest {
         @Override public boolean isSynchronized() { return synced; }
         @Override public boolean isConnectionEstablished() { return synced; }
         @Override public void disarmPttCapture() { }
+        @Override public void dropQueuedVoice() { }
+        @Override public void reconnectNow() { reconnectRequests++; }
+        @Override public boolean isReconnecting() { return reconnecting; }
+        @Override void showFloorBusyToast(int message) { toasts.add(message); }
+        @Override void showPttToast(int message) { toasts.add(message); }
         @Override public boolean isTalking() { return talking; }
         @Override public void setTalkingState(boolean on) { talking = on; }
         @Override public int getTransmitMode() { return Constants.TRANSMIT_PUSH_TO_TALK; }

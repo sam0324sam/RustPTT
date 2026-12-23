@@ -544,6 +544,16 @@ pub extern "system" fn Java_se_lublin_humla_net_LinkNative_probeNetwork<'local>(
     guarded((), || with_link(link, (), |e| e.link.probe_network()));
 }
 
+// SAFETY: JNI entry point for `se.lublin.humla.net.LinkNative.checkLink`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_net_LinkNative_checkLink<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    link: jlong,
+) {
+    guarded((), || with_link(link, (), |e| e.link.check_link()));
+}
+
 // SAFETY: JNI entry point for `se.lublin.humla.net.LinkNative.pingAndAwaitPongMs`; nothing else defines it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_se_lublin_humla_net_LinkNative_pingAndAwaitPongMs<'local>(

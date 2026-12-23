@@ -13,7 +13,9 @@ final class ReconnectGate {
         NONE,
         /** Skip the rest of the backoff. */
         RETRY_NOW,
-        /** Connected or connecting: should that fail, retry at once. */
+        /** Connected, as far as we know: ask the server, and reconnect at once if it is gone. */
+        CHECK_LINK,
+        /** Connecting: should that fail, retry at once. */
         RETRY_AFTER_ATTEMPT,
         /** The user had cancelled the reconnect: start it again. */
         RESUME
@@ -56,7 +58,10 @@ final class ReconnectGate {
         if (mPaused && state != ConnectionState.CONNECTED) {
             return Press.RESUME;
         }
-        if (state == ConnectionState.CONNECTED || state == ConnectionState.CONNECTING) {
+        if (state == ConnectionState.CONNECTED) {
+            return Press.CHECK_LINK;
+        }
+        if (state == ConnectionState.CONNECTING) {
             return Press.RETRY_AFTER_ATTEMPT;
         }
         return reconnecting ? Press.RETRY_NOW : Press.NONE;

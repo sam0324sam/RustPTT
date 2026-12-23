@@ -263,6 +263,7 @@
     <string name="ptt_toast_floor_lost">搶MIC失敗，頻道已被佔用</string>
     <string name="ptt_toast_not_connected">未連線至對講伺服器</string>
     <string name="ptt_toast_floor_busy">頻道佔線中</string>
+    <string name="ptt_toast_checking_link">對講伺服器無回應，檢查連線中</string>
     <string name="ptt_toast_server_down">對講伺服器無回應，重新連線中</string>
     <string name="ptt_toast_mic_failed">麥克風無法啟動</string>
 </resources>

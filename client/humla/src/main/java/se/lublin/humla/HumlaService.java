@@ -939,9 +939,10 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     }
 
     /**
-     * Skips the reconnect backoff: if a reconnect is waiting, it runs now; if the connection is
-     * about to drop (e.g. a press got no floor answer) or an attempt is under way, the reconnect
-     * after it runs at once. A reconnect the user cancelled starts again.
+     * Skips the reconnect backoff: if a reconnect is waiting, it runs now; if an attempt is under
+     * way, the reconnect after it runs at once. While connected (e.g. a press got no floor answer)
+     * the link is checked first, and only a dead one is dropped and reconnected, at once.
+     * A reconnect the user cancelled starts again.
      * Does nothing for a user disconnect, a kick or a bad password (no reconnect pending).
      */
     public void reconnectNow() {
@@ -952,6 +953,13 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                     mReconnectBackoff.reset();
                     mHandler.removeCallbacks(mReconnectRunnable);
                     mHandler.post(mReconnectRunnable);
+                    break;
+                case CHECK_LINK:
+                    Log.i(TAG, "Reconnect requested while connected: checking the link first");
+                    mReconnectWithoutDelay = true;
+                    if (mConnection != null) {
+                        mConnection.checkLink();
+                    }
                     break;
                 case RETRY_AFTER_ATTEMPT:
                     mReconnectWithoutDelay = true;

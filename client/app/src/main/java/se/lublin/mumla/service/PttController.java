@@ -122,6 +122,12 @@ final class PttController {
     static final long PTT_CLEANUP_WAIT_MS = 1_000L;
     /** PTT thread: the lost connection cut off a transmission; its tone has not played yet. */
     private boolean mCutOffToneDue = false;
+    /** PTT thread: when a press last got no answer and had the link checked, or null. */
+    Long mLinkCheckMs = null;
+    /** PTT thread: the check found the link dead; the reconnect is not announced yet. */
+    private boolean mReconnectNoticeDue = false;
+    /** A connection lost this soon after a check was lost to it (3 s, and some slack). */
+    private static final long LINK_CHECK_MS = 5_000L;
     /** Covers the audio shutdown (up to 3.5 s if both its threads hang) and the 460 ms tone. */
     private static final long CUT_OFF_TONE_WAKE_MS = 4_000L;
     private final Runnable mTotRunnable = new Runnable() {
@@ -350,7 +356,10 @@ final class PttController {
         startFloorPress(pttStartMs, pressNanos);
     }
 
-    /** The server did not answer a press: server-down tone and reconnect. */
+    /**
+     * The server did not answer a press: server-down tone, then a check of the link that
+     * reconnects only if it is dead. If it is already known to be gone, reconnect.
+     */
     private void serverDownAndReconnect() {
         // Voice held back for a dead server would only arrive stale.
         s.dropQueuedVoice();
@@ -358,7 +367,14 @@ final class PttController {
             s.mPttSoundManager.stopAllActiveTones();
             s.mPttSoundManager.playServerDownTone();
         }
-        s.showFloorBusyToast(R.string.ptt_toast_server_down);
+        if (s.isConnectionEstablished() && s.isSynchronized()) {
+            mLinkCheckMs = SystemClock.elapsedRealtime();
+            // The CPU must stay up for the verdict (after the tone: that one sets a shorter time).
+            s.acquireToneWakeLock(LINK_CHECK_MS);
+            s.showPttToast(R.string.ptt_toast_checking_link);
+        } else {
+            s.showPttToast(R.string.ptt_toast_server_down);
+        }
         s.reconnectNow();
     }
 
@@ -406,7 +422,7 @@ final class PttController {
         return (arm & AudioHandler.ARM_GATED) == 0 || (arm & AudioHandler.ARM_MIC_READY) != 0;
     }
 
-    private final FloorPress.Actions mFloorActions = new FloorPress.Actions() {
+    final FloorPress.Actions mFloorActions = new FloorPress.Actions() {
         @Override
         public void sendRequest(int requestId) {
             sendFloor(Mumble.RustpttFloor.Kind.REQUEST, requestId);
@@ -464,7 +480,7 @@ final class PttController {
         @Override
         public void serverDown(long elapsedMs) {
             Log.w(TAG, "PTT floor request: no answer from the server after " + elapsedMs
-                    + " ms; playing the server-down tone and reconnecting now");
+                    + " ms; playing the server-down tone and checking the link");
             Log.i("MumlaPttDiag", "floor=no-answer");
             TelemetryStore.getInstance(s).incrementCounter(TelemetryCodes.PTT_SERVER_DOWN_TOTAL);
             stopTalkingAndCleanup();
@@ -556,10 +572,15 @@ final class PttController {
      */
     void onConnectionEnding(boolean byUser) {
         runOnPtt(() -> {
+            mReconnectNoticeDue = !byUser && mLinkCheckMs != null
+                    && SystemClock.elapsedRealtime() - mLinkCheckMs <= LINK_CHECK_MS;
+            mLinkCheckMs = null;
             if (byUser) {
                 mCutOffToneDue = false;
             } else if (s.isTalking() || mPendingPermitTx) {
                 noteCutOff();
+            } else if (mReconnectNoticeDue) {
+                s.acquireToneWakeLock(CUT_OFF_TONE_WAKE_MS);
             }
             stopTalkingAndCleanup();
         });
@@ -567,10 +588,19 @@ final class PttController {
 
     /** The ended connection's audio handler is gone, and its mic and audio mode with it. */
     void onAudioReleased() {
+        boolean reconnecting = s.isReconnecting(); // a kick or a refusal does not reconnect
         runOnPtt(() -> {
+            boolean checkFailed = mReconnectNoticeDue && reconnecting;
+            mReconnectNoticeDue = false;
+            if (checkFailed) {
+                Log.w(TAG, "PTT link check failed: reconnecting now");
+                s.showPttToast(R.string.ptt_toast_server_down);
+            }
             if (mCutOffToneDue) {
-                mCutOffToneDue = false;
                 Log.w(TAG, "PTT cut off: the connection was lost while transmitting");
+            }
+            if (mCutOffToneDue || checkFailed) {
+                mCutOffToneDue = false;
                 if (s.mPttSoundManager != null) {
                     s.mPttSoundManager.playServerDownTone();
                 }
