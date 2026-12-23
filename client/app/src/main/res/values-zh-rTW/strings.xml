@@ -59,6 +59,9 @@
         <item quantity="other">%d 名使用者</item>
     </plurals>
     <string name="cancel_reconnect">取消重新連線</string>
+    <string name="keep_reconnecting">知道了，繼續重連</string>
+    <string name="cancel_reconnect_confirm">取消後不會自動連回，要按 PTT 才會再連線。確定取消？</string>
+    <string name="reconnect_paused">已停止重新連線，按 PTT 可再連線</string>
     <string name="connect">連線</string>
     <string name="connectToServer">連線至伺服器</string>
     <string name="connected">已連線</string>

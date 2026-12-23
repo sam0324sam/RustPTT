@@ -14,6 +14,14 @@ public interface IMumlaService extends IHumlaService {
 
     boolean isErrorShown();
 
+    /** The user closed the outage window and lets the reconnect run: no windows until it ends. */
+    void acknowledgeOutage();
+
+    boolean isOutageAcknowledged();
+
+    /** The connection attempt under way is an automatic retry, not a connect by hand. */
+    boolean isRetryAttempt();
+
     void onTalkKeyDown();
 
     void onTalkKeyUp();
