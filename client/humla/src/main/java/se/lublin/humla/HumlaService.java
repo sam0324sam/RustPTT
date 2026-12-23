@@ -630,7 +630,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                     () -> mLocalTalking || (mAudioHandler != null && mAudioHandler.isAudioOutputActive()));
             applyTransportKeepalivePolicy(mConnection);
 
-            mModelHandler = new ModelHandler(this::modelString, Log::w, mCallbacks, this);
+            mModelHandler = new ModelHandler(this::modelString, Log::w, mCallbacks, this,
+                    mAudioOutputListener::onUserTalkStateUpdated);
             mConnection.addTCPMessageHandlers(mModelHandler);
             mRustpttLink.applyTo(mConnection);
 

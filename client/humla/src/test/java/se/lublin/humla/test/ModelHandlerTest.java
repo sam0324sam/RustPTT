@@ -19,6 +19,7 @@ import se.lublin.humla.R;
 import se.lublin.humla.model.Channel;
 import se.lublin.humla.model.IChannel;
 import se.lublin.humla.model.IUser;
+import se.lublin.humla.model.TalkState;
 import se.lublin.humla.model.User;
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.humla.protocol.ModelHandler;
@@ -32,7 +33,7 @@ public class ModelHandlerTest {
     private final Recorder rec = new Recorder();
     private final ModelHandler handler = new ModelHandler(
             (id, args) -> id + Arrays.toString(args), (tag, message) -> rec.debug.add(message),
-            rec, rec);
+            rec, rec, user -> rec.events.add("talk ended " + user.getName() + " " + user.getTalkState()));
 
     private static String hl(String name) {
         return MessageFormatter.highlightString(name);
@@ -70,6 +71,31 @@ public class ModelHandlerTest {
         handler.messageChannelState(Mumble.ChannelState.newBuilder().setName("x").build());
         assertTrue(handler.getChannels().isEmpty());
         assertTrue(rec.events.isEmpty());
+    }
+
+    @Test
+    public void removingATalkerEndsItsTalkButNotAnotherTalkers() {
+        channel(0, 0, "Root");
+        user(7, 0, "Ann");
+        user(8, 0, "Bob");
+        User ann = handler.getUser(7);
+        User bob = handler.getUser(8);
+        ann.setTalkState(TalkState.TALKING);
+        bob.setTalkState(TalkState.TALKING);
+        rec.events.clear();
+        handler.messageUserRemove(Mumble.UserRemove.newBuilder().setSession(7).build());
+        assertEquals("talk ended Ann PASSIVE", rec.events.get(0));
+        assertEquals(TalkState.TALKING, bob.getTalkState());
+        assertFalse(rec.events.toString().contains("talk ended Bob"));
+    }
+
+    @Test
+    public void removingASilentUserReportsNoTalkEnd() {
+        channel(0, 0, "Root");
+        user(7, 0, "Ann");
+        rec.events.clear();
+        handler.messageUserRemove(Mumble.UserRemove.newBuilder().setSession(7).build());
+        assertFalse(rec.events.toString().contains("talk ended"));
     }
 
     @Test

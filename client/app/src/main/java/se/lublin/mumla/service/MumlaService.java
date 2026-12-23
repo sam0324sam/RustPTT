@@ -41,11 +41,8 @@ import androidx.preference.PreferenceManager;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import se.lublin.humla.Constants;
@@ -173,7 +170,7 @@ public class MumlaService extends HumlaService implements
     private BroadcastReceiver mAuxCommandReceiver;
 
     /** Remote users talking in our channel (talk-state callbacks, main thread); drives the RX LED. */
-    final Set<Integer> mActiveRemoteSpeakers = ConcurrentHashMap.newKeySet();
+    final RemoteSpeakers mActiveRemoteSpeakers = new RemoteSpeakers();
 
     private final HumlaObserver mObserver = new HumlaObserver() {
         @Override
@@ -353,19 +350,14 @@ public class MumlaService extends HumlaService implements
             }
 
             if (user.getSession() != selfSession) {
-                // Incoming voice from another user in current channel
-                IChannel currentChannel = getSessionChannel();
-                if (currentChannel != null && user.getChannel() != null &&
-                        user.getChannel().getId() == currentChannel.getId()) {
-                    // The server judges the floor; this only drives the RX LED. The start and end
-                    // tones are synthesized in the Rust RxMixerEngine.
-                    if (user.getTalkState() != TalkState.PASSIVE) {
-                        mActiveRemoteSpeakers.add(user.getSession());
-                    } else {
-                        mActiveRemoteSpeakers.remove(user.getSession());
-                    }
-                    updateHardwareLed(false);
-                }
+                IChannel currentChannel = mSessionGateway.selfChannel();
+                boolean inOurChannel = currentChannel != null && user.getChannel() != null
+                        && user.getChannel().getId() == currentChannel.getId();
+                // The server judges the floor; this only drives the RX LED. The start and end
+                // tones are synthesized in the Rust RxMixerEngine.
+                mActiveRemoteSpeakers.onTalkState(user.getSession(),
+                        user.getTalkState() != TalkState.PASSIVE, inOurChannel);
+                updateHardwareLed(false);
             }
         }
     };
