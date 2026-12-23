@@ -11,6 +11,8 @@ mod crypt;
 mod crypt_setup;
 pub mod keepalive;
 mod link;
+#[cfg(test)]
+mod link_tests;
 pub mod probe;
 mod tls;
 pub mod transport;

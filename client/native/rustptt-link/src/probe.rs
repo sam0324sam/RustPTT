@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use prost::Message as _;
 
+use crate::keepalive::CONNECT_TIMEOUT_MS;
 use crate::msg;
 use crate::proto::Ping;
 use crate::tls::{self, FrameReader, ReadError, TlsChannel};
@@ -41,8 +42,10 @@ impl Probe {
     /// Connects and exchanges a first probe ping. `Ok(None)`: the server does not support
     /// probing.
     pub fn open(host: &str, port: u16, timeout: Duration) -> Result<Option<Probe>, ProbeError> {
+        let deadline = Instant::now() + Duration::from_millis(CONNECT_TIMEOUT_MS) + timeout;
         let chan =
-            Arc::new(tls::connect(host, port, timeout).map_err(|e| ProbeError::Dead(e.message))?);
+            tls::connect(host, port, deadline, timeout).map_err(|e| ProbeError::Dead(e.message))?;
+        let chan = Arc::new(chan);
         let reader = chan.reader().map_err(|e| ProbeError::Dead(e.to_string()))?;
         let mut probe = Probe {
             chan,

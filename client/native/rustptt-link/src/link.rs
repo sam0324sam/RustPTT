@@ -19,8 +19,9 @@ use rustptt_wire::{tcp, udp as wire_udp};
 
 use crate::crypt_setup::{CryptEngine, CryptSetupResult, CryptSetupState};
 use crate::keepalive::{
-    MAX_MISSED_TCP_PINGS, NETWORK_PROBE_TIMEOUT_MS, PingStats, VOICE_UDP_IDLE_TIMEOUT_S,
-    clamp_ping_interval_s, decode_udp_ping, encode_udp_ping, tcp_read_timeout_ms,
+    LOGIN_TIMEOUT_MS, MAX_MISSED_TCP_PINGS, NETWORK_PROBE_TIMEOUT_MS, PingStats,
+    VOICE_UDP_IDLE_TIMEOUT_S, clamp_ping_interval_s, decode_udp_ping, encode_udp_ping,
+    tcp_read_timeout_ms,
 };
 use crate::proto;
 use crate::tls::{self, ReadError, TlsChannel};
@@ -220,6 +221,8 @@ struct St {
     /// The UDP engine was started on this TCP connection (never twice; see `crypt_setup`).
     udp_started: bool,
     // Deadlines run by the timer thread.
+    /// ServerSync must arrive by then; cleared when it does.
+    login: Option<Instant>,
     next_ping: Option<Instant>,
     last_ping_tick: Option<Instant>,
     probe: Option<(Instant, u64)>,
@@ -267,12 +270,13 @@ impl Link {
         transport.set_force_tcp(cfg.force_tcp);
         transport.set_tcp_standby(cfg.tcp_standby, false, false);
         transport.reset_for_new_connection();
+        let start = Instant::now();
         let inner = Arc::new(Inner {
             host: cfg.host,
             port: cfg.port,
             app,
             gate: Gate::new(),
-            start: Instant::now(),
+            start,
             closed: AtomicBool::new(false),
             fatal_once: AtomicBool::new(false),
             chan: Mutex::new(None),
@@ -296,6 +300,7 @@ impl Link {
                 remote: [0; 4],
                 crypt: CryptSetupState::default(),
                 udp_started: false,
+                login: Some(start + Duration::from_millis(LOGIN_TIMEOUT_MS)),
                 next_ping: None,
                 last_ping_tick: None,
                 probe: None,
@@ -535,9 +540,11 @@ impl Inner {
             reason.as_str()
         ));
         self.klog(&format!("FATAL {}: {message}", reason.as_str()));
-        self.teardown();
-        // Closed before Disconnected, so no Message or Warning from another thread follows it.
+        // Closed before the teardown, so a connect still in progress on the link thread sees it
+        // and drops its socket, and no Message or Warning from another thread follows
+        // Disconnected.
         self.closed.store(true, Ordering::SeqCst);
+        self.teardown();
         // Delivered even though the link is closed (the gate, not `closed`, guards it).
         if let Some(_g) = self.gate.enter() {
             self.app.on_event(Event::Disconnected { reason, message });
@@ -550,6 +557,7 @@ impl Inner {
             let mut st = self.st();
             st.connected = false;
             st.synced = false;
+            st.login = None;
             st.next_ping = None;
             st.probe = None;
             st.voice_idle = None;
@@ -571,10 +579,13 @@ impl Inner {
     }
 
     fn run(self: Arc<Self>) {
+        // First: it also enforces the login deadline, over every blocking step below.
+        self.spawn_timer();
         let interval = self.st().ping_interval_s;
         let timeout = Duration::from_millis(tcp_read_timeout_ms(interval));
         self.log(&format!("I Connecting to {}:{}", self.host, self.port));
-        let chan = match tls::connect(&self.host, self.port, timeout) {
+        let deadline = self.start + Duration::from_millis(LOGIN_TIMEOUT_MS);
+        let chan = match tls::connect(&self.host, self.port, deadline, timeout) {
             Ok(c) => Arc::new(c),
             Err(e) => {
                 self.fatal(e.reason, &e.message);
@@ -604,7 +615,6 @@ impl Inner {
         let (tx, rx) = sync_channel::<Frame>(CONTROL_QUEUE);
         *lock(&self.control) = Some(tx);
         self.spawn_writer(chan.clone(), rx);
-        self.spawn_timer();
         let hard_tcp_only = {
             let mut st = self.st();
             st.connected = true;
@@ -1126,6 +1136,7 @@ impl Inner {
             }
             let now = Instant::now();
             let deadlines = [
+                st.login,
                 st.next_ping,
                 st.probe.map(|p| p.0),
                 st.voice_idle,
@@ -1144,6 +1155,7 @@ impl Inner {
                 }
             }
             let due = |d: Option<Instant>| d.is_some_and(|t| t <= now);
+            let login = due(st.login);
             let ping = due(st.next_ping);
             let probe = st.probe.filter(|p| p.0 <= now);
             let idle = due(st.voice_idle);
@@ -1161,6 +1173,10 @@ impl Inner {
                 st.next_rx_ping = Some(now + Duration::from_millis(RX_PING_INTERVAL_MS));
             }
             drop(st);
+            if login {
+                self.fatal(DisconnectReason::ConnectTimeout, "Login timed out");
+                return;
+            }
             if let Some((_, baseline)) = probe {
                 self.probe_timeout(baseline);
             }
@@ -1361,6 +1377,7 @@ impl Inner {
             let mut st = self.st();
             st.session = m.session.unwrap_or(0);
             st.synced = true;
+            st.login = None;
             st.next_ping = Some(Instant::now());
             self.cv.notify_all();
             (st.ping_interval_s, st.transport.is_tcp_standby())

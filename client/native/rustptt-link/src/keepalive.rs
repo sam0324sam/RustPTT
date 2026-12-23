@@ -22,6 +22,11 @@ pub const VOICE_UDP_IDLE_TIMEOUT_S: u64 = 10;
 pub const NETWORK_PROBE_TIMEOUT_MS: u64 = 3_000;
 /// TCP connect timeout.
 pub const CONNECT_TIMEOUT_MS: u64 = 10_000;
+/// The whole TLS handshake, once TCP is connected.
+pub const HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
+/// From the start of the connect (DNS included) to ServerSync. The keepalive timeouts, minutes
+/// long on a learned cellular interval, apply only after it.
+pub const LOGIN_TIMEOUT_MS: u64 = 15_000;
 /// Largest TCP frame accepted from the server.
 pub const MAX_FRAME_LEN: usize = 8 * 1024 * 1024;
 
