@@ -8,7 +8,7 @@
 //! `sendTunnelDirect`, without allocation.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
@@ -19,14 +19,15 @@ use rustptt_wire::{tcp, udp as wire_udp};
 
 use crate::crypt_setup::{CryptEngine, CryptSetupResult, CryptSetupState};
 use crate::keepalive::{
-    MAX_MISSED_TCP_PINGS, NETWORK_PROBE_TIMEOUT_MS, PingStats, VOICE_UDP_IDLE_TIMEOUT_S,
+    LOGIN_TIMEOUT_MS, MAX_MISSED_TCP_PINGS, NETWORK_PROBE_TIMEOUT_MS, PONG_RETRIES,
+    PONG_RETRY_TIMEOUT_MS, PONG_TIMEOUT_MS, PingStats, VOICE_UDP_IDLE_TIMEOUT_S,
     clamp_ping_interval_s, decode_udp_ping, encode_udp_ping, tcp_read_timeout_ms,
 };
 use crate::proto;
 use crate::tls::{self, ReadError, TlsChannel};
 use crate::transport::{
     IdleTimeoutAction, RX_PING_INTERVAL_MS, RxUdpPing, StandbyTransition, Switch,
-    TransportController, UdpTxPath,
+    TransportController, UdpRefusal, UdpTxPath,
 };
 use crate::udp::{UdpEngine, UdpEvents};
 use crate::{DisconnectReason, Event, Host, VoiceSink, msg};
@@ -202,6 +203,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 // State
 // ---------------------------------------------------------------------------------------------
 
+/// A keepalive ping that waits for its pong.
+#[derive(Clone, Copy)]
+struct PongCheck {
+    /// When to repeat the ping, or give up.
+    at: Instant,
+    retries: u32,
+    /// [`Inner::rx_frames`] when the wait (re)started.
+    rx_frames: u64,
+}
+
 struct St {
     connected: bool,
     synced: bool,
@@ -209,6 +220,7 @@ struct St {
     transport: TransportController,
     tx_path: UdpTxPath,
     rx_ping: RxUdpPing,
+    udp_refusal: UdpRefusal,
     ping_stats: PingStats,
     ping_interval_s: u32,
     awaiting_tcp_pong: bool,
@@ -220,7 +232,11 @@ struct St {
     /// The UDP engine was started on this TCP connection (never twice; see `crypt_setup`).
     udp_started: bool,
     // Deadlines run by the timer thread.
+    /// ServerSync must arrive by then; cleared when it does.
+    login: Option<Instant>,
     next_ping: Option<Instant>,
+    /// Set by a keepalive ping, cleared by any pong.
+    pong_check: Option<PongCheck>,
     last_ping_tick: Option<Instant>,
     probe: Option<(Instant, u64)>,
     voice_idle: Option<Instant>,
@@ -241,6 +257,8 @@ struct Inner {
     sink: Mutex<Option<Arc<dyn VoiceSink>>>,
     control: Mutex<Option<SyncSender<Frame>>>,
     voice: VoiceQueue,
+    /// TCP frames received; any of them proves the connection alive.
+    rx_frames: AtomicU64,
     st: Mutex<St>,
     /// Wakes the timer thread (deadline changed or exit) and pong waiters.
     cv: Condvar,
@@ -267,12 +285,13 @@ impl Link {
         transport.set_force_tcp(cfg.force_tcp);
         transport.set_tcp_standby(cfg.tcp_standby, false, false);
         transport.reset_for_new_connection();
+        let start = Instant::now();
         let inner = Arc::new(Inner {
             host: cfg.host,
             port: cfg.port,
             app,
             gate: Gate::new(),
-            start: Instant::now(),
+            start,
             closed: AtomicBool::new(false),
             fatal_once: AtomicBool::new(false),
             chan: Mutex::new(None),
@@ -280,6 +299,7 @@ impl Link {
             sink: Mutex::new(sink),
             control: Mutex::new(None),
             voice: VoiceQueue::default(),
+            rx_frames: AtomicU64::new(0),
             st: Mutex::new(St {
                 connected: false,
                 synced: false,
@@ -287,6 +307,7 @@ impl Link {
                 transport,
                 tx_path: UdpTxPath::new(),
                 rx_ping: RxUdpPing::default(),
+                udp_refusal: UdpRefusal::default(),
                 ping_stats: PingStats::default(),
                 ping_interval_s: clamp_ping_interval_s(cfg.ping_interval_s),
                 awaiting_tcp_pong: false,
@@ -296,7 +317,9 @@ impl Link {
                 remote: [0; 4],
                 crypt: CryptSetupState::default(),
                 udp_started: false,
+                login: Some(start + Duration::from_millis(LOGIN_TIMEOUT_MS)),
                 next_ping: None,
+                pong_check: None,
                 last_ping_tick: None,
                 probe: None,
                 voice_idle: None,
@@ -386,7 +409,13 @@ impl Link {
     /// After a network switch: if no TCP pong arrives within 3 s, the link ends with
     /// NETWORK_LOST so the app reconnects instead of stalling on a half-open socket.
     pub fn probe_network(&self) {
-        self.inner.probe_network();
+        self.inner.probe_network(true);
+    }
+
+    /// The same probe for a PTT press that got no answer. One still waiting for its pong goes on
+    /// unchanged: repeated presses neither send more pings nor put off its deadline.
+    pub fn check_link(&self) {
+        self.inner.probe_network(false);
     }
 
     /// Sends an extra TCP ping and waits for the next pong (the keepalive learner's control
@@ -535,9 +564,11 @@ impl Inner {
             reason.as_str()
         ));
         self.klog(&format!("FATAL {}: {message}", reason.as_str()));
-        self.teardown();
-        // Closed before Disconnected, so no Message or Warning from another thread follows it.
+        // Closed before the teardown, so a connect still in progress on the link thread sees it
+        // and drops its socket, and no Message or Warning from another thread follows
+        // Disconnected.
         self.closed.store(true, Ordering::SeqCst);
+        self.teardown();
         // Delivered even though the link is closed (the gate, not `closed`, guards it).
         if let Some(_g) = self.gate.enter() {
             self.app.on_event(Event::Disconnected { reason, message });
@@ -550,11 +581,14 @@ impl Inner {
             let mut st = self.st();
             st.connected = false;
             st.synced = false;
+            st.login = None;
             st.next_ping = None;
+            st.pong_check = None;
             st.probe = None;
             st.voice_idle = None;
             st.next_rx_ping = None;
             st.rx_ping.reset();
+            st.udp_refusal.clear();
             st.transport.reset_for_disconnect();
             st.tx_path.reset();
             st.timer_exit = true;
@@ -571,10 +605,13 @@ impl Inner {
     }
 
     fn run(self: Arc<Self>) {
+        // First: it also enforces the login deadline, over every blocking step below.
+        self.spawn_timer();
         let interval = self.st().ping_interval_s;
         let timeout = Duration::from_millis(tcp_read_timeout_ms(interval));
         self.log(&format!("I Connecting to {}:{}", self.host, self.port));
-        let chan = match tls::connect(&self.host, self.port, timeout) {
+        let deadline = self.start + Duration::from_millis(LOGIN_TIMEOUT_MS);
+        let chan = match tls::connect(&self.host, self.port, deadline, timeout) {
             Ok(c) => Arc::new(c),
             Err(e) => {
                 self.fatal(e.reason, &e.message);
@@ -604,7 +641,6 @@ impl Inner {
         let (tx, rx) = sync_channel::<Frame>(CONTROL_QUEUE);
         *lock(&self.control) = Some(tx);
         self.spawn_writer(chan.clone(), rx);
-        self.spawn_timer();
         let hard_tcp_only = {
             let mut st = self.st();
             st.connected = true;
@@ -617,7 +653,7 @@ impl Inner {
         if start_udp {
             let events: Weak<dyn UdpEvents> = Arc::downgrade(&(self.clone() as Arc<dyn UdpEvents>));
             let sink = lock(&self.sink).clone();
-            match UdpEngine::connect(&self.host, self.port, sink, events) {
+            match UdpEngine::connect(chan.peer(), sink, events) {
                 Ok(u) => *lock(&self.udp) = Some(u),
                 Err(e) => {
                     // The old HumlaUDP reported this as a UDP error: TCP tunnel from now on.
@@ -762,7 +798,14 @@ impl Inner {
         self.send_msg(msg::UDP_TUNNEL, &proto::UdpTunnel { packet: vec![0; 3] });
     }
 
+    /// The pings around voice; skipped while a refused UDP port is left alone.
     fn send_udp_ping(&self, timestamp_us: u64) {
+        if self.st().udp_refusal.may_try(self.now_ms()) {
+            self.send_udp_ping_now(timestamp_us);
+        }
+    }
+
+    fn send_udp_ping_now(&self, timestamp_us: u64) {
         let (buf, len) = encode_udp_ping(timestamp_us);
         self.send_udp_forced(&buf[..len]);
     }
@@ -836,7 +879,7 @@ impl Inner {
     fn send_floor_datagram(&self, body: &[u8]) -> bool {
         {
             let st = self.st();
-            if !st.connected || !st.crypt.is_valid() {
+            if !st.connected || !st.crypt.is_valid() || !st.udp_refusal.may_try(self.now_ms()) {
                 return false;
             }
         }
@@ -1069,7 +1112,8 @@ impl Inner {
 
     // --- liveness ---------------------------------------------------------------------------
 
-    fn probe_network(&self) {
+    /// `restart`: a probe still waiting for its pong starts over (the network under it changed).
+    fn probe_network(&self, restart: bool) {
         let now_us = self.elapsed_us();
         {
             let mut st = self.st();
@@ -1077,18 +1121,24 @@ impl Inner {
                 return;
             }
             let token = st.pong_token;
+            if !restart && st.probe.is_some_and(|(_, baseline)| baseline == token) {
+                return;
+            }
             st.probe = Some((
                 Instant::now() + Duration::from_millis(NETWORK_PROBE_TIMEOUT_MS),
                 token,
             ));
             self.cv.notify_all();
         }
-        self.log(&format!(
-            "I Triggering rapid network switch ping probe (timeout={NETWORK_PROBE_TIMEOUT_MS}ms)"
-        ));
+        let cause = if restart {
+            "Triggering rapid network switch ping probe"
+        } else {
+            "No answer to a PTT press; checking the link with a ping probe"
+        };
+        self.log(&format!("I {cause} (timeout={NETWORK_PROBE_TIMEOUT_MS}ms)"));
         // A UDP ping (unless voice is forced onto TCP or UDP is down), then a TCP ping.
         if self.udp_running().is_some() {
-            self.send_udp_ping(now_us);
+            self.send_udp_ping_now(now_us);
         }
         self.send_tcp_ping(now_us);
     }
@@ -1126,7 +1176,9 @@ impl Inner {
             }
             let now = Instant::now();
             let deadlines = [
+                st.login,
                 st.next_ping,
+                st.pong_check.map(|c| c.at),
                 st.probe.map(|p| p.0),
                 st.voice_idle,
                 st.next_rx_ping,
@@ -1144,7 +1196,9 @@ impl Inner {
                 }
             }
             let due = |d: Option<Instant>| d.is_some_and(|t| t <= now);
+            let login = due(st.login);
             let ping = due(st.next_ping);
+            let pong = due(st.pong_check.map(|c| c.at));
             let probe = st.probe.filter(|p| p.0 <= now);
             let idle = due(st.voice_idle);
             let rx = due(st.next_rx_ping);
@@ -1161,8 +1215,15 @@ impl Inner {
                 st.next_rx_ping = Some(now + Duration::from_millis(RX_PING_INTERVAL_MS));
             }
             drop(st);
+            if login {
+                self.fatal(DisconnectReason::ConnectTimeout, "Login timed out");
+                return;
+            }
             if let Some((_, baseline)) = probe {
                 self.probe_timeout(baseline);
+            }
+            if pong {
+                self.pong_overdue();
             }
             if ping {
                 self.ping_tick();
@@ -1186,11 +1247,8 @@ impl Inner {
             fail
         };
         if fail {
-            self.log("W Rapid network switch ping probe timed out; forcing reconnect.");
-            self.fatal(
-                DisconnectReason::NetworkLost,
-                "Network switch ping probe timed out",
-            );
+            self.log("W Ping probe timed out; forcing reconnect.");
+            self.fatal(DisconnectReason::NetworkLost, "Ping probe timed out");
         }
     }
 
@@ -1248,11 +1306,60 @@ impl Inner {
             }
             if self.udp_running().is_some() {
                 self.st().transport.mark_udp_ping_sent();
-                self.send_udp_ping(t);
+                self.send_udp_ping_now(t);
             }
         }
-        self.st().awaiting_tcp_pong = true;
+        {
+            let mut st = self.st();
+            st.awaiting_tcp_pong = true;
+            // A check still running keeps its count, or short intervals would never give up.
+            if st.pong_check.is_none() {
+                st.pong_check = Some(PongCheck {
+                    at: Instant::now() + Duration::from_millis(PONG_TIMEOUT_MS),
+                    retries: 0,
+                    rx_frames: self.rx_frames.load(Ordering::Relaxed),
+                });
+            }
+        }
         self.send_tcp_ping(t);
+    }
+
+    /// A keepalive ping got no pong in time: repeat it quickly, then end the link, instead of
+    /// finding out at the next tick (minutes later in cellular standby).
+    fn pong_overdue(&self) {
+        let rx_frames = self.rx_frames.load(Ordering::Relaxed);
+        let retry = {
+            let mut st = self.st();
+            if !(st.connected && st.synced) {
+                return;
+            }
+            let Some(check) = st.pong_check.as_mut() else {
+                return;
+            };
+            if check.rx_frames != rx_frames {
+                // Frames still arrive (e.g. tunnelled voice on a congested link): wait on.
+                check.rx_frames = rx_frames;
+                check.at = Instant::now() + Duration::from_millis(PONG_TIMEOUT_MS);
+                return;
+            }
+            check.at = Instant::now() + Duration::from_millis(PONG_RETRY_TIMEOUT_MS);
+            check.retries += 1;
+            let retry = check.retries;
+            if retry > PONG_RETRIES {
+                st.pong_check = None;
+                st.ping_timeouts += 1;
+            }
+            retry
+        };
+        if retry > PONG_RETRIES {
+            self.fatal(
+                DisconnectReason::PingTimeout,
+                &format!("Server ping timeout (no pong after {PONG_RETRIES} retries)"),
+            );
+            return;
+        }
+        self.klog(&format!("REPING {retry}/{PONG_RETRIES}"));
+        self.send_tcp_ping(self.elapsed_us());
     }
 
     fn voice_idle_timeout(&self) {
@@ -1293,6 +1400,7 @@ impl Inner {
     // --- receiving --------------------------------------------------------------------------
 
     fn on_frame(&self, ty: u16, body: &[u8]) {
+        self.rx_frames.fetch_add(1, Ordering::Relaxed);
         match ty {
             msg::UDP_TUNNEL => {
                 self.on_tunnel(body);
@@ -1361,6 +1469,7 @@ impl Inner {
             let mut st = self.st();
             st.session = m.session.unwrap_or(0);
             st.synced = true;
+            st.login = None;
             st.next_ping = Some(Instant::now());
             self.cv.notify_all();
             (st.ping_interval_s, st.transport.is_tcp_standby())
@@ -1417,6 +1526,7 @@ impl Inner {
             let mut st = self.st();
             st.awaiting_tcp_pong = false;
             st.missed_tcp_pings = 0;
+            st.pong_check = None;
             st.pong_token += 1;
             st.remote = [
                 m.good.unwrap_or(0),
@@ -1495,14 +1605,34 @@ impl Inner {
 
 impl UdpEvents for Inner {
     fn on_datagram(&self, plain: &[u8]) {
-        if !self.closed.load(Ordering::SeqCst) {
-            Inner::on_datagram(self, plain);
+        if self.closed.load(Ordering::SeqCst) {
+            return;
         }
+        if self.st().udp_refusal.clear() {
+            self.log("I UDP answers again after a refusal");
+        }
+        Inner::on_datagram(self, plain);
     }
 
     fn on_resync(&self) {
         // Ask the server for a fresh nonce (an empty CryptSetup).
         self.send_msg(msg::CRYPT_SETUP, &proto::CryptSetup::default());
+    }
+
+    fn on_refused(&self) {
+        let (first, tunnelled) = {
+            let mut st = self.st();
+            let first = st.udp_refusal.on_refused(self.now_ms());
+            (first, st.transport.should_force_tcp())
+        };
+        if !first {
+            return;
+        }
+        self.log("W UDP port refused; voice uses the TCP tunnel until UDP answers");
+        if !tunnelled {
+            // The server's voice too; our next UDP ping that arrives switches it back.
+            self.enable_force_tcp();
+        }
     }
 
     fn on_socket_error(&self) {

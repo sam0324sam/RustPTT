@@ -30,6 +30,9 @@ public final class PocketLockState {
         void adjustVolume(int delta);
 
         void playUnlockAck();
+
+        /** The lock screen is gone (unlocked or dismissed). */
+        void onUnlocked();
     }
 
     /** Shows the lock screen. */
@@ -51,6 +54,10 @@ public final class PocketLockState {
     public static void detach(Screen screen) {
         if (sScreen == screen) {
             sScreen = null;
+            Actions actions = sActions;
+            if (actions != null) {
+                actions.onUnlocked();
+            }
         }
     }
 

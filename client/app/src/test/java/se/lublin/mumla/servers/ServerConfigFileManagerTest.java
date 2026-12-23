@@ -6,6 +6,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -88,14 +89,14 @@ public class ServerConfigFileManagerTest {
         arr.put(new JSONObject().put("name", "Backup").put("host", "backup.example.com")
                 .put("port", 64740).put("username", "Hiyoko").put("password", "secret"));
 
-        List<Server> parsed = ServerConfigFileManager.parseServersJson(arr, "Sam");
+        List<Server> parsed = ServerConfigFileManager.parseServersJson(arr);
         assertEquals(2, parsed.size());
 
         Server first = parsed.get(0);
         assertEquals("ski.example.com", first.getName());
         assertEquals("ski.example.com", first.getHost());
         assertEquals(Constants.DEFAULT_PORT, first.getPort());
-        assertEquals("Sam", first.getUsername());
+        assertEquals("the name is optional", "", first.getUsername());
         assertEquals("", first.getPassword());
 
         Server second = parsed.get(1);
@@ -103,6 +104,12 @@ public class ServerConfigFileManagerTest {
         assertEquals(64740, second.getPort());
         assertEquals("Hiyoko", second.getUsername());
         assertEquals("secret", second.getPassword());
+    }
+
+    @Test
+    public void theOldDefaultNameInAConfigFileCountsAsNone() throws Exception {
+        JSONArray arr = new JSONArray().put(new JSONObject().put("host", "h").put("username", "Mumla_User"));
+        assertEquals("", ServerConfigFileManager.parseServersJson(arr).get(0).getUsername());
     }
 
     @Test
@@ -115,11 +122,11 @@ public class ServerConfigFileManagerTest {
                 .put("servers", new JSONArray().put(new JSONObject()
                         .put("name", "Ski").put("host", "ski.example.com").put("port", 64738)));
 
-        List<Server> parsed = ServerConfigFileManager.parseServersJson(root.optJSONArray("servers"), "Sam");
+        List<Server> parsed = ServerConfigFileManager.parseServersJson(root.optJSONArray("servers"));
 
         assertEquals(1, parsed.size());
         assertEquals("ski.example.com", parsed.get(0).getHost());
-        assertEquals("Sam", parsed.get(0).getUsername());
+        assertEquals("", parsed.get(0).getUsername());
     }
 
     @Test
@@ -137,7 +144,6 @@ public class ServerConfigFileManagerTest {
         assertEquals("SamRenamed", plan.toUpdate.get(0).getUsername());
         assertEquals("newpass", plan.toUpdate.get(0).getPassword());
         assertTrue(plan.toInsert.isEmpty());
-        assertTrue(plan.toDelete.isEmpty());
     }
 
     @Test
@@ -171,10 +177,10 @@ public class ServerConfigFileManagerTest {
         assertTrue(ServerConfigFileManager.applySyncPlan(db, plan));
         assertEquals(1, db.transactionCount);
 
-        assertEquals(3, db.servers.size());
+        assertEquals(4, db.servers.size());
         assertTrue(db.servers.containsKey(1L));
         assertEquals("p2", db.servers.get(2L).getPassword());
-        assertFalse(db.servers.containsKey(3L));
+        assertTrue("not in the file, still kept", db.servers.containsKey(3L));
         assertTrue(db.servers.containsKey(10L));
         assertEquals(Integer.valueOf(ServerStore.SOURCE_PRESET), db.sources.get(10L));
     }
@@ -186,7 +192,7 @@ public class ServerConfigFileManagerTest {
     }
 
     @Test
-    public void presetSyncRemovesDroppedPresetOnly() {
+    public void syncNeverRemovesAServer() {
         InMemoryDatabase db = new InMemoryDatabase();
         db.addWithSource("A", "a.example.com", 64738, "u", ServerStore.SOURCE_PRESET);
         db.addWithSource("B", "b.example.com", 64738, "u", ServerStore.SOURCE_PRESET);
@@ -196,7 +202,7 @@ public class ServerConfigFileManagerTest {
                 new Server(-1L, "A", "a.example.com", 64738, "u", ""));
         ServerConfigFileManager.applySyncPlan(db, ServerConfigFileManager.computePresetSyncPlan(db, desired));
 
-        assertEquals(Collections.singletonList("A"), names(db.getServers(ServerStore.SOURCE_PRESET)));
+        assertEquals(Arrays.asList("A", "B"), names(db.getServers(ServerStore.SOURCE_PRESET)));
         assertEquals(Collections.singletonList("M"), names(db.getServers(ServerStore.SOURCE_MANUAL)));
     }
 
@@ -233,7 +239,7 @@ public class ServerConfigFileManagerTest {
     }
 
     @Test
-    public void defaultServerResolvesAmongPresetsOnly() {
+    public void defaultServerResolvesAmongTheFilesServers() {
         Server p1 = new Server(1L, "home", "home.example.com", 64738, "u", "");
         Server p2 = new Server(2L, "japan", "jp.example.com", 64738, "u", "");
         List<Server> presets = Arrays.asList(p1, p2);
@@ -245,19 +251,138 @@ public class ServerConfigFileManagerTest {
         assertEquals(null, ServerConfigFileManager.resolveDefaultServer(Collections.<Server>emptyList(), "japan"));
     }
 
+    private static List<Server> config(String json) throws Exception {
+        return ServerConfigFileManager.parseServersJson(new JSONArray(json));
+    }
+
+    private static final String FLEET = "[{\"name\":\"Fleet\",\"host\":\"fleet.example.com\"}]";
+
     @Test
-    public void defaultAndChannelSeedsComeFromPresetsNotManualServers() {
+    public void theFilesServerBecomesTheDefaultAlthoughOthersAreOlder() throws Exception {
         InMemoryDatabase db = new InMemoryDatabase();
-        db.addWithSource("manual", "manual.example.com", 64738, "u", ServerStore.SOURCE_MANUAL);
-        db.addWithSource("home", "home.example.com", 64738, "u", ServerStore.SOURCE_PRESET);
+        db.addWithSource("old", "old.example.com", 64738, "u", ServerStore.SOURCE_PRESET);
+        db.addWithSource("mine", "mine.example.com", 64738, "u", ServerStore.SOURCE_MANUAL);
 
-        Server target = ServerConfigFileManager.resolveDefaultPreset(db, "manual");
-        assertEquals("home", target.getName());
+        // A defaultServer that names a server outside the file does not pick that one.
+        for (String key : new String[]{"", "old", "mine"}) {
+            Server target = ServerConfigFileManager.applyConfig(db, config(FLEET), key).target();
+            assertEquals("Fleet", target.getName());
+            assertEquals(target, db.servers.get(target.getId()));
+        }
+        assertEquals("no server was lost and none was added twice", 3, db.servers.size());
+    }
 
-        Map<String, Integer> seeds = ServerConfigFileManager.computePresetChannelSeeds(
-                db, 3, Collections.<String>emptySet());
-        assertTrue(seeds.containsKey("last_chan_home.example.com_64738"));
-        assertFalse(seeds.containsKey("last_chan_manual.example.com_64738"));
+    @Test
+    public void syncingTheSameFileAgainChangesNothing() throws Exception {
+        InMemoryDatabase db = new InMemoryDatabase();
+        String twice = "[{\"host\":\"fleet.example.com\"},{\"host\":\"FLEET.example.com\",\"port\":64738,\"username\":\" \"}]";
+        assertTrue(ServerConfigFileManager.applyConfig(db, config(twice), "").plan().hasChanges());
+        for (int i = 0; i < 3; i++) {
+            assertFalse(ServerConfigFileManager.applyConfig(db, config(twice), "").plan().hasChanges());
+        }
+        assertEquals(1, db.servers.size());
+    }
+
+    @Test
+    public void aMissingUsernameEndsAsUser() throws Exception {
+        for (String field : new String[]{"", ",\"username\":\"\"", ",\"username\":\"  \"", ",\"username\":null",
+                ",\"username\":\"Mumla_User\""}) {
+            InMemoryDatabase db = new InMemoryDatabase();
+            db.addWithSource("Fleet", "fleet.example.com", 64738, "Mumla_User", ServerStore.SOURCE_PRESET);
+            Server target = ServerConfigFileManager.applyConfig(db,
+                    config("[{\"host\":\"fleet.example.com\"" + field + "}]"), "").target();
+            assertEquals(field, "User", LoginName.requested(target.getUsername(), ""));
+            assertEquals(1, db.servers.size());
+        }
+    }
+
+    @Test
+    public void aFileWithoutAPasswordKeepsTheStoredOne() throws Exception {
+        for (String field : new String[]{"", ",\"password\":\"\"", ",\"password\":null"}) {
+            InMemoryDatabase db = new InMemoryDatabase();
+            Server stored = db.addWithSource("Old name", "fleet.example.com", 64738, "Sam", ServerStore.SOURCE_PRESET);
+            stored.setPassword("pw");
+            Server target = ServerConfigFileManager.applyConfig(db,
+                    config("[{\"host\":\"fleet.example.com\"" + field + "}]"), "").target();
+            assertEquals(stored.getId(), target.getId());
+            assertEquals(field, "pw", target.getPassword());
+        }
+        InMemoryDatabase db = new InMemoryDatabase();
+        db.addWithSource("F", "fleet.example.com", 64738, "", ServerStore.SOURCE_PRESET).setPassword("pw");
+        assertEquals("new", ServerConfigFileManager.applyConfig(db,
+                config("[{\"host\":\"fleet.example.com\",\"password\":\"new\"}]"), "").target().getPassword());
+    }
+
+    @Test
+    public void aNewPresetTakesThePasswordOfAServerAddedByHand() throws Exception {
+        InMemoryDatabase db = new InMemoryDatabase();
+        Server admin = db.addWithSource("admin", "fleet.example.com", 64738, "SuperUser", ServerStore.SOURCE_MANUAL);
+        admin.setPassword("adminpw");
+        db.addWithSource("elsewhere", "fleet.example.com", 64739, "u", ServerStore.SOURCE_MANUAL).setPassword("other");
+        assertEquals("never the admin password", "",
+                ServerConfigFileManager.applyConfig(db, config(FLEET), "").target().getPassword());
+
+        db = new InMemoryDatabase();
+        Server mine = db.addWithSource("mine", "fleet.example.com", 0, "u", ServerStore.SOURCE_MANUAL);
+        mine.setPassword("pw");
+        assertEquals("pw", ServerConfigFileManager.applyConfig(db, config(FLEET), "").target().getPassword());
+        assertEquals("mine", db.servers.get(mine.getId()).getName());
+        assertEquals(2, db.servers.size());
+    }
+
+    @Test
+    public void aStoredAdminEntryIsNotTurnedIntoTheFleetEntry() throws Exception {
+        InMemoryDatabase db = new InMemoryDatabase();
+        Server admin = db.addWithSource("admin", "fleet.example.com", 64738, "SuperUser", ServerStore.SOURCE_PRESET);
+        admin.setPassword("adminpw");
+        Server target = ServerConfigFileManager.applyConfig(db, config(FLEET), "").target();
+        assertFalse(admin.getId() == target.getId());
+        assertEquals("", target.getPassword());
+        assertEquals("SuperUser", db.servers.get(admin.getId()).getUsername());
+    }
+
+    @Test
+    public void retypingThePasswordChangesOnlyThePassword() {
+        InMemoryDatabase db = new InMemoryDatabase();
+        Server saved = db.addWithSource("Fleet", "fleet.example.com", 64738, "", ServerStore.SOURCE_MANUAL);
+        db.updatePassword(saved.getId(), "typed");
+        db.updatePassword(999L, "nobody");
+        Server after = db.servers.get(saved.getId());
+        assertEquals("typed", after.getPassword());
+        assertEquals("", after.getUsername());
+        assertEquals("Fleet", after.getName());
+        assertEquals(1, db.servers.size());
+    }
+
+    /** A file that is there but cannot be read, as /sdcard is without the permission. */
+    private static File unreadable(File file) {
+        return new File(file.getPath()) {
+            @Override
+            public boolean canRead() {
+                return false;
+            }
+        };
+    }
+
+    @Test
+    public void theAppFolderIsUsedWhenTheSharedFileCannotBeRead() throws Exception {
+        File shared = unreadable(tempFolder.newFile("shared.json"));
+        File own = tempFolder.newFile("own.json");
+        File missing = new File(tempFolder.getRoot(), "missing.json");
+        assertEquals(own, ServerConfigFileManager.firstReadable(Arrays.asList(shared, missing, own)));
+        assertEquals(null, ServerConfigFileManager.firstReadable(Arrays.asList(shared, missing)));
+    }
+
+    @Test
+    public void noPermissionAndNoFileAreToldApart() throws Exception {
+        File shared = unreadable(tempFolder.newFile("shared.json"));
+        File missing = new File(tempFolder.getRoot(), "missing.json");
+        assertEquals(ServerConfigFileManager.SyncReport.Status.NO_FILE,
+                ServerConfigFileManager.whyNoFile(Collections.singletonList(missing), true));
+        assertEquals("nobody can tell whether it is there", ServerConfigFileManager.SyncReport.Status.NO_PERMISSION,
+                ServerConfigFileManager.whyNoFile(Collections.singletonList(missing), false));
+        assertEquals(ServerConfigFileManager.SyncReport.Status.NO_PERMISSION,
+                ServerConfigFileManager.whyNoFile(Arrays.asList(missing, shared), true));
     }
 
     @Test
@@ -271,7 +396,6 @@ public class ServerConfigFileManagerTest {
 
         assertEquals(1, plan.toInsert.size());
         assertEquals("A", plan.toInsert.get(0).getName());
-        assertTrue(plan.toDelete.isEmpty());
         assertTrue(plan.toUpdate.isEmpty());
     }
 

@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use crate::location::{utc8_date, LatestFile, LocationStore};
+use crate::names::Who;
 use crate::proto::mp;
 
 /// Marker file name. Its content is an opaque disk ID.
@@ -79,7 +80,8 @@ impl LocDir {
     }
 }
 
-/// One jsonl row: the member's display name plus the proto fields of the fix.
+/// One jsonl row: the member's display name plus the proto fields of the fix, then the name asked
+/// for and the short device id (absent in rows from before device ids).
 #[derive(Serialize, Deserialize)]
 struct JsonlRow {
     name: String,
@@ -90,13 +92,19 @@ struct JsonlRow {
     acc_dm: u32,
     alt_m: i32,
     source: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requested: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<String>,
 }
 
-/// One jsonl line for `name`'s fix, without the trailing newline. The member key is
-/// `name.to_lowercase()`.
-pub fn jsonl_line(name: &str, f: &mp::RustpttFix) -> String {
+/// One jsonl line for `who`'s fix, without the trailing newline. The member key is
+/// `who.name.to_lowercase()`.
+pub fn jsonl_line(who: impl Into<Who>, f: &mp::RustpttFix) -> String {
+    let who = who.into();
+    let noted = !who.device.is_empty();
     let row = JsonlRow {
-        name: name.to_string(),
+        name: who.name,
         seq: f.seq(),
         time_ms: f.time_ms(),
         lat_e7: f.lat_e7(),
@@ -104,6 +112,8 @@ pub fn jsonl_line(name: &str, f: &mp::RustpttFix) -> String {
         acc_dm: f.acc_dm(),
         alt_m: f.alt_m(),
         source: f.source(),
+        requested: noted.then_some(who.requested),
+        device: noted.then_some(who.device),
     };
     serde_json::to_string(&row).expect("plain struct serializes")
 }
@@ -237,20 +247,20 @@ struct Line {
 }
 
 impl Line {
-    fn new(name: &str, f: &mp::RustpttFix) -> Self {
+    fn new(who: &Who, f: &mp::RustpttFix) -> Self {
         Line {
             date: utc8_date(f.time_ms()),
-            key: name.to_lowercase(),
+            key: who.name.to_lowercase(),
             seq: f.seq(),
             time_ms: f.time_ms(),
-            text: jsonl_line(name, f),
+            text: jsonl_line(who, f),
         }
     }
 }
 
 enum Cmd {
-    /// Display name and accepted fixes; the lines are built on the writer thread.
-    Append(String, Vec<mp::RustpttFix>),
+    /// Who reported and the accepted fixes; the lines are built on the writer thread.
+    Append(Who, Vec<mp::RustpttFix>),
     Dirty,
     Prune(i64),
     Flush(Sender<bool>),
@@ -312,9 +322,9 @@ impl LocWriter {
     }
 
     /// Queue accepted fixes for the jsonl file of each fix's UTC+8 date. Never blocks.
-    pub fn append(&self, name: &str, fixes: &[mp::RustpttFix]) {
+    pub fn append(&self, who: impl Into<Who>, fixes: &[mp::RustpttFix]) {
         if !fixes.is_empty() {
-            self.send(Cmd::Append(name.to_string(), fixes.to_vec()));
+            self.send(Cmd::Append(who.into(), fixes.to_vec()));
         }
     }
 
@@ -465,7 +475,7 @@ impl Worker {
 
     fn handle(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Append(name, fixes) => self.append(&name, &fixes),
+            Cmd::Append(who, fixes) => self.append(&who, &fixes),
             Cmd::Dirty => self.dirty = true,
             Cmd::Prune(now_ms) => self.prune(now_ms),
             Cmd::Flush(reply) => {
@@ -475,8 +485,8 @@ impl Worker {
         }
     }
 
-    fn append(&mut self, name: &str, fixes: &[mp::RustpttFix]) {
-        let lines: Vec<Line> = fixes.iter().map(|f| Line::new(name, f)).collect();
+    fn append(&mut self, who: &Who, fixes: &[mp::RustpttFix]) {
+        let lines: Vec<Line> = fixes.iter().map(|f| Line::new(who, f)).collect();
         if self.marker.is_some() {
             match self.check_marker().and_then(|()| self.write_lines(&lines, false)) {
                 Ok(()) => return,
@@ -657,7 +667,7 @@ impl Worker {
         let mut pending = None;
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
-                Cmd::Append(name, fixes) => self.append(&name, &fixes),
+                Cmd::Append(who, fixes) => self.append(&who, &fixes),
                 Cmd::Dirty => self.dirty = true,
                 other => {
                     pending = Some(other);
@@ -990,6 +1000,41 @@ mod tests {
         let names = file_names(dir);
         assert!(!names.contains(&LATEST.to_string()));
         assert!(names.iter().any(|n| n.starts_with("latest.json.corrupt-")), "{names:?}");
+    }
+
+    #[test]
+    fn files_from_before_device_ids_still_load_and_keep_their_points() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("locations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = now();
+        let old_row = format!(r#"{{"name":"小明","seq":1,"time_ms":{},"lat_e7":409600000,"lon_e7":1154500000,"acc_dm":80,"alt_m":1200,"source":1}}"#, t - 1_000);
+        std::fs::write(jsonl(&dir, t - 1_000), format!("{old_row}\n")).unwrap();
+        let old_latest = format!(
+            r#"{{"version":1,"members":[{{"key":"小明","name":"小明","last_seq":1,"last_time_ms":{0},"last_seen_ms":{0},"last_fix":null,"health":null,"day_counts":{{}}}}]}}"#,
+            t - 1_000
+        );
+        std::fs::write(dir.join(LATEST), old_latest).unwrap();
+
+        let store = new_store();
+        let w = LocWriter::spawn_with_poll(LocDir::Owned(dir.clone()), store.clone(), NO_POLL);
+        assert!(wait_until(|| w.is_disk_mode()));
+        let who = Who { name: "小明".into(), requested: "小明".into(), device: "1a2b3c4d".into() };
+        let r = store.lock().unwrap().ingest(&who.name, &[fix(2, t)], None, t);
+        store.lock().unwrap().note_device(&who);
+        w.append(&who, &r.accepted);
+        assert!(w.flush_blocking(WAIT));
+
+        let (latest, _) = load(&dir, t).unwrap();
+        assert_eq!((latest.members.len(), latest.members[0].last_seq), (1, 2));
+        assert_eq!(latest.members[0].device.as_deref(), Some("1a2b3c4d"));
+        let mut all: Vec<String> = lines(&jsonl(&dir, t - 1_000));
+        if jsonl(&dir, t) != jsonl(&dir, t - 1_000) {
+            all.extend(lines(&jsonl(&dir, t)));
+        }
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], old_row, "the old row is untouched");
+        assert!(all[1].ends_with(r#""requested":"小明","device":"1a2b3c4d"}"#), "{}", all[1]);
     }
 
     #[test]

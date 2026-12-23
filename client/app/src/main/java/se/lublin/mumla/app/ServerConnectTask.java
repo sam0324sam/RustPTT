@@ -38,6 +38,8 @@ import se.lublin.mumla.service.MumlaService;
 import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.telemetry.TelemetryCodes;
 import se.lublin.mumla.db.AccessTokenStore;
+import se.lublin.mumla.servers.LoginName;
+import se.lublin.mumla.service.DeviceId;
 
 /**
  * Constructs an intent for connection to a MumlaService and executes it.
@@ -61,7 +63,10 @@ public class ServerConnectTask extends AsyncTask<Server, Void, Intent> {
         if (params == null || params.length == 0 || params[0] == null) {
             return null;
         }
-        Server server = params[0];
+        Server saved = params[0];
+        // Only the connection gets the name to ask for; the saved server keeps what the user typed.
+        Server server = new Server(saved.getId(), saved.getName(), saved.getHost(), saved.getPort(),
+                LoginName.requested(saved.getUsername(), mSettings.getDefaultUsername()), saved.getPassword());
 
         /* Convert input method defined in settings to an integer format used by Humla. */
         int inputMethod = mSettings.getHumlaInputMethod();
@@ -86,6 +91,7 @@ public class ServerConnectTask extends AsyncTask<Server, Void, Intent> {
         connectIntent.putExtra(HumlaService.EXTRAS_FRAMES_PER_PACKET, mSettings.getFramesPerPacket());
         connectIntent.putExtra(HumlaService.EXTRAS_HALF_DUPLEX, mSettings.isHalfDuplex());
         connectIntent.putExtra(HumlaService.EXTRAS_RUSTPTT_ROLE, DeviceRole.current(mAppContext));
+        connectIntent.putExtra(HumlaService.EXTRAS_RUSTPTT_DEVICE_ID, DeviceId.get(mAppContext));
         connectIntent.putExtra(HumlaService.EXTRAS_ENABLE_PREPROCESSOR, mSettings.isPreprocessorEnabled());
         connectIntent.putExtra(HumlaService.EXTRAS_ECHO_CANCELLATION_METHOD, mSettings.getEchoCancellationMethod());
 

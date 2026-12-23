@@ -41,11 +41,8 @@ import androidx.preference.PreferenceManager;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import se.lublin.humla.Constants;
@@ -76,6 +73,7 @@ import se.lublin.mumla.update.AppUpdaterManager;
 import se.lublin.mumla.audio.PttSoundManager;
 import se.lublin.mumla.logging.LogUploadClient;
 import se.lublin.mumla.logging.RemoteLogUploader;
+import se.lublin.mumla.servers.RenameNotice;
 import se.lublin.mumla.audio.VoiceAnnouncementPlayer;
 import se.lublin.humla.model.HumlaCoreMetrics;
 import androidx.annotation.Nullable;
@@ -122,11 +120,8 @@ public class MumlaService extends HumlaService implements
     private MumlaMessageNotification mMessageNotification;
     private MumlaReconnectNotification mReconnectNotification;
     /** Proximity lock for handset mode. */
-    /**
-     * True if an error causing disconnection has been dismissed by the user.
-     * This should serve as a hint not to bother the user.
-     */
-    private boolean mErrorShown;
+    /** What the user has already seen of the current error or outage. */
+    private final OutageNotice mOutageNotice = new OutageNotice();
     private boolean mSuppressNotifications;
 
     /** What the pocket lock screen asks of this service. */
@@ -144,6 +139,11 @@ public class MumlaService extends HumlaService implements
         @Override
         public void playUnlockAck() {
             playPocketUnlockAckTone();
+        }
+
+        @Override
+        public void onUnlocked() {
+            notifyUserActivity(); // here, not in MumlaActivity: that one is not bound yet
         }
     };
 
@@ -173,7 +173,7 @@ public class MumlaService extends HumlaService implements
     private BroadcastReceiver mAuxCommandReceiver;
 
     /** Remote users talking in our channel (talk-state callbacks, main thread); drives the RX LED. */
-    final Set<Integer> mActiveRemoteSpeakers = ConcurrentHashMap.newKeySet();
+    final RemoteSpeakers mActiveRemoteSpeakers = new RemoteSpeakers();
 
     private final HumlaObserver mObserver = new HumlaObserver() {
         @Override
@@ -195,13 +195,14 @@ public class MumlaService extends HumlaService implements
                 TelemetryStore.getInstance(MumlaService.this).incrementCounter(TelemetryCodes.RECONNECT_ATTEMPT_TOTAL);
             }
 
-            mErrorShown = false;
+            mOutageNotice.onAttempt(isRetryAttempt());
             updateHardwareLed(true);
             GpsBeaconManager.getInstance(MumlaService.this).onConnectionStateChanged();
         }
 
         @Override
         public void onConnected() {
+            mOutageNotice.onConnected();
             if (mNotification == null) {
                 mNotification = MumlaConnectionNotification.create(MumlaService.this,
                         getString(R.string.connected),
@@ -257,6 +258,11 @@ public class MumlaService extends HumlaService implements
                 mNotification.setActionsShown(false);
                 mNotification.setCustomContentText(reconnectText);
                 mNotification.show();
+                return;
+            }
+
+            mOutageNotice.onStopped();
+            if (keepRadioAwakeForPtt()) {
                 return;
             }
 
@@ -353,19 +359,14 @@ public class MumlaService extends HumlaService implements
             }
 
             if (user.getSession() != selfSession) {
-                // Incoming voice from another user in current channel
-                IChannel currentChannel = getSessionChannel();
-                if (currentChannel != null && user.getChannel() != null &&
-                        user.getChannel().getId() == currentChannel.getId()) {
-                    // The server judges the floor; this only drives the RX LED. The start and end
-                    // tones are synthesized in the Rust RxMixerEngine.
-                    if (user.getTalkState() != TalkState.PASSIVE) {
-                        mActiveRemoteSpeakers.add(user.getSession());
-                    } else {
-                        mActiveRemoteSpeakers.remove(user.getSession());
-                    }
-                    updateHardwareLed(false);
-                }
+                IChannel currentChannel = mSessionGateway.selfChannel();
+                boolean inOurChannel = currentChannel != null && user.getChannel() != null
+                        && user.getChannel().getId() == currentChannel.getId();
+                // The server judges the floor; this only drives the RX LED. The start and end
+                // tones are synthesized in the Rust RxMixerEngine.
+                mActiveRemoteSpeakers.onTalkState(user.getSession(),
+                        user.getTalkState() != TalkState.PASSIVE, inOurChannel);
+                updateHardwareLed(false);
             }
         }
     };
@@ -780,6 +781,7 @@ public class MumlaService extends HumlaService implements
             IUser self = getSessionUser();
             if (self != null && self.getName() != null) {
                 RemoteLogUploader.cacheUsername(this, self.getName());
+                RenameNotice.onLoggedIn(this, getTargetServer(), self.getName());
             }
         } catch (Exception ignored) {}
 
@@ -801,9 +803,10 @@ public class MumlaService extends HumlaService implements
 
     @Override
     public void onConnectionDisconnected(HumlaException e) {
-        mPtt.runOnPtt(mPtt::stopTalkingAndCleanup);
+        mPtt.onConnectionEnding(e == null);
         mPtt.runOnPtt(mPtt::onConnectionReset);
         super.onConnectionDisconnected(e);
+        mPtt.onAudioReleased();
         AppUpdaterManager.onDisconnected();
         logUploader().onDisconnected();
         detachMapState();
@@ -872,7 +875,7 @@ public class MumlaService extends HumlaService implements
 
     @Override
     public void onReconnectNotificationDismissed() {
-        mErrorShown = true;
+        mOutageNotice.markErrorShown();
     }
 
     @Override
@@ -884,10 +887,31 @@ public class MumlaService extends HumlaService implements
     public void cancelReconnect() {
         hideReconnectNotification();
         super.cancelReconnect();
-        if (!isConnected() && mNotification != null) {
+        mOutageNotice.onStopped();
+        GpsBeaconManager.getInstance(this).onConnectionStateChanged(); // no offline sampling now
+        if (!isConnected() && !keepRadioAwakeForPtt() && mNotification != null) {
             mNotification.hide();
             mNotification = null;
         }
+    }
+
+    /**
+     * A cancelled reconnect is resumed by the PTT key, which only a running service hears: on the
+     * radio the foreground notification stays, and says so. False: nothing to keep.
+     */
+    private boolean keepRadioAwakeForPtt() {
+        if (!isReconnectPaused() || DeviceRole.current(this) != DeviceRole.RADIO) {
+            return false;
+        }
+        if (mNotification == null) {
+            mNotification = MumlaConnectionNotification.create(this,
+                    getString(R.string.reconnect_paused), this);
+        }
+        mNotification.setReconnecting(false);
+        mNotification.setActionsShown(false);
+        mNotification.setCustomContentText(getString(R.string.reconnect_paused));
+        mNotification.show();
+        return true;
     }
 
     @Override
@@ -899,7 +923,7 @@ public class MumlaService extends HumlaService implements
 
     @Override
     public void markErrorShown() {
-        mErrorShown = true;
+        mOutageNotice.markErrorShown();
         if (mReconnectNotification != null && !isReconnecting()) {
             hideReconnectNotification();
         }
@@ -907,15 +931,30 @@ public class MumlaService extends HumlaService implements
 
     @Override
     public boolean isErrorShown() {
-        return mErrorShown;
+        return mOutageNotice.isErrorShown(isReconnecting());
+    }
+
+    @Override
+    public void acknowledgeOutage() {
+        mOutageNotice.acknowledge();
+    }
+
+    @Override
+    public boolean isOutageAcknowledged() {
+        return mOutageNotice.isAcknowledged();
     }
 
     void showFloorBusyToast(@StringRes final int message) {
         long now = SystemClock.elapsedRealtime();
         if (now - mLastBusyToastTime > 1500) {
             mLastBusyToastTime = now;
-            mUiHandler.post(() -> Toast.makeText(getApplicationContext(), message, Toast.LENGTH_SHORT).show());
+            showPttToast(message);
         }
+    }
+
+    /** Like {@link #showFloorBusyToast}, but never dropped because another one was just shown. */
+    void showPttToast(@StringRes final int message) {
+        mUiHandler.post(() -> Toast.makeText(getApplicationContext(), message, Toast.LENGTH_SHORT).show());
     }
 
     /** True when connected, synchronized and in a channel: the only state that allows OTA. */
@@ -1111,6 +1150,13 @@ public class MumlaService extends HumlaService implements
     }
 
     @Override
+    public void notifyAppShown() {
+        if (mIdlePocketLock != null) {
+            mIdlePocketLock.onAppShown();
+        }
+    }
+
+    @Override
     public SessionGateway getSessionGateway() {
         return mSessionGateway;
     }
@@ -1189,7 +1235,7 @@ public class MumlaService extends HumlaService implements
         }
     }
 
-    private void acquireToneWakeLock(long timeoutMs) {
+    void acquireToneWakeLock(long timeoutMs) {
         PowerManager.WakeLock wl = mToneWakeLock;
         if (wl != null) {
             try {

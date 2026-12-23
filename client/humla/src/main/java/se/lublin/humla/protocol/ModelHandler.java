@@ -31,6 +31,7 @@ import se.lublin.humla.model.Channel;
 import se.lublin.humla.model.IServerSettings;
 import se.lublin.humla.model.Message;
 import se.lublin.humla.model.ServerSettings;
+import se.lublin.humla.model.TalkState;
 import se.lublin.humla.model.User;
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.humla.util.HumlaLogger;
@@ -55,23 +56,31 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
         void warn(String tag, String message);
     }
 
+    /** A user left while talking: their talk end, since none can come once they are gone. */
+    public interface TalkEndListener {
+        void onTalkEnded(User user);
+    }
+
     private final Strings mStrings;
     private final DebugLog mLog;
     private final Map<Integer, Channel> mChannels;
     private final Map<Integer, User> mUsers;
     private final IHumlaObserver mObserver;
     private final HumlaLogger mLogger;
+    private final TalkEndListener mTalkEndListener;
     private ServerSettings mServerSettings;
     private int mPermissions;
     private int mSession;
 
-    public ModelHandler(Strings strings, DebugLog log, IHumlaObserver observer, HumlaLogger logger) {
+    public ModelHandler(Strings strings, DebugLog log, IHumlaObserver observer, HumlaLogger logger,
+                        TalkEndListener talkEndListener) {
         mStrings = strings;
         mLog = log;
         mChannels = new ConcurrentHashMap<>();
         mUsers = new ConcurrentHashMap<>();
         mObserver = observer;
         mLogger = logger;
+        mTalkEndListener = talkEndListener;
     }
 
     public Channel getChannel(int id) {
@@ -439,6 +448,12 @@ public class ModelHandler extends HumlaTCPMessageListener.Stub {
             mLogger.logInfo(mStrings.get(R.string.chat_notify_disconnected, MessageFormatter.highlightString(userName)));
 
         if (user != null) {
+            if (user.getTalkState() != TalkState.PASSIVE) {
+                // The mixer's own talk end finds no user any more: without this one the RX LED and
+                // the voice locks stay on.
+                user.setTalkState(TalkState.PASSIVE);
+                mTalkEndListener.onTalkEnded(user);
+            }
             user.setChannel(null);
         }
         mUsers.remove(msg.getSession());

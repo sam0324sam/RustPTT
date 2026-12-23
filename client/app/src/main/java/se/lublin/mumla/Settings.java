@@ -27,6 +27,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 import se.lublin.humla.Constants;
+import se.lublin.mumla.servers.LoginName;
 
 /**
  * Thread-safe singleton settings class for universal access to the app's preferences.
@@ -80,7 +81,6 @@ public class Settings {
     public static final int DEFAULT_PTT_BUTTON_HEIGHT = 150;
 
     public static final String PREF_DEFAULT_USERNAME = "defaultUsername";
-    public static final String DEFAULT_DEFAULT_USERNAME = "Mumla_User"; // funny var name
 
 
     public static final String PREF_FRAMES_PER_PACKET = "audio_per_packet";
@@ -135,6 +135,9 @@ public class Settings {
         preferences = PreferenceManager.getDefaultSharedPreferences(ctx);
         RuntimeState.getInstance(ctx);  // moves its keys out of these prefs before they are removed below
         removeLegacyKeys(preferences);
+        if (preferences.contains(PREF_DEFAULT_USERNAME) && getDefaultUsername().isEmpty()) {
+            preferences.edit().remove(PREF_DEFAULT_USERNAME).apply(); // the old "Mumla_User": not a name
+        }
     }
 
     /**
@@ -235,7 +238,7 @@ public class Settings {
     }
 
     public String getDefaultUsername() {
-        return preferences.getString(PREF_DEFAULT_USERNAME, DEFAULT_DEFAULT_USERNAME);
+        return LoginName.clean(preferences.getString(PREF_DEFAULT_USERNAME, ""));
     }
 
     public boolean isPushToTalkToggle() {

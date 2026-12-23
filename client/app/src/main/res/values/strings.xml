@@ -81,6 +81,9 @@
     <string name="no_servers">Press \'Add\' from the action bar to add a server first.</string>
     <string name="server_password">Password</string>
     <string name="server_username">Username</string>
+    <string name="server_username_hint">Optional; User if empty</string>
+    <string name="renamed_title">You are %1$s here</string>
+    <string name="renamed_by_server">%1$s is already used by another device. Your name on this server is %2$s.</string>
     <string name="server_port">Port</string>
     <string name="server_host">Address</string>
     <string name="server_label">Label</string>
@@ -167,6 +170,10 @@
     <string name="invalid_host">Invalid host</string>
     <string name="invalid_port_range">Invalid port (1-65535)</string>
     <string name="cancel_reconnect">Cancel reconnect</string>
+    <string name="keep_reconnecting">Retry</string>
+    <string name="stop_reconnecting">Stop</string>
+    <string name="cancel_reconnect_confirm">It will not reconnect by itself, only when you press PTT. Cancel anyway?</string>
+    <string name="reconnect_paused">Reconnect stopped. Press PTT to connect again</string>
     <string name="attempting_reconnect">Error: %s.\n\nReconnecting…</string>
     <string name="change_requires_reconnect">Reconnect to use new settings.</string>
     <string name="password">Password</string>
@@ -283,8 +290,9 @@
     <string name="no_preset_servers">No preset servers (they come from mumla_config.json). Servers you add yourself are under Favorites.</string>
     <string name="pref_reload_server_config">Reload config file</string>
     <string name="pref_reload_server_config_sum">Update preset servers from mumla_config.json</string>
-    <string name="reload_server_config_result">Preset servers: %1$d added, %2$d updated, %3$d removed</string>
+    <string name="reload_server_config_result">Preset servers: %1$d added, %2$d updated</string>
     <string name="reload_server_config_no_file">mumla_config.json not found</string>
+    <string name="reload_server_config_no_permission">No permission to read /sdcard. Allow storage access, or put mumla_config.json in %1$s</string>
     <string name="reload_server_config_error">Could not read mumla_config.json</string>
     <string name="reload_server_config_empty">mumla_config.json lists no servers</string>
     <string name="settings_connect_first">Connect first</string>
@@ -311,6 +319,7 @@
     <string name="ptt_toast_floor_lost">搶MIC失敗，頻道已被佔用</string>
     <string name="ptt_toast_not_connected">未連線至對講伺服器</string>
     <string name="ptt_toast_floor_busy">頻道佔線中</string>
+    <string name="ptt_toast_checking_link">對講伺服器無回應，檢查連線中</string>
     <string name="ptt_toast_server_down">對講伺服器無回應，重新連線中</string>
     <string name="ptt_toast_mic_failed">麥克風無法啟動</string>
 </resources>

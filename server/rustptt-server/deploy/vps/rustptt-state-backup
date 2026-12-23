@@ -1,32 +1,39 @@
 #!/bin/sh
-# Daily copy of the server state (certificate, SuperUser hash, channels) kept next to it.
-# The server writes the state file atomically, so a plain read is always a complete file.
-# These copies sit on the same disk: they cover a corrupt or deleted state file, not a lost instance.
+# Daily copy of the server state (certificate, SuperUser hash, channels) and of the table of
+# device names, kept next to them. The table holds the full device ids: treat a copy like the
+# state file, both are 0600 in a 0700 directory.
+# The server writes both files atomically, so a plain read is always a complete file.
+# These copies sit on the same disk: they cover a corrupt or deleted file, not a lost instance.
 set -eu
 umask 0077
-state=/var/lib/rustptt-server/rustptt-server.json
-dir=/var/lib/rustptt-server/backup
+src=/var/lib/rustptt-server
+dir=$src/backup
 keep=14
 
-if [ ! -f "$state" ]; then
-  echo "rustptt-state-backup: $state does not exist yet, nothing to back up"
-  exit 0
-fi
+# backup NAME: $src/NAME.json -> $dir/NAME-YYYYMMDD.json, newest $keep kept
+backup() {
+  if [ ! -f "$src/$1.json" ]; then
+    echo "rustptt-state-backup: $src/$1.json does not exist yet, nothing to back up"
+    return 0
+  fi
+  mkdir -p "$dir"
+  chmod 0700 "$dir"
+  dest="$dir/$1-$(date +%Y%m%d).json"
+  cp "$src/$1.json" "$dir/.tmp"
+  chmod 0600 "$dir/.tmp"
+  # Flush the copy before the rename, so a power loss cannot leave an empty newest backup.
+  sync "$dir/.tmp"
+  mv -f "$dir/.tmp" "$dest"
 
-mkdir -p "$dir"
-chmod 0700 "$dir"
-dest="$dir/rustptt-server-$(date +%Y%m%d).json"
-cp "$state" "$dir/.tmp"
-chmod 0600 "$dir/.tmp"
-# Flush the copy before the rename, so a power loss cannot leave an empty newest backup.
-sync "$dir/.tmp"
-mv -f "$dir/.tmp" "$dest"
+  # Names sort by date, so the oldest come first; only our own pattern is ever touched.
+  total=$(ls "$dir/$1"-*.json | wc -l)
+  if [ "$total" -gt "$keep" ]; then
+    ls "$dir/$1"-*.json | head -n "$((total - keep))" | while read -r old; do
+      rm -f -- "$old"
+    done
+  fi
+  echo "rustptt-state-backup: wrote $dest ($(ls "$dir/$1"-*.json | wc -l) kept)"
+}
 
-# Names sort by date, so the oldest come first; only our own pattern is ever touched.
-total=$(ls "$dir"/rustptt-server-*.json | wc -l)
-if [ "$total" -gt "$keep" ]; then
-  ls "$dir"/rustptt-server-*.json | head -n "$((total - keep))" | while read -r old; do
-    rm -f -- "$old"
-  done
-fi
-echo "rustptt-state-backup: wrote $dest ($(ls "$dir"/rustptt-server-*.json | wc -l) kept)"
+backup rustptt-server
+backup names

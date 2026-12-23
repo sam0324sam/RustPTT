@@ -36,6 +36,7 @@ import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.widget.AdapterView;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ListView;
 import android.view.ViewGroup;
@@ -229,6 +230,8 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
 
     private AlertDialog mConnectingDialog;
     private AlertDialog mErrorDialog;
+    /** "Really cancel?"; unlike the other two it stays open while retries come and go. */
+    private AlertDialog mCancelReconnectDialog;
     private AlertDialog mPermissionDeniedDialog;
     private AlertDialog mDisconnectDialog;
     private AlertDialog mReconnectDialog;
@@ -245,6 +248,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 return;
             }
             mService = ((MumlaService.MumlaBinder) service).getService();
+            mService.notifyAppShown(); // onResume is too early: onPause dropped the service
             mService.setSuppressNotifications(true);
             mService.registerObserver(mObserver);
             mService.clearChatNotifications(); // Clear chat notifications on resume.
@@ -577,9 +581,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     @Override
     protected void onResume() {
         super.onResume();
-        if (mService != null) {
-            mService.notifyUserActivity(); // back from the pocket lock or another app
-        }
         TelemetryStore.getInstance(this).startMainLooperWatchdog();
         scheduleBackgroundStartupSync(false);
         Intent connectIntent = new Intent(this, MumlaService.class);
@@ -592,6 +593,8 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         super.onPause();
         dismissDialogSafely(mErrorDialog);
         mErrorDialog = null;
+        dismissDialogSafely(mCancelReconnectDialog);
+        mCancelReconnectDialog = null;
         dismissDialogSafely(mConnectingDialog);
         mConnectingDialog = null;
         dismissDialogSafely(mPermissionDeniedDialog);
@@ -891,12 +894,21 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         dismissDialogSafely(mErrorDialog);
         mErrorDialog = null;
 
+        IMumlaService mumla = getService();
+        if (mumla == null || !(mumla.isReconnecting() || mumla.isRetryAttempt())) {
+            dismissDialogSafely(mCancelReconnectDialog); // nothing left to cancel
+            mCancelReconnectDialog = null;
+        }
+
         if (service == null || isFinishing() || isDestroyed()) {
             return;
         }
 
         switch (service.getConnectionState()) {
             case CONNECTING:
+                if (mumla != null && mumla.isOutageAcknowledged()) {
+                    break;
+                }
                 Server server = service.getTargetServer();
                 String host = server != null ? server.getHost() : "";
                 mConnectingDialog = new MaterialAlertDialogBuilder(this)
@@ -905,6 +917,11 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                         .setCancelable(true)
                         .setOnCancelListener(dialog -> {
                             IMumlaService currentService = getService();
+                            if (currentService != null && currentService.isRetryAttempt()) {
+                                // Closing the window is no wish to stop reconnecting.
+                                currentService.acknowledgeOutage();
+                                return;
+                            }
                             if (currentService != null) {
                                 currentService.disconnect();
                             }
@@ -918,7 +935,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 IMumlaService current = getService();
                 if (current != null && !current.isErrorShown()) {
                     HumlaException error = current.getConnectionError();
-                    showConnectionError(ConnectionErrorPresenter.present(
+                    mErrorDialog = showConnectionError(ConnectionErrorPresenter.present(
                             DisconnectInfo.from(error, current.isReconnecting()), error != null));
                 }
                 break;
@@ -926,7 +943,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     }
 
     /** Builds and shows the "connection lost" dialog described by {@code spec}. */
-    private void showConnectionError(@NonNull ConnectionErrorPresenter.DialogSpec spec) {
+    private AlertDialog showConnectionError(@NonNull ConnectionErrorPresenter.DialogSpec spec) {
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
         builder.setTitle(spec.title);
         String message = spec.messageUnknown ? getString(R.string.unknown) : spec.message;
@@ -946,17 +963,34 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
         builder.setPositiveButton(spec.positiveLabel,
                 (dialog, which) -> runErrorAction(spec.positive, passwordField));
         if (spec.negative != null) {
-            builder.setNegativeButton(android.R.string.cancel,
+            builder.setNegativeButton(spec.negativeLabel,
                     (dialog, which) -> runErrorAction(spec.negative, passwordField));
         }
         builder.setCancelable(false);
-        mErrorDialog = builder.show();
+        AlertDialog shown = builder.show();
+        Button positive = shown.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (positive != null && passwordField == null) {
+            positive.requestFocus(); // with keys only, OK must not land on cancel
+        }
+        return shown;
     }
 
     private void runErrorAction(@NonNull ConnectionErrorPresenter.Action action,
                                 @Nullable EditText passwordField) {
         IMumlaService s = getService();
         switch (action) {
+            case KEEP_RECONNECTING:
+                if (s != null) {
+                    s.acknowledgeOutage();
+                }
+                break;
+            case CONFIRM_CANCEL_RECONNECT:
+                if (s != null) {
+                    s.acknowledgeOutage(); // no retry window over the question
+                    mCancelReconnectDialog = showConnectionError(ConnectionErrorPresenter
+                            .confirmCancelReconnect(getString(R.string.cancel_reconnect_confirm)));
+                }
+                break;
             case CANCEL_RECONNECT:
                 if (s != null) {
                     s.cancelReconnect();
@@ -971,7 +1005,10 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 server.setPassword(passwordField.getText().toString());
                 if (server.isSaved() && mDatabase != null) {
                     final ServerStore db = mDatabase;
-                    AppExecutors.io().execute(() -> db.updateServer(server));
+                    // Only the password: this Server carries the name we asked for, not the one saved.
+                    final long id = server.getId();
+                    final String password = server.getPassword();
+                    AppExecutors.io().execute(() -> db.updatePassword(id, password));
                 }
                 connectToServer(server);
                 break;

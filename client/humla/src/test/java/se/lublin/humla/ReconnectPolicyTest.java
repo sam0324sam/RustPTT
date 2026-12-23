@@ -1,6 +1,5 @@
 package se.lublin.humla;
 
-import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -35,6 +34,8 @@ public class ReconnectPolicyTest {
         // Older servers refuse a ghost's name until it times out, so keep trying.
         assertFalse(HumlaService.needsUserAction(reject(Mumble.Reject.RejectType.UsernameInUse)));
         assertFalse(HumlaService.needsUserAction(reject(Mumble.Reject.RejectType.ServerFull)));
+        // "Update the app": rolling the server back must be enough to get old radios back.
+        assertFalse(HumlaService.needsUserAction(reject(Mumble.Reject.RejectType.WrongVersion)));
         assertFalse(HumlaService.needsUserAction(new HumlaException("lost",
                 HumlaException.HumlaDisconnectReason.SOCKET_IO_ERROR)));
         assertFalse(HumlaService.needsUserAction(new HumlaException("timeout",
@@ -42,14 +43,9 @@ public class ReconnectPolicyTest {
     }
 
     @Test
-    public void backoffGrowsToTenSecondsAndStaysThere() {
-        // A reclaimed server drops every radio just before it goes; each must find the rebuilt
-        // one within about 10 s, not after a minute-long wait.
-        int[] expected = {6000, 10000, 10000, 10000};
-        int delay = 3000;
-        for (int want : expected) {
-            delay = HumlaService.nextReconnectDelay(delay);
-            assertEquals(want, delay);
-        }
+    public void unreadableTlsAnswerKeepsRetrying() {
+        // One bad answer (a captive portal, a broken proxy) must not take the radio off the air.
+        assertFalse(HumlaService.needsUserAction(new HumlaException("TLS handshake failed",
+                HumlaException.HumlaDisconnectReason.TLS_HANDSHAKE_FAILED)));
     }
 }

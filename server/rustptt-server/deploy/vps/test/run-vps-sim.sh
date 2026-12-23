@@ -141,6 +141,10 @@ b=/var/lib/rustptt-server/backup
 check "backup timer enabled"   "systemctl is-enabled --quiet rustptt-state-backup.timer && systemctl is-active --quiet rustptt-state-backup.timer"
 systemctl start rustptt-state-backup.service
 check "backup written 0600"    "f=$b/rustptt-server-\$(date +%Y%m%d).json; [ \$(stat -c %a:%U \$f) = 600:rustptt ] && cmp -s \$f /var/lib/rustptt-server/rustptt-server.json && [ \$(stat -c %a:%U $b) = 700:rustptt ] && ! test -e $b/.tmp"
+# No radio has logged in here, so the names table is made up; its content does not matter.
+install -m 0600 -o rustptt -g rustptt /dev/stdin /var/lib/rustptt-server/names.json <<<'{"version":1,"names":[]}'
+systemctl start rustptt-state-backup.service
+check "names backup written 0600" "f=$b/names-\$(date +%Y%m%d).json; [ \$(stat -c %a:%U \$f) = 600:rustptt ] && cmp -s \$f /var/lib/rustptt-server/names.json"
 for d in 20260101 20260102 20260103 20260104 20260105 20260106 20260107 20260108 20260109 20260110 20260111 20260112 20260113 20260114 20260115 20260116; do
   cp /var/lib/rustptt-server/rustptt-server.json $b/rustptt-server-$d.json
 done

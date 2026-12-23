@@ -12,8 +12,8 @@ impl Server {
         if kind != Kind::Upload {
             return;
         }
-        let (name, role) = match self.world.lock().unwrap().user(client.session) {
-            Some(u) => (u.name.clone(), u.role),
+        let (who, role) = match self.world.lock().unwrap().user(client.session) {
+            Some(u) => (u.who(), u.role),
             None => return,
         };
         if role != 1 && role != 2 {
@@ -32,6 +32,7 @@ impl Server {
                 },
             )
         };
+        let name = who.name.clone();
         let data = m.data.unwrap_or_default();
         let now = crate::loc_io::now_ms();
         if data.len() > logs::MAX_UPLOAD {
@@ -46,6 +47,13 @@ impl Server {
             return;
         }
         let reason = m.reason.unwrap_or_default();
+        let data = match logs::with_header(&who, &data) {
+            Ok(d) => d,
+            Err(e) => {
+                warn!(%name, "log header failed: {e}");
+                data
+            }
+        };
         let dir = self.cfg.data_dir.clone();
         let client = client.clone();
         let (total, pruning, cap) = (self.log_total.clone(), self.log_pruning.clone(), self.cfg.log_max_total);
@@ -58,7 +66,7 @@ impl Server {
             }
             match logs::save_log(&dir, &name, &reason, &data, now).await {
                 Ok(path) => {
-                    info!(%name, path = %path.display(), size = data.len(), "log stored");
+                    info!(path = %path.display(), size = data.len(), "log stored: {who}");
                     client.send(ack(None));
                 }
                 Err(e) => {
@@ -79,9 +87,33 @@ impl Server {
         }
         let srv = self.clone();
         tokio::spawn(async move {
+            srv.release_names(now_ms).await;
             srv.send_log_requests(now_ms).await;
             srv.log_requesting.store(false, Ordering::Release);
         });
+    }
+
+    /// `rustptt-server release-name`: forgets who has a name. The table belongs to the running
+    /// server, so the command only leaves a request file. Someone online keeps the name until
+    /// they leave or log in again.
+    async fn release_names(&self, now_ms: i64) {
+        for req in logs::pending_releases(&self.cfg.data_dir, now_ms).await {
+            let released = {
+                let mut w = self.world.lock().unwrap();
+                let r = w.names.release(&req.name);
+                if r.is_some() {
+                    self.persist_names(&w);
+                }
+                r
+            };
+            match released {
+                Some(r) => info!(requested = %r.requested, device = r.device().short(), "name released: {}", r.name),
+                None => warn!("release-name: nobody has the name {}", req.name),
+            }
+            if let Err(e) = tokio::fs::remove_file(&req.path).await {
+                warn!("names: removing {}: {e}", req.path.display());
+            }
+        }
     }
 
     async fn send_log_requests(&self, now_ms: i64) {

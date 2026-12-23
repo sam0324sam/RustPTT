@@ -329,13 +329,25 @@ public class HumlaConnection {
     }
 
     /**
-     * Pings at once (e.g. when the OS switches active networks); without a pong within 3 s the
+     * Pings at once (e.g. when the OS switches active networks, or a lost one is back). A newer
+     * probe replaces one still waiting for its pong, so there is never more than one. Without a pong within 3 s the
      * connection ends with NETWORK_LOST so HumlaService reconnects instead of stalling.
      */
     public void triggerNetworkProbe() {
         long link = mLink;
         if (link != 0L) {
             LinkNative.probeNetwork(link);
+        }
+    }
+
+    /**
+     * The same probe after a PTT press that got no answer. While one still waits for its pong
+     * this does nothing, so repeated presses neither stack probes nor put off the verdict.
+     */
+    public void checkLink() {
+        long link = mLink;
+        if (link != 0L) {
+            LinkNative.checkLink(link);
         }
     }
 

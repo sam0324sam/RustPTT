@@ -111,8 +111,8 @@ public class MumlaConnectionNotification {
 
     /**
      * Shows or updates the persistent foreground notification.
-     * Once FGS is active, subsequent updates use {@link NotificationManager#notify} so the
-     * foreground service is never stopped/restarted across reconnect cycles.
+     * Once FGS is active, updates replace the notification in place, so the foreground service is
+     * never stopped/restarted across reconnect cycles.
      */
     public void show() {
         boolean contentUnchanged = (mCustomContentText == null)
@@ -125,7 +125,7 @@ public class MumlaConnectionNotification {
         }
 
         Notification notification = buildNotification();
-        if (mForegroundActive) {
+        if (mForegroundActive && !updatesThroughStartForeground(Build.VERSION.SDK_INT)) {
             notifyInPlace(notification);
         } else {
             startForegroundSafely(notification);
@@ -226,6 +226,16 @@ public class MumlaConnectionNotification {
         return builder.build();
     }
 
+    /**
+     * Whether an update repeats startForeground() (same id: only the text changes) instead of
+     * {@link NotificationManager#notify}. The radio's Android 8.1 firmware silently drops every
+     * notify() of an app, which left the first text ("connecting") up for good. API 34+ checks the
+     * service types again on each startForeground(), which can fail in the background: notify there.
+     */
+    static boolean updatesThroughStartForeground(int sdkInt) {
+        return sdkInt < Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
+    }
+
     private void notifyInPlace(Notification notification) {
         try {
             NotificationManager manager = (NotificationManager) mService.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -281,8 +291,10 @@ public class MumlaConnectionNotification {
         } else {
             try {
                 mService.startForeground(NotificationIds.CONNECTION, notification);
+                if (!mForegroundActive) {
+                    telemetry.incrementCounter(TelemetryCodes.FGS_START_MIC_TOTAL);
+                }
                 mForegroundActive = true;
-                telemetry.incrementCounter(TelemetryCodes.FGS_START_MIC_TOTAL);
                 return;
             } catch (RuntimeException e) {
                 Log.w(TAG, "Failed to start foreground service, posting regular notification instead", e);

@@ -24,7 +24,6 @@
         android:key="defaultUsername"
         android:summary="@string/defaultUsernameSum"
         android:title="@string/defaultUsername"
-        android:defaultValue="@string/defaultUsernameDefault"
         app:iconSpaceReserved="false"/>
 
     <PreferenceCategory

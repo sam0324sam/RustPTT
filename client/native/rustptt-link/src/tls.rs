@@ -9,14 +9,14 @@
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme};
 
 use crate::DisconnectReason;
-use crate::keepalive::{CONNECT_TIMEOUT_MS, MAX_FRAME_LEN};
+use crate::keepalive::{CONNECT_TIMEOUT_MS, HANDSHAKE_TIMEOUT_MS, MAX_FRAME_LEN};
 
 /// A failure while connecting, with the reason the app's reconnect policy keys on.
 #[derive(Debug, Clone)]
@@ -112,6 +112,7 @@ pub struct TlsChannel {
     /// Held for every socket write; the buffer the pending records are swapped into.
     wr: Mutex<Vec<u8>>,
     sock: TcpStream,
+    peer: SocketAddr,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -122,25 +123,71 @@ fn is_timeout(e: &io::Error) -> bool {
     matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
 }
 
-/// Resolves `host`, connects with the 10 s timeout and completes the TLS handshake.
-/// `read_timeout` applies to the handshake and then to every read.
-pub fn connect(host: &str, port: u16, read_timeout: Duration) -> Result<TlsChannel, ConnectError> {
+/// The socket during the handshake: every read and write gets only the time left until the
+/// deadline, so a peer that trickles bytes cannot stretch it.
+struct UntilDeadline<'a> {
+    sock: &'a TcpStream,
+    deadline: Instant,
+}
+
+impl UntilDeadline<'_> {
+    fn left(&self) -> io::Result<Option<Duration>> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        Ok(Some(left))
+    }
+}
+
+impl Read for UntilDeadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.sock.set_read_timeout(self.left()?)?;
+        self.sock.read(buf)
+    }
+}
+
+impl Write for UntilDeadline<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.sock.set_write_timeout(self.left()?)?;
+        self.sock.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.sock.flush()
+    }
+}
+
+/// Resolves `host`, connects and completes the TLS handshake (10 s each), all before
+/// `deadline` except that a blocking DNS lookup cannot be cut short. `read_timeout` applies to
+/// every read and write after the handshake.
+pub fn connect(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+    read_timeout: Duration,
+) -> Result<TlsChannel, ConnectError> {
+    let timed_out = || ConnectError::new(DisconnectReason::ConnectTimeout, "Connection timed out");
     let addr: SocketAddr = (host, port)
         .to_socket_addrs()
         .ok()
         .and_then(|mut a| a.next())
         .ok_or_else(|| ConnectError::new(DisconnectReason::DnsFailed, "Could not resolve host"))?;
-    let sock = TcpStream::connect_timeout(&addr, Duration::from_millis(CONNECT_TIMEOUT_MS))
-        .map_err(|e| {
-            if is_timeout(&e) {
-                ConnectError::new(DisconnectReason::ConnectTimeout, "Connection timed out")
-            } else {
-                ConnectError::new(
-                    DisconnectReason::SocketIoError,
-                    format!("Socket error while communicating with host: {e}"),
-                )
-            }
-        })?;
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(timed_out());
+    }
+    let tcp_timeout = left.min(Duration::from_millis(CONNECT_TIMEOUT_MS));
+    let sock = TcpStream::connect_timeout(&addr, tcp_timeout).map_err(|e| {
+        if is_timeout(&e) {
+            timed_out()
+        } else {
+            ConnectError::new(
+                DisconnectReason::SocketIoError,
+                format!("Socket error while communicating with host: {e}"),
+            )
+        }
+    })?;
     let io_err = |e: io::Error| {
         ConnectError::new(
             DisconnectReason::SocketIoError,
@@ -151,8 +198,6 @@ pub fn connect(host: &str, port: u16, read_timeout: Duration) -> Result<TlsChann
     socket2::SockRef::from(&sock)
         .set_keepalive(true)
         .map_err(io_err)?;
-    sock.set_read_timeout(Some(read_timeout)).map_err(io_err)?;
-    sock.set_write_timeout(Some(read_timeout)).map_err(io_err)?;
 
     // An IP address gives ServerName::IpAddress, which sends no SNI; a DNS name sends it.
     let name = ServerName::try_from(host.to_owned())
@@ -163,22 +208,28 @@ pub fn connect(host: &str, port: u16, read_timeout: Duration) -> Result<TlsChann
             format!("TLS handshake failed: {e}"),
         )
     })?;
-    let mut s = &sock;
+    let mut io = UntilDeadline {
+        sock: &sock,
+        deadline: deadline.min(Instant::now() + Duration::from_millis(HANDSHAKE_TIMEOUT_MS)),
+    };
     while conn.is_handshaking() {
-        if let Err(e) = conn.complete_io(&mut s) {
-            let reason = if is_timeout(&e) {
-                DisconnectReason::ConnectTimeout
+        if let Err(e) = conn.complete_io(&mut io) {
+            return Err(if is_timeout(&e) {
+                timed_out()
+            } else if e.kind() == ErrorKind::InvalidData {
+                // rustls reports TLS errors as InvalidData. This reason is retried only once a minute.
+                ConnectError::new(
+                    DisconnectReason::TlsHandshakeFailed,
+                    format!("TLS handshake failed: {e}"),
+                )
             } else {
-                DisconnectReason::TlsHandshakeFailed
-            };
-            let message = if is_timeout(&e) {
-                "Connection timed out".to_owned()
-            } else {
-                format!("TLS handshake failed: {e}")
-            };
-            return Err(ConnectError::new(reason, message));
+                // The connection broke, e.g. a server going down accepted and closed: retry.
+                io_err(e)
+            });
         }
     }
+    sock.set_read_timeout(Some(read_timeout)).map_err(io_err)?;
+    sock.set_write_timeout(Some(read_timeout)).map_err(io_err)?;
     Ok(TlsChannel {
         tls: Mutex::new(Tls {
             conn,
@@ -187,10 +238,16 @@ pub fn connect(host: &str, port: u16, read_timeout: Duration) -> Result<TlsChann
         }),
         wr: Mutex::new(Vec::with_capacity(4096)),
         sock,
+        peer: addr,
     })
 }
 
 impl TlsChannel {
+    /// The server address this channel is connected to.
+    pub fn peer(&self) -> SocketAddr {
+        self.peer
+    }
+
     /// Writes one frame as one TLS record. Blocks while the socket is full (bounded by the
     /// write timeout).
     pub fn write_frame(&self, msg_type: u16, body: &[u8]) -> io::Result<()> {

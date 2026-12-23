@@ -76,6 +76,14 @@ impl Identity {
     }
 }
 
+/// A valid device id derived from `name` (case-insensitive).
+pub fn device_for(name: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    name.to_lowercase().hash(&mut h);
+    format!("{:032x}", u128::from(h.finish()) << 64 | 0x1234)
+}
+
 pub struct TestClient {
     rd: ReadHalf<TlsStream<TcpStream>>,
     wr: WriteHalf<TlsStream<TcpStream>>,
@@ -225,7 +233,14 @@ impl TestClient {
     }
 
     /// `login` declaring a RustPTT role (0 = stock client, 1 = radio, 2 = phone).
+    /// Sends [`device_for`] the name, so the same name is the same device; SuperUser sends none.
     pub async fn login_as(&mut self, name: &str, password: &str, role: u32) -> Result<(), mp::Reject> {
+        let device = (!name.eq_ignore_ascii_case("SuperUser")).then(|| device_for(name));
+        self.login_device(name, password, role, device.as_deref()).await
+    }
+
+    /// `login_as` with an explicit device id (None sends no id, like an app from before it).
+    pub async fn login_device(&mut self, name: &str, password: &str, role: u32, device: Option<&str>) -> Result<(), mp::Reject> {
         self.send(MsgType::Version, &mp::Version { version_v1: Some(0x010205), release: Some("test".into()), ..Default::default() }).await;
         self.send(
             MsgType::Authenticate,
@@ -234,6 +249,7 @@ impl TestClient {
                 password: Some(password.into()),
                 opus: Some(true),
                 rustptt_role: (role != 0).then_some(role),
+                rustptt_device_id: device.map(Into::into),
                 ..Default::default()
             },
         )
@@ -258,6 +274,17 @@ impl TestClient {
             }
             self.login.push((ty, body));
         }
+    }
+
+    /// The name the server gave this client, from the login messages.
+    pub fn assigned_name(&self) -> String {
+        self.login
+            .iter()
+            .filter(|(t, _)| *t == MsgType::UserState)
+            .map(|(_, b)| mp::UserState::decode(b.clone()).unwrap())
+            .find(|u| u.session == Some(self.session))
+            .and_then(|u| u.name)
+            .expect("own UserState")
     }
 
     pub async fn udp_socket(&mut self) -> &UdpSocket {

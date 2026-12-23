@@ -69,7 +69,8 @@ public interface IHumlaService {
     boolean isReconnecting();
 
     /**
-     * Cancels any future reconnection attempts. Does nothing if reconnection is not in progress.
+     * Cancels any future reconnection attempts, and a retry under way. Does nothing if reconnection
+     * is not in progress. A PTT press starts it again.
      */
     void cancelReconnect();
 

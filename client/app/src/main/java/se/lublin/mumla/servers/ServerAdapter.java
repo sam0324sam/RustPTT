@@ -122,7 +122,9 @@ public abstract class ServerAdapter<E extends Server> extends ArrayAdapter<E> {
         holder.nameText.setText(server.getName());
 
         if (holder.userText != null) {
-            holder.userText.setText(server.getUsername());
+            String user = LoginName.clean(server.getUsername());
+            holder.userText.setText(user);
+            holder.userText.setVisibility(user.isEmpty() ? View.GONE : View.VISIBLE);
         }
         if (holder.addressText != null) {
             holder.addressText.setText(server.getHost()

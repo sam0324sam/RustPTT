@@ -13,6 +13,7 @@ use crate::guard::{ip_key, AuthThrottle, PreAuthGuard, PreAuthLimiter, AUTH_THRO
 use crate::loc_io::{LocDir, LocWriter};
 use crate::location::LocationStore;
 use crate::logs::{self, RateLimiter};
+use crate::names::{self, name_key, DeviceId, Names, NamesStore, Who, MAX_NAME_LEN};
 use crate::ota::{self, OtaStore};
 use crate::proto::{frame, mp, perm, MsgType};
 use crate::state::{constant_time_eq, ChannelRecord, PasswordHash, State, Store};
@@ -34,11 +35,14 @@ pub const SERVER_VERSION: u32 = crate::proto::version_v1(1, 2, 5);
 pub const SUPERUSER_ID: u32 = 0;
 pub const SUPERUSER_NAME: &str = "SuperUser";
 const MAX_TEXT_LEN: usize = 5000;
-const MAX_NAME_LEN: usize = 100;
 /// How often the floor timeouts are checked.
 pub const FLOOR_TICK: Duration = Duration::from_millis(100);
-/// Sent to a session replaced by a newer login with the same name (shown on the kicked device).
-const REPLACED_REASON: &str = "此名稱已在其他裝置登入";
+/// Sent to a session replaced by a newer login of the same device, or of SuperUser (shown on the
+/// kicked device).
+const REPLACED_REASON: &str = "此裝置已在另一個連線登入";
+const SU_REPLACED_REASON: &str = "管理員已在其他裝置登入";
+/// Reject text (as `WrongVersion`) for a login without a valid device id.
+const NO_DEVICE_ID_REASON: &str = "App 版本太舊，無法登入，請更新 App";
 /// Reject text (sent as `RejectType::None`) for logins from an address banned for failed
 /// logins. The wait is the ban length rounded up to whole minutes, so the two never disagree.
 pub fn banned_reason(ban: Duration) -> String {
@@ -57,6 +61,10 @@ pub const MAX_TEXT_TARGETS: usize = 256;
 #[derive(Clone, Debug)]
 pub struct UserInfo {
     pub name: String,
+    /// The name asked for at login (empty: none); `name` is what the server made of it.
+    pub requested: String,
+    /// None only for SuperUser. Never sent to anyone and logged in short form only.
+    pub device: Option<DeviceId>,
     pub user_id: Option<u32>,
     pub channel: u32,
     pub self_mute: bool,
@@ -70,6 +78,14 @@ pub struct UserInfo {
 impl UserInfo {
     fn is_admin(&self) -> bool {
         self.user_id == Some(SUPERUSER_ID)
+    }
+
+    fn who(&self) -> Who {
+        Who {
+            name: self.name.clone(),
+            requested: self.requested.clone(),
+            device: self.device.as_ref().map(|d| d.short().to_string()).unwrap_or_default(),
+        }
     }
 
     fn perms(&self) -> u32 {
@@ -100,6 +116,8 @@ pub struct World {
     pub conns: HashMap<u32, Conn>,
     next_session: u32,
     state: State,
+    /// Which device has which name, online or not.
+    names: Names,
     /// Who holds the floor of each channel.
     pub floor: Floors,
     /// For the UDP copies of floor messages.
@@ -388,7 +406,11 @@ pub struct Server {
     store: Arc<Store>,
     /// Generation of the last state snapshot taken (bumped under `world`, so it follows the order of changes).
     state_gen: AtomicU64,
-    /// State writes queued or running on the blocking pool (waited on at shutdown).
+    names_store: Arc<NamesStore>,
+    names_gen: AtomicU64,
+    /// The last write of names.json failed: tried again every hour and at shutdown.
+    names_unsaved: Arc<AtomicBool>,
+    /// State and names writes queued or running on the blocking pool (waited on at shutdown).
     state_writes: Arc<AtomicUsize>,
     pub udp: Arc<UdpSocket>,
     /// Voice delivery (UDP or tunnel) and the terminator resend; shared with the denoise workers.
@@ -430,7 +452,8 @@ pub struct Server {
 
 impl Server {
     pub fn new(cfg: Config, mut state: State, store: Store, udp: Arc<UdpSocket>, loc_dir: LocDir) -> anyhow::Result<Self> {
-        if let Some(pw) = &cfg.superuser_password {
+        // A blank password is no password: SuperUser stays locked.
+        if let Some(pw) = cfg.superuser_password.as_ref().filter(|pw| !pw.trim().is_empty()) {
             if crate::state::set_superuser_password(&mut state, pw) {
                 store.save(&state)?;
                 info!("SuperUser password set from MUMBLE_SUPERUSER_PASSWORD");
@@ -446,6 +469,8 @@ impl Server {
         let locations = Arc::new(Mutex::new(LocationStore::new()));
         let loc_writer = LocWriter::spawn(loc_dir, locations.clone());
         let ota_dir = cfg.ota_dir.clone();
+        let names_store = NamesStore::new(&cfg.data_dir);
+        let names = names_store.load(crate::loc_io::now_ms())?;
         let preauth = PreAuthLimiter::new(cfg.max_preauth_per_ip);
         let auth_throttle =
             AuthThrottle::new(cfg.auth_fail_limit, cfg.auth_fail_window, cfg.auth_ban, AUTH_THROTTLE_MAX_IPS);
@@ -458,11 +483,15 @@ impl Server {
                 conns: HashMap::new(),
                 next_session: 1,
                 state,
+                names,
                 floor: Floors::default(),
                 voice_out: voice_out.clone(),
             })),
             store: Arc::new(store),
             state_gen: AtomicU64::new(0),
+            names_store: Arc::new(names_store),
+            names_gen: AtomicU64::new(0),
+            names_unsaved: Arc::new(AtomicBool::new(false)),
             state_writes: Arc::new(AtomicUsize::new(0)),
             voice_out,
             udp,
@@ -531,8 +560,38 @@ impl Server {
         });
     }
 
+    /// `persist` for `names.json`; call it while holding `world`, so writes follow the changes.
+    fn persist_names(&self, w: &World) {
+        let snapshot = w.names.clone();
+        let generation = self.names_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        let (store, writes) = (self.names_store.clone(), self.state_writes.clone());
+        let unsaved = self.names_unsaved.clone();
+        unsaved.store(false, Ordering::Release);
+        writes.fetch_add(1, Ordering::AcqRel);
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = store.save_generation(generation, &snapshot) {
+                warn!("saving names failed: {e:#}");
+                unsaved.store(true, Ordering::Release);
+            }
+            writes.fetch_sub(1, Ordering::AcqRel);
+        });
+    }
+
+    /// Hourly: a device online for weeks must not look unused after a crash.
+    pub fn refresh_names(&self, now_ms: i64) {
+        let mut w = self.world.lock().unwrap();
+        let online: Vec<DeviceId> = w.authed().filter_map(|(_, u)| u.device.clone()).collect();
+        let changed = online.iter().fold(false, |acc, d| w.names.seen(d, now_ms) | acc);
+        if changed || self.names_unsaved.load(Ordering::Acquire) {
+            self.persist_names(&w);
+        }
+    }
+
     /// Waits (up to [`STATE_FLUSH_WAIT`]) for queued state writes to finish; called at shutdown.
     pub async fn flush_state(&self) {
+        if self.names_unsaved.load(Ordering::Acquire) {
+            self.persist_names(&self.world.lock().unwrap());
+        }
         let deadline = tokio::time::Instant::now() + STATE_FLUSH_WAIT;
         while self.state_writes.load(Ordering::Acquire) != 0 {
             if tokio::time::Instant::now() >= deadline {
@@ -591,12 +650,15 @@ impl Server {
                 }
                 info!(
                     session = client.session,
-                    name = %u.name,
                     voice_dropped,
                     resyncs,
                     path_switches,
-                    "disconnected: {reason}"
+                    "disconnected: {reason}: {}",
+                    u.who()
                 );
+                if u.device.as_ref().is_some_and(|d| w.names.seen(d, crate::loc_io::now_ms())) {
+                    self.persist_names(&w);
+                }
                 self.forget_speaker(client.session);
                 w.broadcast(&frame(
                     MsgType::UserRemove,
@@ -763,7 +825,8 @@ impl Server {
     pub async fn authenticate(self: &Arc<Self>, client: &Arc<Client>, m: mp::Authenticate) -> Flow {
         use mp::reject::RejectType;
         let name = m.username().trim().to_string();
-        if !valid_name(&name) {
+        // An empty name is fine: the server gives one.
+        if !name.is_empty() && !valid_name(&name) {
             client.send(reject(RejectType::InvalidUsername, "Invalid username"));
             return Flow::Close("invalid username");
         }
@@ -773,11 +836,14 @@ impl Server {
             client.send(reject(RejectType::None, &banned_reason(self.cfg.auth_ban)));
             return Flow::Close("auth throttled");
         }
-        let is_su = name.eq_ignore_ascii_case(SUPERUSER_NAME);
+        // Anything that looks like SuperUser is SuperUser: it needs the admin password and is
+        // never let in as an ordinary user or under a numbered name.
+        let is_su = names::is_superuser(&name);
         let ok = if is_su {
             // Clone the hash under a short world lock; never verify while holding it.
             let hash = self.world.lock().unwrap().state.superuser.clone();
             match hash {
+                Some(_) if m.password().trim().is_empty() => false,
                 Some(hash) => self.verify_superuser(hash, m.password().to_owned()).await,
                 None => false,
             }
@@ -801,7 +867,14 @@ impl Server {
                 Flow::Close("wrong server password")
             };
         }
-        self.finish_auth(client, name, is_su, m.rustptt_role())
+        // Only now, with the password right, does the device id count.
+        let device = DeviceId::parse(m.rustptt_device_id());
+        if device.is_none() && !is_su {
+            info!(peer = %client.peer, requested = %name, "login refused: no valid device id (old app)");
+            client.send(reject(RejectType::WrongVersion, NO_DEVICE_ID_REASON));
+            return Flow::Close("no device id");
+        }
+        self.finish_auth(client, name, is_su, m.rustptt_role(), device)
     }
 
     /// Verifies the SuperUser password on the blocking pool, one check at a time. The permit
@@ -817,7 +890,7 @@ impl Server {
     }
 
     /// Admits an authenticated connection (synchronous, under `world`).
-    fn finish_auth(&self, client: &Arc<Client>, name: String, is_su: bool, role: u32) -> Flow {
+    fn finish_auth(&self, client: &Arc<Client>, requested: String, is_su: bool, role: u32, device: Option<DeviceId>) -> Flow {
         use mp::reject::RejectType;
         let mut w = self.world.lock().unwrap();
         // The connection may have been dropped (timeout, shutdown) while the password was checked.
@@ -827,24 +900,26 @@ impl Server {
         }
         client.release_preauth();
 
-        // Same name already connected: the newer login wins, like commercial PoC radios. The
-        // password was checked above, so this needs no client certificate (radios have none).
-        // It covers ghosts left behind by a dead network path (switching Wi-Fi/4G) and a second
-        // device using the same name; the kicked client is told why so it stops reconnecting.
-        let existing = w
+        // The same device (or SuperUser) already connected: the newer login wins. That is mostly a
+        // ghost left behind by a dead network path (switching Wi-Fi/4G); the kicked client is told
+        // why so it stops reconnecting. Another device with the same name is left alone and this
+        // one gets a number. SuperUser and ordinary users never replace each other.
+        let existing: Vec<(Arc<Client>, UserInfo)> = w
             .authed()
-            .find(|(c, u)| c.session != client.session && u.name.eq_ignore_ascii_case(&name))
-            .map(|(c, u)| (c.clone(), u.channel));
-        if let Some((old, old_channel)) = existing {
-            info!(old = old.session, new = client.session, name = %name, peer = %client.peer, "newer login replaces session");
+            .filter(|(c, u)| c.session != client.session && u.is_admin() == is_su && (is_su || u.device == device))
+            .map(|(c, u)| (c.clone(), u.clone()))
+            .collect();
+        for (old, u) in &existing {
+            info!(old = old.session, new = client.session, peer = %client.peer, "newer login replaces session: {}", u.who());
             w.conns.remove(&old.session);
-            let actions = w.floor.leave(old_channel, old.session, false, Instant::now());
+            let actions = w.floor.leave(u.channel, old.session, false, Instant::now());
             w.emit_floor(actions);
-            self.udp_map.lock().unwrap().retain(|_, c| !Arc::ptr_eq(c, &old));
+            self.udp_map.lock().unwrap().retain(|_, c| !Arc::ptr_eq(c, old));
             self.forget_speaker(old.session);
+            let reason = if is_su { SU_REPLACED_REASON } else { REPLACED_REASON };
             old.send(frame(
                 MsgType::UserRemove,
-                &mp::UserRemove { session: old.session, reason: Some(REPLACED_REASON.into()), ..Default::default() },
+                &mp::UserRemove { session: old.session, reason: Some(reason.into()), ..Default::default() },
             ));
             w.broadcast(&frame(MsgType::UserRemove, &mp::UserRemove { session: old.session, ..Default::default() }));
             old.close();
@@ -856,8 +931,26 @@ impl Server {
             return Flow::Close("server full");
         }
 
+        let name = match &device {
+            Some(device) if !is_su => {
+                let online_names: HashSet<String> = w.authed().map(|(_, u)| name_key(&u.name)).collect();
+                let online: HashSet<DeviceId> = w.authed().filter_map(|(_, u)| u.device.clone()).collect();
+                let now = crate::loc_io::now_ms();
+                let (name, changed) = w.names.assign(device, &requested, &online_names, &online, now);
+                if changed {
+                    self.persist_names(&w);
+                }
+                if !w.names.has(device) {
+                    warn!(%name, "names.json is full of reserved names; this name is not kept after logout");
+                }
+                name
+            }
+            _ => SUPERUSER_NAME.to_string(),
+        };
         let info = UserInfo {
             name: name.clone(),
+            requested,
+            device,
             user_id: is_su.then_some(SUPERUSER_ID),
             channel: 0,
             self_mute: false,
@@ -914,11 +1007,28 @@ impl Server {
                 ..Default::default()
             },
         ));
-        info!(session = client.session, name = %name, peer = %client.peer, admin = is_su, "authenticated");
+        let who = info.who();
+        info!(session = client.session, peer = %client.peer, admin = is_su, "authenticated: {who}");
+        if who.name != who.requested {
+            info!(session = client.session, "name given by the server: {who}");
+        }
         // Release world before locking locations (a SUBSCRIBE may hold it while cloning the
         // store) and before publish, which takes world itself.
         drop(w);
-        let online = self.locations().member(&name, client.session);
+        // A device that came back under another name is no longer online as the old one.
+        for (_, u) in existing.iter().filter(|(_, u)| u.name.to_lowercase() != name.to_lowercase()) {
+            let offline = self.locations().member(&u.name, 0);
+            if let Some(member) = offline {
+                self.publish(member);
+            }
+        }
+        let online = {
+            let mut locations = self.locations();
+            if !is_su {
+                locations.forget_other_device(&who);
+            }
+            locations.member(&name, client.session)
+        };
         if let Some(member) = online {
             self.publish(member);
         }

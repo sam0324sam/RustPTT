@@ -64,6 +64,9 @@ final class LinkNative {
 
     static native void probeNetwork(long link);
 
+    /** {@link #probeNetwork}, unless one is still waiting for its pong. */
+    static native void checkLink(long link);
+
     /** Round-trip time in ms, -1 = no pong. */
     static native long pingAndAwaitPongMs(long link, long timeoutMs);
 

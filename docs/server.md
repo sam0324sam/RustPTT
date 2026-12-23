@@ -47,7 +47,7 @@
 ## 功能一覽
 
 * **AI 降噪**：每位發話者分開處理，延遲約 20 ms；CPU 跟不上時自動改為不降噪，聲音不會中斷。
-* **像商用對講機一樣簡單**：不用註冊帳號，只要名字和伺服器密碼；同名的新登入會踢掉舊連線，被踢的一方不會一直重連。
+* **像商用對講機一樣簡單**：不用註冊帳號，只要伺服器密碼，名字可不填；兩台同名時後來的自動加 `_2`、`_3`，不會互踢。
 * **4G 省電**：900 秒閒置逾時、探測連線、對講機待機走 TCP，一說話就自動切回 UDP。
 * **定位**：對講機把定位點附在心跳裡上傳；手機打開地圖時即時收到所有人的位置，也能一鍵要大家立刻回報。
 * **APK 更新（OTA）**：透過同一條連線發送新版 App，可續傳、會驗證 sha256；CI 可以自動推送新版到伺服器。
@@ -73,8 +73,8 @@
 | 實作 | C++／Qt，需 Qt、Protobuf、資料庫等函式庫 | 純 Rust（tokio），單一執行檔；Linux 發行版為 musl 靜態連結，不需任何執行期函式庫 |
 | 資源目標 | 一般伺服器 | 1 vCPU / 512 MB VPS（以此規格測試）；用 mimalloc，定位與日誌的磁碟 I/O 不在語音執行緒上做 |
 | 協定版本 | 1.5（含新版 protobuf UDP 格式） | 對外宣告 **1.2.5**：TLS 1.2/1.3 控制通道＋舊版 UDP 語音（OCB2-AES128），UDP 不通時走 TCP（UDPTunnel）。只支援 **Opus** |
-| 資料儲存 | SQLite／MySQL／PostgreSQL | **沒有資料庫**：一個 JSON 檔 `rustptt-server.json`（TLS 憑證、SuperUser 密碼雜湊、頻道樹） |
-| 使用者帳號 | 可註冊，以用戶端憑證辨識 | **不能註冊**，使用者只有名稱。**同名的新登入會踢掉舊連線**（像商用 PoC 對講機），被踢的一方收到原因，不會一直重連 |
+| 資料儲存 | SQLite／MySQL／PostgreSQL | **沒有資料庫**：JSON 檔 `rustptt-server.json`（TLS 憑證、SuperUser 密碼雜湊、頻道樹）與 `names.json`（哪台裝置用哪個名稱） |
+| 使用者帳號 | 可註冊，以用戶端憑證辨識 | **不能註冊**。App 登入時送出隨機的裝置識別碼：同一台重連會取代自己的舊連線，不同台同名就加編號（見〈名稱與裝置識別碼〉）。**沒送識別碼的用戶端（舊版 App、一般 Mumble 用戶端）不能登入**，SuperUser 除外 |
 | 權限 | ACL、群組 | **沒有 ACL**：所有人可進任何頻道、說話、傳文字；只有 `SuperUser` 能建立／刪除頻道、移動別人 |
 | 管理方式 | 桌面版用戶端、ICE／gRPC、設定檔 | 用手機（RustPTT App）以 `SuperUser` 登入管理；沒有 ICE／gRPC 或其他管理介面 |
 | 語音處理 | 只轉發 | 每位發話者經 **DPDFNet 降噪**後重新編碼再轉發（見〈伺服器端降噪〉） |
@@ -94,6 +94,7 @@
 | 位置 | 欄位／訊息 | 用途 |
 | :--- | :--- | :--- |
 | `Authenticate` 欄位 100 | `rustptt_role` | 1 = 對講機、2 = 手機（0 = 未指定，定位／OTA／日誌不開放） |
+| `Authenticate` 欄位 101 | `rustptt_device_id` | 裝置識別碼，32 個十六進位字元。用來分辨裝置，不是密碼 |
 | `Ping` 欄位 100、101 | `rustptt_probe`、`rustptt_timeout_s` | 探測連線；伺服器回覆附上 `timeout` 秒數 |
 | `Ping` 欄位 102–104 | `rustptt_fixes`、`rustptt_health`、`rustptt_fix_ack` | 心跳帶定位點與裝置狀態；回覆帶已收下的最大序號 |
 | TCP 訊息類型 100 | `RustpttLocation` | `SUBSCRIBE`／`UNSUBSCRIBE`／`LOCATE_NOW`（手機）、`SNAPSHOT`／`UPDATE`／`REPORT_NOW`（伺服器） |
@@ -101,6 +102,18 @@
 | TCP 訊息類型 102 | `RustpttLog` | `UPLOAD`／`ACK`、伺服器發出的 `REQUEST` |
 | TCP 訊息類型 103 | `RustpttFloor` | 發話權：`REQUEST`／`RELEASE`（對講機）、`GRANTED`／`DENIED`／`TAKEN`／`IDLE`／`REVOKED`（伺服器） |
 | UDP 類型 5 | `RustpttFloor` 的 UDP 副本 | 標頭 `0xA0` 後接同一份 protobuf；以 `request_id` 與每頻道 `seq` 去重 |
+
+### 名稱與裝置識別碼
+
+* App 第一次使用時產生隨機識別碼並存在本機；覆蓋更新會保留，清除 App 資料或重裝會換新的。**做整台映像檔複製前不要先開過 App**，否則兩台識別碼相同，會互相取代。
+* 登入順序：先檢查封鎖與密碼，通過後才看識別碼。沒送或格式錯誤就拒絕，並提示更新 App；這不計入登入失敗次數。
+* 同識別碼＝同一台：取代舊連線，拿回同一個名稱。不同識別碼同名（不分大小寫、全形半形）：依序試 `小明`、`小明_2`、`小明_3`，含編號最長 100 字。
+* 名稱沒填時一律用 `User`，不分對講機或手機，一樣會加編號（`User_2`、`User_3`）。
+* 名稱記在 `names.json`，重啟後不變。離線保留 30 天（實際 30 到 31 天），期間別人拿不到。過期的紀錄等到名稱或位置有人要用時才刪。
+* `names.json` 有一筆壞掉時只略過那筆；整份壞掉時從空的開始。兩種情況都先把原檔複製成 `names.json.corrupt-<時間>`（含完整識別碼，不要外流）並記警告。檔案在但讀不到時，伺服器不啟動，也不動該檔；修好權限或磁碟後再啟動。
+* 最多記 1000 台。滿了又沒有過期紀錄時，新裝置照樣能登入，但名稱只用到離線為止，並記警告；已保留的名稱不會被擠掉。
+* `SuperUser` 只能用管理員密碼登入。大小寫、空白、全形或相似字母的寫法，以及 `SuperUser_2` 這類名稱都一樣；它不編號、不需要識別碼，新的登入取代舊的。
+* 備註：定位檔、上傳的日誌與伺服器登入／斷線紀錄都附上伺服器給的名稱、原本要求的名稱、識別碼前 8 碼。完整識別碼只存在 `names.json`，不會送給任何使用者。
 
 ### 探測連線與 900 秒逾時
 
@@ -120,6 +133,7 @@ RustPTT 在行動網路下改走 TCP 待機，並依電信自動學習心跳間�
   之後有新位置就推 `UPDATE`（每人每秒最多一次，期間的更新會合併）。使用者上線／離線也會推送。
 * `LOCATE_NOW`：手機要求所有在線的對講機與手機立刻定位回報，伺服器發 `REPORT_NOW` 給它們。全伺服器 **60 秒冷卻**，冷卻內的要求直接忽略。
 * 存檔：定位目錄下的 `YYYY-MM-DD.jsonl`（以定位點的 UTC+8 日期分檔）與每人最後狀態 `latest.json`（最多每 5 秒寫一次），保留 14 天。
+  兩者都附 `requested`（原本要求的名稱）與 `device`（識別碼前 8 碼）給管理者看，不會送給手機；沒有這兩欄的舊檔照常可讀。
   所有檔案 I/O 在獨立執行緒上做，失敗只記 log，不影響語音。
 * **標記檔 `.rustptt-locations`**：只有目錄裡有這個檔案時才寫入。沒設定 `RUSTPTT_LOCATION_DIR` 時用 `<資料目錄>/locations`，伺服器自己建立標記檔；
   有設定（例如另一顆雲端硬碟）時，伺服器**絕不**自己建立標記檔，找不到就改為只存記憶體（最多 20,000 行），每 30 秒再檢查，硬碟掛回後自動接手並補寫。
@@ -134,7 +148,7 @@ RustPTT 在行動網路下改走 TCP 待機，並依電信自動學習心跳間�
 
 ### 遠端日誌
 
-* 對講機與手機上傳的日誌存成 `<資料目錄>/logs/<名稱>/<日期>/<時分秒>-<原因>.log.gz`（UTC+8）。
+* 對講機與手機上傳的日誌存成 `<資料目錄>/logs/<名稱>/<日期>/<時分秒>-<原因>.log.gz`（UTC+8）。解壓後第一行是伺服器加的備註：`# RustPTT-Server name="小明_2" requested="小明" device=1a2b3c4d`。
 * 限制：單則 ≤ 900 KiB；每人每小時 12 則、全伺服器每小時 120 則；保留 14 天；總量上限 500 MB，超過從最舊的刪。
 * 管理者執行 `rustptt-server request-log <名稱>` 留下請求，對方在線時伺服器發 `REQUEST` 要它上傳；請求保留 24 小時。
 
@@ -213,6 +227,8 @@ cd rustptt-server-<ver>-linux-x86_64        # 解開後含 rustptt-server 的資
 | `--format-new-disk` | 允許格式化 `--data-disk`（只限完全空白的硬碟） |
 | `--ota-key FILE` | 建立 CI 推送 APK 用的受限 SSH 帳號（見〈更新 APK〉） |
 | `--rollback` | 退回上次升級前的版本（必須單獨使用，見下方） |
+
+從 0.1.8 以前升級時，先把所有裝置的 App 更新到會送裝置識別碼的版本，再升級伺服器，否則舊 App 會連不上。
 
 再執行一次 `install.sh` 就是升級：執行檔與 unit 檔會更新並重新啟動，設定檔、狀態、硬碟與 OTA 設定都保留。
 新版執行檔與已安裝的不同時，舊的執行檔與 unit 檔會先留成 `.prev`；新版若 20 秒內沒有啟動並回應 UDP ping，`install.sh` 會自動換回舊版、重新啟動，並以結束碼 1 回報升級失敗。
@@ -360,14 +376,15 @@ docker compose up -d
 | 路徑 | 內容 |
 | :--- | :--- |
 | `rustptt-server.json` | TLS 憑證與私鑰、SuperUser 密碼雜湊、頻道樹（每次變更時原子寫入）。**換主機時帶著它**，用戶端才會看到同一個伺服器身分 |
+| `names.json` | 哪台裝置用哪個名稱，含完整識別碼（0600）。換主機時一起帶走，名稱才不會重新編號 |
 | `locations/` | `.rustptt-locations`、`YYYY-MM-DD.jsonl`、`latest.json`（設定 `RUSTPTT_LOCATION_DIR` 時改到該目錄） |
 | `ota/` | `latest.apk`、`latest.json`（設定 `RUSTPTT_OTA_DIR` 時改到該目錄） |
 | `logs/<名稱>/<日期>/` | 上傳的日誌 `*.log.gz` |
-| `requests/` | 等待送出的遠端日誌請求 |
+| `requests/` | 等待處理的遠端日誌請求與名稱釋出請求 |
 
 ### 狀態備份（VPS）
 
-`install.sh` 會裝一個每日 systemd timer（`rustptt-state-backup.timer`），把 `rustptt-server.json` 複製到 `/var/lib/rustptt-server/backup/rustptt-server-YYYYMMDD.json`（0600），只保留最新 14 份。還原：先 `systemctl stop rustptt-server`，用 `install -m 0600 -o rustptt -g rustptt <備份檔> /var/lib/rustptt-server/rustptt-server.json` 覆蓋狀態檔，再 `systemctl start rustptt-server`。
+`install.sh` 會裝一個每日 systemd timer（`rustptt-state-backup.timer`），把 `rustptt-server.json` 與 `names.json` 複製到 `/var/lib/rustptt-server/backup/rustptt-server-YYYYMMDD.json`（0600），只保留最新 14 份。還原：先 `systemctl stop rustptt-server`，用 `install -m 0600 -o rustptt -g rustptt <備份檔> /var/lib/rustptt-server/rustptt-server.json` 覆蓋狀態檔，再 `systemctl start rustptt-server`。
 
 備份和狀態檔在同一顆系統碟，只能防狀態檔損毀或誤刪，不能防整台主機遺失；異地備份需另外處理。
 
@@ -406,6 +423,16 @@ docker exec rustptt-server rustptt-server request-log <名稱>
 
 Windows 則在設好相同 `RUSTPTT_DATA_DIR` 的命令提示字元執行 `rustptt-server.exe request-log <名稱>`。
 請求在對方上線前保留 24 小時；日誌檔名稱一律用小寫。
+
+### 查名稱與釋出名稱
+
+```bash
+rustptt-server names                         # 名稱、原本要求的名稱、識別碼前 8 碼、最後上線日
+rustptt-server release-name 小明             # 讓下一台要求「小明」的裝置拿到它
+rustptt-server release-name 小明 小明_2      # 換機：新機已經拿到小明_2 時，兩個一起釋出，再讓新機重新登入
+```
+
+Linux 與 Docker 的執行方式和 `request-log` 相同。釋出由執行中的伺服器在幾秒內處理；仍在線上的裝置會保有名稱，直到它離線或重新登入。**換機時先關掉舊機再釋出**，否則新機會拿到編號並一直沿用。名稱換人後，地圖不再顯示舊機的位置，歷史檔保留。
 
 ---
 

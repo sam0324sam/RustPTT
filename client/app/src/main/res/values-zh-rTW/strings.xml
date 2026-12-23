@@ -36,6 +36,9 @@
     <string name="server_match_not_found">找不到伺服器</string>
     <string name="server_match_found">成功尋找到伺服器</string>
     <string name="server_username">使用者名稱</string>
+    <string name="server_username_hint">可不填，預設 User</string>
+    <string name="renamed_title">你在這裡的名稱是 %1$s</string>
+    <string name="renamed_by_server">「%1$s」已有其他裝置使用，你在這個伺服器的名稱是「%2$s」。</string>
     <string name="server_port">連接埠</string>
     <string name="server_host">位址</string>
     <string name="server_label">標籤</string>
@@ -59,6 +62,10 @@
         <item quantity="other">%d 名使用者</item>
     </plurals>
     <string name="cancel_reconnect">取消重新連線</string>
+    <string name="keep_reconnecting">繼續重連</string>
+    <string name="stop_reconnecting">停止</string>
+    <string name="cancel_reconnect_confirm">取消後不會自動連回，要按 PTT 才會再連線。確定取消？</string>
+    <string name="reconnect_paused">已停止重新連線，按 PTT 可再連線</string>
     <string name="connect">連線</string>
     <string name="connectToServer">連線至伺服器</string>
     <string name="connected">已連線</string>
@@ -232,8 +239,9 @@
     <string name="no_preset_servers">沒有預設伺服器（由 mumla_config.json 派發）。手動新增的在「收藏」。</string>
     <string name="pref_reload_server_config">重新讀取設定檔</string>
     <string name="pref_reload_server_config_sum">從 mumla_config.json 更新預設伺服器</string>
-    <string name="reload_server_config_result">預設伺服器：新增 %1$d、更新 %2$d、移除 %3$d</string>
+    <string name="reload_server_config_result">預設伺服器：新增 %1$d、更新 %2$d</string>
     <string name="reload_server_config_no_file">找不到 mumla_config.json</string>
+    <string name="reload_server_config_no_permission">沒有讀取 /sdcard 的權限。請允許儲存權限，或把 mumla_config.json 放到 %1$s</string>
     <string name="reload_server_config_error">mumla_config.json 讀取失敗</string>
     <string name="reload_server_config_empty">mumla_config.json 沒有任何伺服器</string>
     <string name="settings_connect_first">請先連線</string>
@@ -260,6 +268,7 @@
     <string name="ptt_toast_floor_lost">搶MIC失敗，頻道已被佔用</string>
     <string name="ptt_toast_not_connected">未連線至對講伺服器</string>
     <string name="ptt_toast_floor_busy">頻道佔線中</string>
+    <string name="ptt_toast_checking_link">對講伺服器無回應，檢查連線中</string>
     <string name="ptt_toast_server_down">對講伺服器無回應，重新連線中</string>
     <string name="ptt_toast_mic_failed">麥克風無法啟動</string>
 </resources>

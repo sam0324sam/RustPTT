@@ -18,8 +18,8 @@ public class SessionIdentityTest {
     }
 
     @Test
-    public void walkieTalkieWhenNothingIsKnown() {
+    public void userWhenNothingIsKnown() {
         assertEquals(SessionIdentity.FALLBACK_NAME, SessionIdentity.resolve(null, null, " "));
-        assertEquals("WalkieTalkie", SessionIdentity.FALLBACK_NAME);
+        assertEquals("User", SessionIdentity.FALLBACK_NAME);
     }
 }

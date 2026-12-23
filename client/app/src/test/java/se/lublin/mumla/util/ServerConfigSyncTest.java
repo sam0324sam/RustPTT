@@ -36,7 +36,7 @@ public class ServerConfigSyncTest {
             syncs++;
             defaultServer = defaultServerAfterSync;
             return new ServerConfigFileManager.SyncReport(ServerConfigFileManager.SyncReport.Status.OK,
-                    0, 0, 0, nextChanged);
+                    0, 0, nextChanged);
         }, () -> defaultServer, Runnable::run);
         sync.addListener(events::add);
     }

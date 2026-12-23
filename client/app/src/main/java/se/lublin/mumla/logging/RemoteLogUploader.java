@@ -30,6 +30,7 @@ import se.lublin.humla.model.Server;
 import se.lublin.mumla.BuildConfig;
 import se.lublin.mumla.Settings;
 import se.lublin.mumla.db.MumlaSQLiteDatabase;
+import se.lublin.mumla.servers.LoginName;
 import se.lublin.mumla.service.BatteryMonitor;
 import se.lublin.mumla.service.SessionIdentity;
 import se.lublin.mumla.telemetry.TelemetryStore;
@@ -67,7 +68,7 @@ public final class RemoteLogUploader {
      */
     public static void cacheUsername(@Nullable Context context, @Nullable String username) {
         if (username == null) return;
-        String trimmed = username.trim();
+        String trimmed = LoginName.clean(username);
         if (trimmed.isEmpty()) return;
         sCachedUsername = trimmed;
         if (context != null) {
@@ -90,7 +91,7 @@ public final class RemoteLogUploader {
         if (context != null) {
             try {
                 Settings settings = Settings.getInstance(context);
-                String prefCached = RuntimeState.getInstance(context).getCachedUsername();
+                String prefCached = LoginName.clean(RuntimeState.getInstance(context).getCachedUsername());
                 if (!prefCached.isEmpty()) {
                     sCachedUsername = prefCached;
                     return prefCached;
@@ -102,7 +103,7 @@ public final class RemoteLogUploader {
             } catch (Exception ignored) {
             }
         }
-        return "Mumla_User";
+        return SessionIdentity.FALLBACK_NAME;
     }
 
     /**
@@ -309,8 +310,8 @@ public final class RemoteLogUploader {
         try {
             String active = SessionIdentity.connectedUserName(context);
             if (active != null && !active.trim().isEmpty()
-                    && !"WalkieTalkie".equals(active.trim())
-                    && !"Mumla_User".equals(active.trim())) {
+                    && !SessionIdentity.FALLBACK_NAME.equals(active.trim())
+                    && !LoginName.clean(active).isEmpty()) {
                 cacheUsername(context, active);
                 return active.trim();
             }
@@ -325,7 +326,7 @@ public final class RemoteLogUploader {
         String defaultName = "";
         try {
             Settings settings = Settings.getInstance(context);
-            String prefCached = RuntimeState.getInstance(context).getCachedUsername();
+            String prefCached = LoginName.clean(RuntimeState.getInstance(context).getCachedUsername());
             if (!prefCached.isEmpty()) {
                 sCachedUsername = prefCached;
                 return prefCached;
@@ -341,13 +342,13 @@ public final class RemoteLogUploader {
             String firstNonEmpty = null;
             if (servers != null) {
                 for (Server server : servers) {
-                    if (server == null || server.getUsername() == null) continue;
-                    String u = server.getUsername().trim();
+                    if (server == null) continue;
+                    String u = LoginName.clean(server.getUsername());
                     if (u.isEmpty()) continue;
                     if (firstNonEmpty == null) {
                         firstNonEmpty = u;
                     }
-                    if (!u.equals(defaultName) && !"Mumla_User".equals(u)) {
+                    if (!u.equals(defaultName)) {
                         cacheUsername(context, u);
                         return u;
                     }
@@ -360,9 +361,10 @@ public final class RemoteLogUploader {
         } catch (Exception ignored) {
         }
 
-        String fallback = !defaultName.trim().isEmpty() ? defaultName.trim() : "Mumla_User";
-        cacheUsername(context, fallback);
-        return fallback;
+        // Not cached when nothing is known: the server's name for us replaces it at the next login.
+        if (defaultName.isEmpty()) return SessionIdentity.FALLBACK_NAME;
+        cacheUsername(context, defaultName);
+        return defaultName;
     }
 
     private static byte[] readAllBytes(File file) throws Exception {

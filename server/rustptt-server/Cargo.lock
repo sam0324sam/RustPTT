@@ -1266,11 +1266,12 @@ dependencies = [
 
 [[package]]
 name = "rustptt-server"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "aes",
  "anyhow",
  "bytes",
+ "flate2",
  "hex",
  "mimalloc",
  "pbkdf2",
@@ -1293,6 +1294,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -114,36 +114,7 @@ impl Store {
     }
 
     pub fn save(&self, state: &State) -> anyhow::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = self.path.with_extension("json.tmp");
-        // A stale temp file would keep its old mode; start from a fresh 0600 one.
-        let _ = std::fs::remove_file(&tmp);
-        if let Err(e) = self.write_and_swap(&tmp, state) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-        // From here the new state is in place; a directory-sync failure is reported but not undone.
-        #[cfg(unix)]
-        if let Some(dir) = self.path.parent() {
-            std::fs::File::open(dir)?.sync_all()?;
-        }
-        Ok(())
-    }
-
-    fn write_and_swap(&self, tmp: &Path, state: &State) -> anyhow::Result<()> {
-        use std::io::Write;
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        let mut f = o.open(tmp)?;
-        f.write_all(&serde_json::to_vec_pretty(state)?)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(tmp, &self.path)?;
-        Ok(())
+        write_atomic(&self.path, &serde_json::to_vec_pretty(state)?)
     }
 
     /// Saves `state` unless a newer generation was already written, so an older snapshot can
@@ -158,6 +129,40 @@ impl Store {
         *last = generation;
         Ok(true)
     }
+}
+
+/// Writes `path` (0600) through a temporary file next to it, fsync and rename. Blocking.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    // A stale temp file would keep its old mode; start from a fresh 0600 one.
+    let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = write_and_swap(&tmp, path, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    // From here the new file is in place; a directory-sync failure is reported but not undone.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn write_and_swap(tmp: &Path, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let mut f = o.open(tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(tmp, path)?;
+    Ok(())
 }
 
 /// Sets the SuperUser password. Returns false, changing nothing, when the stored hash already

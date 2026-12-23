@@ -3,7 +3,7 @@
 //! [`VoiceSink`]; pings and floor datagrams go to the link; nothing touches Java.
 
 use std::io::ErrorKind;
-use std::net::{ToSocketAddrs, UdpSocket};
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::thread;
@@ -24,6 +24,8 @@ pub(crate) trait UdpEvents: Send + Sync {
     fn on_datagram(&self, plain: &[u8]);
     /// Decryption keeps failing: ask the server for a crypt resync.
     fn on_resync(&self);
+    /// The server's port refused a datagram; the engine keeps running (see `UdpRefusal`).
+    fn on_refused(&self);
     /// The socket failed; the engine has stopped.
     fn on_socket_error(&self);
 }
@@ -42,6 +44,11 @@ impl LastRx {
         // Stored as ms + 1 so that 0 means "none yet".
         let ms = u64::try_from(since_start.as_millis()).unwrap_or(u64::MAX - 1);
         self.0.store(ms.saturating_add(1), Ordering::Relaxed);
+    }
+
+    /// UDP stopped working: the last datagram proves nothing any more.
+    fn clear(&self) {
+        self.0.store(0, Ordering::Relaxed);
     }
 
     /// Milliseconds since the last datagram, or -1 if none has arrived.
@@ -76,6 +83,8 @@ struct Shared {
     ui_lost: AtomicU64,
     start: Instant,
     last_rx: LastRx,
+    /// A send took the socket's pending refusal; the RX thread reports it.
+    refused_on_send: AtomicBool,
 }
 
 /// One UDP voice channel. Cheap to share: the TX engine sends through it from the audio
@@ -91,17 +100,13 @@ impl std::fmt::Debug for UdpEngine {
 }
 
 impl UdpEngine {
-    /// Opens a UDP socket to `host:port` and starts its RX thread.
+    /// Opens a UDP socket to `remote` (the address TCP reached: a second DNS lookup could give
+    /// another one) and starts its RX thread.
     pub(crate) fn connect(
-        host: &str,
-        port: u16,
+        remote: SocketAddr,
         sink: Option<Arc<dyn VoiceSink>>,
         events: Weak<dyn UdpEvents>,
     ) -> std::io::Result<Arc<Self>> {
-        let remote = (host, port)
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| std::io::Error::new(ErrorKind::NotFound, "no address"))?;
         let bind = if remote.is_ipv6() {
             "[::]:0"
         } else {
@@ -122,6 +127,7 @@ impl UdpEngine {
             ui_lost: AtomicU64::new(0),
             start: Instant::now(),
             last_rx: LastRx::new(),
+            refused_on_send: AtomicBool::new(false),
         });
         let rx = shared.clone();
         thread::Builder::new()
@@ -178,7 +184,16 @@ impl UdpEngine {
         let Some(n) = self.crypt().encrypt(plain, &mut out) else {
             return false;
         };
-        self.shared.socket.send(&out[..n]).is_ok()
+        match self.shared.socket.send(&out[..n]) {
+            Ok(_) => true,
+            Err(e) if is_refused(&e) => {
+                // The refusal of an earlier datagram; this one was not sent.
+                self.shared.last_rx.clear();
+                self.shared.refused_on_send.store(true, Ordering::Release);
+                self.shared.socket.send(&out[..n]).is_ok()
+            }
+            Err(_) => false,
+        }
     }
 
     pub fn stats(&self) -> UdpStats {
@@ -197,14 +212,37 @@ impl UdpEngine {
     }
 }
 
+/// An ICMP port unreachable for a datagram sent earlier (Windows calls it a reset). The
+/// socket still works; there is one such error per refused datagram.
+fn is_refused(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset
+    )
+}
+
+fn report_refused(shared: &Shared) {
+    shared.last_rx.clear();
+    if let Some(ev) = shared.events.upgrade() {
+        ev.on_refused();
+    }
+}
+
 fn run_rx_loop(shared: &Shared) {
     let mut rx_buf = [0u8; UDP_BUFFER_SIZE];
     let mut plain_buf = [0u8; UDP_BUFFER_SIZE];
     while shared.running.load(Ordering::Acquire) {
+        if shared.refused_on_send.swap(false, Ordering::AcqRel) {
+            report_refused(shared);
+        }
         let len = match shared.socket.recv(&mut rx_buf) {
             Ok(len) => len,
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if is_refused(&e) => {
+                report_refused(shared);
+                continue;
+            }
             Err(_) => {
                 if shared.running.swap(false, Ordering::AcqRel)
                     && let Some(ev) = shared.events.upgrade()

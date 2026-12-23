@@ -2,10 +2,107 @@ package se.lublin.mumla.service;
 
 import static org.junit.Assert.assertEquals;
 
+import android.os.Handler;
+
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 
 public class IdlePocketLockTest {
     private static final long MIN = 60_000L;
+
+    private long now = 1_000;
+    private int locks;
+    private boolean screenActive;
+    private IdlePocketLock lock;
+
+    private final PocketLockState.Screen screen = new PocketLockState.Screen() {
+        @Override public boolean isActive() { return screenActive; }
+        @Override public void onVolumeUpEvent(boolean isDown) { }
+        @Override public void onVolumeDownPress() { }
+        @Override public void onDpadDownPress() { }
+        @Override public void onOtherKeyPress(int keyCode) { }
+    };
+
+    @Before
+    public void setUp() {
+        lock = new IdlePocketLock(new Handler(), new IdlePocketLock.Host() {
+            @Override public boolean isRadio() { return true; }
+            @Override public boolean isInChannel() { return true; }
+            @Override public boolean isPocketLocked() { return PocketLockState.isLocked(); }
+            @Override public int idleLockMinutes() { return 3; }
+            @Override public void lock() {
+                locks++;
+                screenActive = true;
+                PocketLockState.attach(screen);
+            }
+        }, () -> now);
+        PocketLockState.setActions(new PocketLockState.Actions() {
+            @Override public void announceTime() { }
+            @Override public void adjustVolume(int delta) { }
+            @Override public void playUnlockAck() { }
+            @Override public void onUnlocked() { lock.onUserActivity(); }
+        });
+        lock.onUserActivity();
+    }
+
+    @After
+    public void tearDown() {
+        PocketLockState.setActions(null);
+        PocketLockState.detach(screen);
+    }
+
+    private void unlock() {
+        screenActive = false;
+        PocketLockState.detach(screen);
+    }
+
+    /** After a long sleep the screen-on broadcast can come seconds late, behind the unlock. */
+    @Test
+    public void lateScreenOnAfterUnlockingDoesNotLockAgain() {
+        now += 3 * MIN;
+        lock.onScreenOn();
+        assertEquals(1, locks);
+        now += 57 * MIN;
+        unlock();
+        now += 1_100;
+        lock.onScreenOn();
+        assertEquals(1, locks);
+        now += 2 * MIN;
+        lock.onScreenOn();
+        assertEquals(1, locks);
+    }
+
+    @Test
+    public void threeIdleMinutesAfterUnlockingLockAgain() {
+        now += 3 * MIN;
+        lock.onScreenOn();
+        unlock();
+        now += 3 * MIN - 1;
+        lock.onScreenOn();
+        assertEquals(1, locks);
+        now += 1;
+        lock.onScreenOn();
+        assertEquals(2, locks);
+    }
+
+    @Test
+    public void comingBackToTheAppRestartsTheCount() {
+        now += 2 * MIN;
+        lock.onAppShown();
+        now += 2 * MIN;
+        lock.onScreenOn();
+        assertEquals(0, locks);
+    }
+
+    /** Waking the radio also shows the app, maybe before the screen-on broadcast arrives. */
+    @Test
+    public void wakingPastTheIdleTimeStillLocks() {
+        now += 10 * MIN;
+        lock.onAppShown();
+        lock.onScreenOn();
+        assertEquals(1, locks);
+    }
 
     private static long remaining(long now, long lastActivity, int minutes, boolean radio, boolean inChannel, boolean locked) {
         return IdlePocketLock.remainingMs(now, lastActivity, minutes, radio, inChannel, locked);
