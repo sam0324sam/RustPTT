@@ -66,6 +66,7 @@ import se.lublin.humla.model.TalkState;
 import se.lublin.humla.model.User;
 import se.lublin.humla.model.WhisperTarget;
 import se.lublin.humla.model.WhisperTargetList;
+import se.lublin.humla.net.DefaultNetwork;
 import se.lublin.humla.net.HumlaConnection;
 import se.lublin.humla.net.HumlaTCPMessageType;
 import se.lublin.humla.net.KeepaliveLog;
@@ -155,6 +156,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
     private final ReconnectBackoff mReconnectBackoff = new ReconnectBackoff(new Random());
     private volatile boolean mReconnecting;
+    private final ReconnectGate mReconnectGate = new ReconnectGate();
     /** The next scheduled reconnect runs at once (see {@link #reconnectNow()}). Main thread only. */
     private boolean mReconnectWithoutDelay;
     private ConnectivityManager.NetworkCallback mNetworkCallback;
@@ -163,7 +165,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
      * thread, not via the main looper). Voice waits in the send queue while it is down.
      */
     private volatile boolean mNetworkUp = true;
-    private Network mActiveNetwork;
+    /** Main thread only; set in onCreate. */
+    private DefaultNetwork<Network> mDefaultNetwork = new DefaultNetwork<>(null);
 
     private final Runnable mReconnectRunnable = new Runnable() {
         @Override
@@ -179,7 +182,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                 return;
             }
             Log.i(TAG, "Watchdog triggered: attempting auto-reconnect...");
-            connect();
+            startAttempt(true);
         }
     };
 
@@ -468,7 +471,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             if (cm != null) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    mActiveNetwork = cm.getActiveNetwork();
+                    mDefaultNetwork = new DefaultNetwork<>(cm.getActiveNetwork());
                 }
                 mNetworkUp = isNetworkAvailable();
                 mNetworkCallback = new ConnectivityManager.NetworkCallback() {
@@ -481,19 +484,14 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                             public void run() {
                                 Log.i(TAG, "NetworkCallback: System reported Internet network is available");
                                 updateActiveConnectionPingInterval();
+                                boolean probe = mDefaultNetwork.onAvailable(network);
                                 if (mConnectionState == ConnectionState.CONNECTED) {
-                                    if (mActiveNetwork != null && !mActiveNetwork.equals(network)) {
-                                        Log.i(TAG, "Underlying network switched while CONNECTED; triggering rapid ping probe");
-                                        mActiveNetwork = network;
-                                        HumlaConnection conn = mConnection;
-                                        if (conn != null) {
-                                            conn.triggerNetworkProbe();
-                                        }
-                                    } else {
-                                        mActiveNetwork = network;
+                                    HumlaConnection conn = mConnection;
+                                    if (probe && conn != null) {
+                                        Log.i(TAG, "Network switched or back while CONNECTED; triggering rapid ping probe");
+                                        conn.triggerNetworkProbe();
                                     }
                                 } else {
-                                    mActiveNetwork = network;
                                     // Only resume a pending reconnect: after a kick, a bad password or a
                                     // user disconnect there is none, and a network change must not revive it.
                                     if (mAutoReconnect && mReconnecting && mConnectionState != ConnectionState.CONNECTING) {
@@ -529,12 +527,16 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                         } else {
                             mNetworkUp = isNetworkAvailable();
                         }
+                        final boolean allLost = !mNetworkUp;
                         mHandler.post(new Runnable() {
                             @Override
                             public void run() {
+                                if (allLost) {
+                                    // Even if a network is back by now: its onAvailable follows.
+                                    mDefaultNetwork.onLost();
+                                }
                                 if (!isNetworkAvailable()) {
                                     Log.i(TAG, "NetworkCallback: No active internet network, pausing reconnect timer.");
-                                    mActiveNetwork = null;
                                     mHandler.removeCallbacks(mReconnectRunnable);
                                 } else {
                                     updateActiveConnectionPingInterval();
@@ -606,7 +608,13 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         return new HumlaBinder(this);
     }
 
+    /** Connects to the target server because the user, or the start-up connect, asked for it. */
     protected void connect() {
+        startAttempt(false);
+    }
+
+    private void startAttempt(boolean retry) {
+        mReconnectGate.onAttempt(retry);
         try {
             // Stop pending reconnect callbacks without wiping exponential backoff delay;
             // delay is reset only upon successful synchronization, network restoration, or user cancel.
@@ -633,7 +641,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                     () -> mLocalTalking || (mAudioHandler != null && mAudioHandler.isAudioOutputActive()));
             applyTransportKeepalivePolicy(mConnection);
 
-            mModelHandler = new ModelHandler(this::modelString, Log::w, mCallbacks, this);
+            mModelHandler = new ModelHandler(this::modelString, Log::w, mCallbacks, this,
+                    mAudioOutputListener::onUserTalkStateUpdated);
             mConnection.addTCPMessageHandlers(mModelHandler);
             mRustpttLink.applyTo(mConnection);
 
@@ -729,6 +738,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     }
 
     public void disconnect() {
+        mReconnectGate.onStopped();
         if (mConnection != null) {
             mConnection.disconnect();
         }
@@ -846,6 +856,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             mConnectionState = ConnectionState.CONNECTION_LOST;
 
             if (needsUserAction(e)) {
+                mReconnectGate.onStopped();
                 cancelPendingReconnect(true);
             } else {
                 scheduleReconnect(e.getReason());
@@ -901,14 +912,15 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
     /**
      * Disconnects that retrying cannot fix: being kicked (e.g. the same name logged in on another
-     * device — reconnecting would kick that device back, and the two would fight forever), a wrong
-     * password or username, or a TLS failure. These stop auto-reconnect and wait for the user.
+     * device — reconnecting would kick that device back, and the two would fight forever), or a
+     * wrong password or username. These stop auto-reconnect and wait for the user.
      * "Username in use" keeps retrying: older servers refuse until a ghost session times out.
+     * So does a TLS failure, once a minute (see {@link ReconnectBackoff}): one unreadable answer
+     * on a bad network is not a refusal by the server.
      */
     static boolean needsUserAction(HumlaException e) {
         switch (e.getReason()) {
             case USER_REMOVE:
-            case TLS_HANDSHAKE_FAILED:
                 return true;
             case REJECT:
                 Mumble.Reject reject = e.getReject();
@@ -938,25 +950,42 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     }
 
     /**
-     * Skips the reconnect backoff: if a reconnect is waiting, it runs now; if the connection is
-     * about to drop (e.g. a press got no floor answer) or an attempt is under way, the reconnect
-     * after it runs at once.
+     * Skips the reconnect backoff: if a reconnect is waiting, it runs now; if an attempt is under
+     * way, the reconnect after it runs at once. While connected (e.g. a press got no floor answer)
+     * the link is checked first, and only a dead one is dropped and reconnected, at once.
+     * A reconnect the user cancelled starts again.
      * Does nothing for a user disconnect, a kick or a bad password (no reconnect pending).
      */
     public void reconnectNow() {
         mHandler.post(() -> {
-            if (!mAutoReconnect) {
-                return;
-            }
-            if (mReconnecting && mConnectionState != ConnectionState.CONNECTING
-                    && mConnectionState != ConnectionState.CONNECTED) {
-                Log.i(TAG, "Reconnect requested: skipping the backoff wait");
-                mReconnectBackoff.reset();
-                mHandler.removeCallbacks(mReconnectRunnable);
-                mHandler.post(mReconnectRunnable);
-            } else if (mConnectionState == ConnectionState.CONNECTED
-                    || mConnectionState == ConnectionState.CONNECTING) {
-                mReconnectWithoutDelay = true;
+            switch (mReconnectGate.onPress(mAutoReconnect, mReconnecting, mConnectionState)) {
+                case RETRY_NOW:
+                    Log.i(TAG, "Reconnect requested: skipping the backoff wait");
+                    mReconnectBackoff.reset();
+                    mHandler.removeCallbacks(mReconnectRunnable);
+                    mHandler.post(mReconnectRunnable);
+                    break;
+                case CHECK_LINK:
+                    Log.i(TAG, "Reconnect requested while connected: checking the link first");
+                    mReconnectWithoutDelay = true;
+                    if (mConnection != null) {
+                        mConnection.checkLink();
+                    }
+                    break;
+                case RETRY_AFTER_ATTEMPT:
+                    mReconnectWithoutDelay = true;
+                    break;
+                case RESUME:
+                    Log.i(TAG, "Reconnect requested: resuming the cancelled reconnect");
+                    mReconnectBackoff.reset();
+                    if (isNetworkAvailable()) {
+                        startAttempt(true);
+                    } else {
+                        mReconnecting = true; // the returning network starts it
+                    }
+                    break;
+                default:
+                    break;
             }
         });
     }
@@ -1250,7 +1279,22 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
 
     @Override
     public void cancelReconnect() {
+        mReconnectGate.onCancelled(mReconnecting, mConnectionState);
+        boolean attemptUnderWay = isRetryAttempt();
         cancelPendingReconnect(true);
+        if (attemptUnderWay && mConnection != null) {
+            mConnection.disconnect(); // not our disconnect(): a press may still resume
+        }
+    }
+
+    /** The user cancelled the reconnect; a PTT press ({@link #reconnectNow}) resumes it. */
+    public boolean isReconnectPaused() {
+        return mReconnectGate.isPaused();
+    }
+
+    /** The connection attempt under way is an automatic retry, not a connect by hand. */
+    public boolean isRetryAttempt() {
+        return mReconnectGate.isRetryAttempt(mConnectionState);
     }
 
     @Override

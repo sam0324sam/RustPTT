@@ -226,6 +226,16 @@ public class FloorPressTest {
         assertEquals(List.of("REQUEST 7"), rec.calls);
     }
 
+    /** The server is there, it only said no: nothing to check and nothing to reconnect. */
+    @Test
+    public void aRefusalStopsTheTimeoutToo() {
+        FloorPress p = press();
+        p.onDenied(7, 9, "taken");
+        rec.calls.clear();
+        p.onAnswerTimeout(3_000L);
+        assertEquals(List.of(), rec.calls);
+    }
+
     @Test
     public void revokedMidSpurtEndsTxWithoutRelease() {
         FloorPress p = press();

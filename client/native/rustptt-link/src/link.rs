@@ -409,7 +409,13 @@ impl Link {
     /// After a network switch: if no TCP pong arrives within 3 s, the link ends with
     /// NETWORK_LOST so the app reconnects instead of stalling on a half-open socket.
     pub fn probe_network(&self) {
-        self.inner.probe_network();
+        self.inner.probe_network(true);
+    }
+
+    /// The same probe for a PTT press that got no answer. One still waiting for its pong goes on
+    /// unchanged: repeated presses neither send more pings nor put off its deadline.
+    pub fn check_link(&self) {
+        self.inner.probe_network(false);
     }
 
     /// Sends an extra TCP ping and waits for the next pong (the keepalive learner's control
@@ -1106,7 +1112,8 @@ impl Inner {
 
     // --- liveness ---------------------------------------------------------------------------
 
-    fn probe_network(&self) {
+    /// `restart`: a probe still waiting for its pong starts over (the network under it changed).
+    fn probe_network(&self, restart: bool) {
         let now_us = self.elapsed_us();
         {
             let mut st = self.st();
@@ -1114,15 +1121,21 @@ impl Inner {
                 return;
             }
             let token = st.pong_token;
+            if !restart && st.probe.is_some_and(|(_, baseline)| baseline == token) {
+                return;
+            }
             st.probe = Some((
                 Instant::now() + Duration::from_millis(NETWORK_PROBE_TIMEOUT_MS),
                 token,
             ));
             self.cv.notify_all();
         }
-        self.log(&format!(
-            "I Triggering rapid network switch ping probe (timeout={NETWORK_PROBE_TIMEOUT_MS}ms)"
-        ));
+        let cause = if restart {
+            "Triggering rapid network switch ping probe"
+        } else {
+            "No answer to a PTT press; checking the link with a ping probe"
+        };
+        self.log(&format!("I {cause} (timeout={NETWORK_PROBE_TIMEOUT_MS}ms)"));
         // A UDP ping (unless voice is forced onto TCP or UDP is down), then a TCP ping.
         if self.udp_running().is_some() {
             self.send_udp_ping_now(now_us);
@@ -1234,11 +1247,8 @@ impl Inner {
             fail
         };
         if fail {
-            self.log("W Rapid network switch ping probe timed out; forcing reconnect.");
-            self.fatal(
-                DisconnectReason::NetworkLost,
-                "Network switch ping probe timed out",
-            );
+            self.log("W Ping probe timed out; forcing reconnect.");
+            self.fatal(DisconnectReason::NetworkLost, "Ping probe timed out");
         }
     }
 

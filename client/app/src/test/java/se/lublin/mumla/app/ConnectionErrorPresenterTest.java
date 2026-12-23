@@ -19,14 +19,26 @@ import se.lublin.mumla.service.DisconnectInfo;
 public class ConnectionErrorPresenterTest {
 
     @Test
-    public void reconnectingOffersCancel() {
+    public void closingTheReconnectDialogKeepsReconnecting() {
         HumlaException e = new HumlaException("lost", new IOException("reset"),
                 HumlaException.HumlaDisconnectReason.SOCKET_IO_ERROR);
         DialogSpec spec = ConnectionErrorPresenter.present(DisconnectInfo.from(e, true), true);
         assertEquals(R.string.connectionRefused, spec.title);
         assertEquals("reset", spec.reconnectDetail);
-        assertEquals(Action.CANCEL_RECONNECT, spec.positive);
-        assertNull(spec.negative);
+        assertEquals(Action.KEEP_RECONNECTING, spec.positive);
+        assertEquals(R.string.keep_reconnecting, spec.positiveLabel);
+        assertEquals(Action.CONFIRM_CANCEL_RECONNECT, spec.negative);
+        assertEquals(R.string.cancel_reconnect, spec.negativeLabel);
+    }
+
+    @Test
+    public void cancellingTheReconnectAsksOnceMore() {
+        DialogSpec spec = ConnectionErrorPresenter.confirmCancelReconnect("sure?");
+        assertEquals("sure?", spec.message);
+        assertNull(spec.reconnectDetail);
+        assertEquals(Action.KEEP_RECONNECTING, spec.positive);
+        assertEquals(Action.CANCEL_RECONNECT, spec.negative);
+        assertEquals(R.string.cancel_reconnect, spec.negativeLabel);
     }
 
     @Test

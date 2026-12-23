@@ -4,6 +4,7 @@
 
 mod connect;
 mod keepalive;
+mod network_probe;
 mod udp;
 
 use std::net::{TcpListener, TcpStream, UdpSocket};

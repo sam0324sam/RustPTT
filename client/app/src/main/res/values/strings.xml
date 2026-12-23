@@ -170,6 +170,9 @@
     <string name="invalid_host">Invalid host</string>
     <string name="invalid_port_range">Invalid port (1-65535)</string>
     <string name="cancel_reconnect">Cancel reconnect</string>
+    <string name="keep_reconnecting">OK, keep reconnecting</string>
+    <string name="cancel_reconnect_confirm">It will not reconnect by itself, only when you press PTT. Cancel anyway?</string>
+    <string name="reconnect_paused">Reconnect stopped. Press PTT to connect again</string>
     <string name="attempting_reconnect">Error: %s.\n\nReconnecting…</string>
     <string name="change_requires_reconnect">Reconnect to use new settings.</string>
     <string name="password">Password</string>
@@ -314,6 +317,7 @@
     <string name="ptt_toast_floor_lost">搶MIC失敗，頻道已被佔用</string>
     <string name="ptt_toast_not_connected">未連線至對講伺服器</string>
     <string name="ptt_toast_floor_busy">頻道佔線中</string>
+    <string name="ptt_toast_checking_link">對講伺服器無回應，檢查連線中</string>
     <string name="ptt_toast_server_down">對講伺服器無回應，重新連線中</string>
     <string name="ptt_toast_mic_failed">麥克風無法啟動</string>
 </resources>

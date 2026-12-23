@@ -17,7 +17,11 @@ public final class ConnectionErrorPresenter {
 
     /** What a dialog button does. */
     public enum Action {
-        /** Stop auto-reconnecting and mark the error shown. */
+        /** Close the window; auto-reconnect goes on, without windows until it ends. */
+        KEEP_RECONNECTING,
+        /** Ask once more ({@link #confirmCancelReconnect}); auto-reconnect goes on meanwhile. */
+        CONFIRM_CANCEL_RECONNECT,
+        /** Stop auto-reconnecting (a PTT press resumes it) and mark the error shown. */
         CANCEL_RECONNECT,
         /** Store the typed password on the target server and connect again. */
         RECONNECT_WITH_PASSWORD,
@@ -40,12 +44,21 @@ public final class ConnectionErrorPresenter {
         public final boolean passwordField;
         @StringRes public final int positiveLabel;
         @NonNull public final Action positive;
-        /** Null: no negative button. Its label is always cancel. */
+        /** Null: no negative button. */
         @Nullable public final Action negative;
+        @StringRes public final int negativeLabel;
 
         DialogSpec(@StringRes int title, @Nullable String message, boolean messageUnknown,
                    @Nullable String reconnectDetail, boolean passwordField,
                    @StringRes int positiveLabel, @NonNull Action positive, @Nullable Action negative) {
+            this(title, message, messageUnknown, reconnectDetail, passwordField, positiveLabel, positive,
+                    negative, android.R.string.cancel);
+        }
+
+        DialogSpec(@StringRes int title, @Nullable String message, boolean messageUnknown,
+                   @Nullable String reconnectDetail, boolean passwordField,
+                   @StringRes int positiveLabel, @NonNull Action positive, @Nullable Action negative,
+                   @StringRes int negativeLabel) {
             this.title = title;
             this.message = message;
             this.messageUnknown = messageUnknown;
@@ -54,7 +67,16 @@ public final class ConnectionErrorPresenter {
             this.positiveLabel = positiveLabel;
             this.positive = positive;
             this.negative = negative;
+            this.negativeLabel = negativeLabel;
         }
+    }
+
+    /** The second question before the reconnect is really cancelled. */
+    @NonNull
+    public static DialogSpec confirmCancelReconnect(@NonNull String message) {
+        return new DialogSpec(R.string.cancel_reconnect, message, false, null, false,
+                R.string.keep_reconnecting, Action.KEEP_RECONNECTING,
+                Action.CANCEL_RECONNECT, R.string.cancel_reconnect);
     }
 
     /**
@@ -67,7 +89,8 @@ public final class ConnectionErrorPresenter {
             case RECONNECTING:
                 return new DialogSpec(R.string.connectionRefused, info.message, false,
                         info.detail != null ? info.detail : "unknown", false,
-                        R.string.cancel_reconnect, Action.CANCEL_RECONNECT, null);
+                        R.string.keep_reconnecting, Action.KEEP_RECONNECTING,
+                        Action.CONFIRM_CANCEL_RECONNECT, R.string.cancel_reconnect);
             case WRONG_PASSWORD:
                 return new DialogSpec(R.string.invalid_password, info.message, false, null, true,
                         R.string.reconnect, Action.RECONNECT_WITH_PASSWORD, Action.DISMISS);

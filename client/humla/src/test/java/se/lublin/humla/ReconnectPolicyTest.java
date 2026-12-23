@@ -39,4 +39,11 @@ public class ReconnectPolicyTest {
         assertFalse(HumlaService.needsUserAction(new HumlaException("timeout",
                 HumlaException.HumlaDisconnectReason.PING_TIMEOUT)));
     }
+
+    @Test
+    public void unreadableTlsAnswerKeepsRetrying() {
+        // One bad answer (a captive portal, a broken proxy) must not take the radio off the air.
+        assertFalse(HumlaService.needsUserAction(new HumlaException("TLS handshake failed",
+                HumlaException.HumlaDisconnectReason.TLS_HANDSHAKE_FAILED)));
+    }
 }
