@@ -68,4 +68,33 @@ public class ReconnectBackoffTest {
         mBackoff.onSynchronized(now);
         assertFast(mBackoff.nextDelayMs(HumlaDisconnectReason.SOCKET_EOF, now + 30_000));
     }
+
+    @Test
+    public void aLongOutageSlowsTheRetriesToAMinute() {
+        long now = 0;
+        while (now < 10 * 60_000L) {
+            int delay = mBackoff.nextDelayMs(IO, now);
+            assertTrue(delay + " ms after " + now, delay <= 10_000);
+            now += delay;
+        }
+        for (int want : new int[]{10_000, 20_000, 40_000, 60_000, 60_000}) {
+            assertEquals(want, mBackoff.nextDelayMs(IO, now));
+            now += want;
+        }
+        // A press or the network coming back.
+        mBackoff.reset();
+        assertEquals(3_000, mBackoff.nextDelayMs(IO, now));
+        assertEquals(6_000, mBackoff.nextDelayMs(IO, now));
+    }
+
+    @Test
+    public void shortLoginsDoNotEndALongOutage() {
+        mBackoff.nextDelayMs(IO, 0);
+        long now = 10 * 60_000L;
+        for (int want : new int[]{6_000, 12_000, 24_000, 48_000, 60_000}) {
+            mBackoff.onSynchronized(now);
+            now += 1_000;
+            assertEquals(want, mBackoff.nextDelayMs(HumlaDisconnectReason.PING_TIMEOUT, now));
+        }
+    }
 }
