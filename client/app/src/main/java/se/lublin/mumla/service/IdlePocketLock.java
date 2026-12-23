@@ -4,6 +4,8 @@ import android.os.Handler;
 import android.os.SystemClock;
 import android.util.Log;
 
+import java.util.function.LongSupplier;
+
 /**
  * Turns on the pocket lock by itself once the radio has sat in a channel for a while with no key
  * pressed (setting {@code idle_pocket_lock_minutes}, 0 = off). Other people talking does not count
@@ -26,17 +28,24 @@ final class IdlePocketLock {
 
     private final Handler mHandler;
     private final Host mHost;
-    private volatile long mLastActivityMs = SystemClock.elapsedRealtime(); // PTT may come off the main thread
+    private final LongSupplier mClock;
+    private volatile long mLastActivityMs; // PTT may come off the main thread
     private final Runnable mCheck = this::check;
 
     IdlePocketLock(Handler handler, Host host) {
+        this(handler, host, SystemClock::elapsedRealtime);
+    }
+
+    IdlePocketLock(Handler handler, Host host, LongSupplier clock) {
         mHandler = handler;
         mHost = host;
+        mClock = clock;
+        mLastActivityMs = clock.getAsLong();
     }
 
     /** A key press, PTT, joining a channel or coming back from the lock: start counting again. */
     void onUserActivity() {
-        mLastActivityMs = SystemClock.elapsedRealtime();
+        mLastActivityMs = mClock.getAsLong();
         reschedule();
     }
 
@@ -46,6 +55,18 @@ final class IdlePocketLock {
         long remaining = remaining();
         if (remaining >= 0) {
             mHandler.postDelayed(mCheck, remaining);
+        }
+    }
+
+    /**
+     * The app is on screen and bound again. Waking the radio does this too, possibly before
+     * {@link #onScreenOn()}: an idle time that has already passed must still lock, not start over.
+     */
+    void onAppShown() {
+        if (remaining() == 0) {
+            check();
+        } else {
+            onUserActivity();
         }
     }
 
@@ -69,7 +90,7 @@ final class IdlePocketLock {
     }
 
     private long remaining() {
-        return remainingMs(SystemClock.elapsedRealtime(), mLastActivityMs, mHost.idleLockMinutes(),
+        return remainingMs(mClock.getAsLong(), mLastActivityMs, mHost.idleLockMinutes(),
                 mHost.isRadio(), mHost.isInChannel(), mHost.isPocketLocked());
     }
 

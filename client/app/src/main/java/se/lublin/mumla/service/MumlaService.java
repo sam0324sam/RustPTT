@@ -140,6 +140,11 @@ public class MumlaService extends HumlaService implements
         public void playUnlockAck() {
             playPocketUnlockAckTone();
         }
+
+        @Override
+        public void onUnlocked() {
+            notifyUserActivity(); // here, not in MumlaActivity: that one is not bound yet
+        }
     };
 
     private BroadcastReceiver mTalkReceiver;
@@ -1141,6 +1146,13 @@ public class MumlaService extends HumlaService implements
     public void notifyUserActivity() {
         if (mIdlePocketLock != null) {
             mIdlePocketLock.onUserActivity();
+        }
+    }
+
+    @Override
+    public void notifyAppShown() {
+        if (mIdlePocketLock != null) {
+            mIdlePocketLock.onAppShown();
         }
     }
 

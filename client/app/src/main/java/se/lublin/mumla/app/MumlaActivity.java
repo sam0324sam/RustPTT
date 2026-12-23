@@ -248,6 +248,7 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 return;
             }
             mService = ((MumlaService.MumlaBinder) service).getService();
+            mService.notifyAppShown(); // onResume is too early: onPause dropped the service
             mService.setSuppressNotifications(true);
             mService.registerObserver(mObserver);
             mService.clearChatNotifications(); // Clear chat notifications on resume.
@@ -580,9 +581,6 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     @Override
     protected void onResume() {
         super.onResume();
-        if (mService != null) {
-            mService.notifyUserActivity(); // back from the pocket lock or another app
-        }
         TelemetryStore.getInstance(this).startMainLooperWatchdog();
         scheduleBackgroundStartupSync(false);
         Intent connectIntent = new Intent(this, MumlaService.class);
