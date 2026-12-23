@@ -1,0 +1,10 @@
+{
+  "defaultServer": "My Server",
+  "servers": [
+    {
+      "name": "My Server",
+      "host": "ptt.example.com",
+      "port": 64738
+    }
+  ]
+}

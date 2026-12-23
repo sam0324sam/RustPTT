@@ -33,6 +33,18 @@ public interface ServerStore {
     @WorkerThread
     void updateServer(Server server);
 
+    /** Changes only the password of the saved server {@code id}; nothing when there is none. */
+    @WorkerThread
+    default void updatePassword(long id, String password) {
+        for (Server server : getServers()) {
+            if (server.getId() == id) {
+                server.setPassword(password);
+                updateServer(server);
+                return;
+            }
+        }
+    }
+
     @WorkerThread
     void removeServer(Server server);
 

@@ -170,11 +170,7 @@ public final class ServerConfigSync {
 
     @Nullable
     private static String fingerprint(@NonNull Context context) {
-        for (File candidate : ServerConfigFileManager.getCandidateConfigFiles(context)) {
-            if (candidate != null && candidate.exists() && candidate.isFile() && candidate.canRead()) {
-                return candidate.getAbsolutePath() + "|" + candidate.lastModified() + "|" + candidate.length();
-            }
-        }
-        return null;
+        File file = ServerConfigFileManager.firstReadable(ServerConfigFileManager.getCandidateConfigFiles(context));
+        return file == null ? null : file.getAbsolutePath() + "|" + file.lastModified() + "|" + file.length();
     }
 }

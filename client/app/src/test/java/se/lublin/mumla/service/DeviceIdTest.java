@@ -43,6 +43,14 @@ public class DeviceIdTest {
     }
 
     @Test
+    public void anUnreadableFileIsNeverReplaced() throws Exception {
+        File file = mTmp.newFolder("device_id"); // exists, and reading it fails
+        assertTrue(DeviceId.loadOrCreate(file).matches("[0-9a-f]{32}"));
+        assertTrue(file.isDirectory());
+        assertArrayEquals(new String[]{"device_id"}, mTmp.getRoot().list());
+    }
+
+    @Test
     public void anUnwritableFolderStillGivesAValidId() {
         File file = new File(new File(mTmp.getRoot(), "missing"), "device_id");
         assertTrue(DeviceId.loadOrCreate(file).matches("[0-9a-f]{32}"));

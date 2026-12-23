@@ -6,13 +6,14 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import se.lublin.mumla.Settings;
+import se.lublin.mumla.servers.LoginName;
 
 /**
  * Who this radio is right now, for log headers: the name the server gave us, else the username of the
- * server we connect to, else the default username, else "WalkieTalkie".
+ * server we connect to, else the default username, else "User".
  */
 public final class SessionIdentity {
-    public static final String FALLBACK_NAME = "WalkieTalkie";
+    public static final String FALLBACK_NAME = LoginName.DEFAULT;
 
     /** The running service's view of the session; null when none is running. */
     public interface Source {

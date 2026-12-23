@@ -35,12 +35,13 @@ public final class RenameNotice {
     public static void onLoggedIn(@NonNull Context context, @Nullable Server server, @Nullable String given) {
         if (server == null || given == null) return;
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String key = server.getHost().toLowerCase(Locale.ROOT) + ":" + server.getEffectivePort();
+        String key = server.getHost().toLowerCase(Locale.ROOT) + ":" + server.getEffectivePort()
+                + "|" + LoginName.clean(server.getUsername());
         String notice = LoginName.noticeKey(server.getUsername(), given);
         if (notice.equals(prefs.getString(key, ""))) return;
-        prefs.edit().putString(key, notice).apply();
         NotificationManagerCompat manager = NotificationManagerCompat.from(context);
         if (notice.isEmpty()) {
+            prefs.edit().remove(key).apply();
             manager.cancel(NotificationIds.RENAMED); // we have the asked-for name again
             return;
         }
@@ -54,8 +55,9 @@ public final class RenameNotice {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
-            return;
+            return; // told at a later login, once it is allowed
         }
+        prefs.edit().putString(key, notice).apply();
         String text = context.getString(R.string.renamed_by_server, LoginName.clean(server.getUsername()), given);
         manager.notify(NotificationIds.RENAMED, new NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_notify)

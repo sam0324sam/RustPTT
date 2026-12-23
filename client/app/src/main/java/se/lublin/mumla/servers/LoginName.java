@@ -4,13 +4,17 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 /**
- * The name we ask the server for. It is optional: without one the server gives a name, and a name
- * another device already has gets a number ({@code 小明_2}). The given name is only shown, never
+ * The name we ask the server for. It is optional: without one it is {@code User}, on every kind of
+ * device. A name another device already has gets a number ({@code User_2}). The given name is only shown, never
  * written back to the settings.
  */
 public final class LoginName {
+    /** Asked for when the user gave no name; the server uses the same one. */
+    public static final String DEFAULT = "User";
     /** The name older versions filled in when the user gave none. */
     private static final String OLD_DEFAULT = "Mumla_User";
+
+    private static final String ADMIN = "SuperUser";
 
     private LoginName() {
     }
@@ -22,22 +26,29 @@ public final class LoginName {
         return OLD_DEFAULT.equalsIgnoreCase(trimmed) ? "" : trimmed;
     }
 
-    /** The server entry's name, else the default name from the settings, else empty. */
+    /** The server entry's name, else the default name from the settings, else {@link #DEFAULT}. */
     @NonNull
     public static String requested(@Nullable String serverUsername, @Nullable String defaultUsername) {
         String own = clean(serverUsername);
-        return own.isEmpty() ? clean(defaultUsername) : own;
+        if (!own.isEmpty()) return own;
+        String common = clean(defaultUsername);
+        return common.isEmpty() ? DEFAULT : common;
     }
 
-    /** We asked for a name and the server gave another one. */
+    /** The name of the admin login; the server has only one of them. */
+    static boolean isAdmin(@Nullable String name) {
+        return name != null && ADMIN.equalsIgnoreCase(name.trim());
+    }
+
+    /** The user chose a name and the server gave another one because it is taken. */
     public static boolean renamed(@Nullable String requested, @Nullable String given) {
         String asked = clean(requested);
-        return !asked.isEmpty() && given != null && !asked.equalsIgnoreCase(given.trim());
+        return !asked.isEmpty() && !asked.equals(DEFAULT) && given != null && !isAdmin(given) && !asked.equalsIgnoreCase(given.trim());
     }
 
     /** What to remember so the same rename is told only once; empty when there is none. */
     @NonNull
     static String noticeKey(@Nullable String requested, @Nullable String given) {
-        return renamed(requested, given) ? clean(requested) + "\n" + given : "";
+        return renamed(requested, given) ? given : "";
     }
 }

@@ -1,12 +1,16 @@
 package se.lublin.mumla.servers;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Environment;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -25,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntPredicate;
 
 import se.lublin.humla.Constants;
 import se.lublin.humla.model.Server;
@@ -35,7 +40,8 @@ import se.lublin.mumla.service.LastChannelStore;
 import se.lublin.mumla.logging.RemoteLogUploader;
 
 /**
- * Manages file-based server configuration (/sdcard/mumla_config.json).
+ * Manages file-based server configuration (mumla_config.json, see {@link #getCandidateConfigFiles}).
+ * The file adds and updates servers and picks the default one; it never removes a server.
  * Uses transactional Upsert/Diff synchronization so existing Server IDs (and therefore
  * access tokens, local mutes, and local ignores) are preserved across
  * configuration updates.
@@ -52,33 +58,30 @@ public final class ServerConfigFileManager {
     public static final class ServerSyncPlan {
         public final List<Server> toUpdate;
         public final List<Server> toInsert;
-        public final List<Server> toDelete;
         public final List<Server> unchanged;
 
         ServerSyncPlan(List<Server> toUpdate,
                        List<Server> toInsert,
-                       List<Server> toDelete,
                        List<Server> unchanged) {
             this.toUpdate = Collections.unmodifiableList(toUpdate);
             this.toInsert = Collections.unmodifiableList(toInsert);
-            this.toDelete = Collections.unmodifiableList(toDelete);
             this.unchanged = Collections.unmodifiableList(unchanged);
         }
 
         public boolean hasChanges() {
-            return !toUpdate.isEmpty() || !toInsert.isEmpty() || !toDelete.isEmpty();
+            return !toUpdate.isEmpty() || !toInsert.isEmpty();
         }
     }
 
     /**
      * Outcome of {@link #syncFromConfigFile}. Counts describe the applied preset sync plan.
      */
-    public record SyncReport(Status status, int inserted, int updated, int deleted,
+    public record SyncReport(Status status, int inserted, int updated,
                              boolean configChanged) {
-        public enum Status { OK, NO_FILE, EMPTY, ERROR }
+        public enum Status { OK, NO_FILE, NO_PERMISSION, EMPTY, ERROR }
 
         static SyncReport of(Status status) {
-            return new SyncReport(status, 0, 0, 0, false);
+            return new SyncReport(status, 0, 0, false);
         }
     }
 
@@ -88,7 +91,8 @@ public final class ServerConfigFileManager {
      * Candidate paths checked in priority order:
      * 1. /sdcard/mumla_config.json
      * 2. /sdcard/Download/mumla_config.json
-     * 3. /sdcard/Android/data/se.lublin.mumla/files/mumla_config.json
+     * 3. /sdcard/Android/data/se.lublin.mumla/files/mumla_config.json (needs no permission)
+     * The first readable one is used; they are not merged.
      */
     public static List<File> getCandidateConfigFiles(Context context) {
         List<File> files = new ArrayList<>();
@@ -116,12 +120,47 @@ public final class ServerConfigFileManager {
         return files;
     }
 
+    /** The candidate to use; null when none is there or none can be read. */
+    @Nullable
+    public static File firstReadable(@NonNull List<File> candidates) {
+        for (File candidate : candidates) {
+            if (candidate.isFile() && candidate.canRead()) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /** Why {@link #firstReadable} found nothing: a file we may not read, or may not even see, or none. */
+    @NonNull
+    static SyncReport.Status whyNoFile(@NonNull List<File> candidates, boolean canReadShared) {
+        if (!canReadShared) {
+            return SyncReport.Status.NO_PERMISSION;
+        }
+        for (File candidate : candidates) {
+            if (candidate.isFile()) {
+                return SyncReport.Status.NO_PERMISSION;
+            }
+        }
+        return SyncReport.Status.NO_FILE;
+    }
+
+    /** Whether a file others put in /sdcard can be read. The app's own folder is always readable. */
+    private static boolean canReadSharedStorage(@NonNull Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
     /**
      * Pure-Java JSON parser for the {@code servers} array in mumla_config.json.
      */
     @NonNull
     public static List<Server> parseServersJson(@Nullable JSONArray serversArray) {
         List<Server> desiredServers = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
         if (serversArray == null) {
             return desiredServers;
         }
@@ -135,18 +174,26 @@ public final class ServerConfigFileManager {
             if (name.isEmpty()) name = host;
             int port = item.optInt("port", Constants.DEFAULT_PORT);
             if (port <= 0) port = Constants.DEFAULT_PORT;
-            String username = LoginName.clean(item.optString("username", "")); // optional
-            String password = item.optString("password", "");
-
-            desiredServers.add(new Server(-1, name, host, port, username, password));
+            String username = LoginName.clean(text(item, "username")); // optional
+            Server server = new Server(-1, name, host, port, username, text(item, "password"));
+            if (seen.add(fullMatchKey(server))) {
+                desiredServers.add(server);
+            }
         }
         return desiredServers;
+    }
+
+    /** A string field; missing and {@code null} are both empty (Android gives "null" for the latter). */
+    @NonNull
+    private static String text(@NonNull JSONObject item, @NonNull String key) {
+        return item.isNull(key) ? "" : item.optString(key, "");
     }
 
     /**
      * Computes an Upsert/Diff sync plan that preserves existing {@link Server#getId()} values
      * wherever possible (matching first by host+port+username, then fallback by host+port)
-     * so tokens, local mutes, and ignores are never wiped on config edits.
+     * so tokens, local mutes, and ignores are never wiped on config edits. A desired server without
+     * a password keeps the stored one. An admin entry and an ordinary one never match each other.
      */
     @NonNull
     public static ServerSyncPlan computeSyncPlan(@Nullable List<Server> existing,
@@ -157,7 +204,6 @@ public final class ServerConfigFileManager {
         List<Server> toUpdate = new ArrayList<>();
         List<Server> toInsert = new ArrayList<>();
         List<Server> unchanged = new ArrayList<>();
-        List<Server> toDelete = new ArrayList<>();
 
         Map<String, List<Integer>> byFullKey = new HashMap<>();
         Map<String, List<Integer>> byEndpointKey = new HashMap<>();
@@ -187,7 +233,7 @@ public final class ServerConfigFileManager {
         for (int i = 0; i < desiredList.size(); i++) {
             Server d = desiredList.get(i);
             if (d == null) continue;
-            Integer matchIdx = claimFirstUnmatched(byFullKey.get(fullMatchKey(d)), matchedExistingIndices);
+            Integer matchIdx = claimFirstUnmatched(byFullKey.get(fullMatchKey(d)), matchedExistingIndices, idx -> true);
             if (matchIdx != null) {
                 desiredMatches[i] = matchIdx;
             }
@@ -198,7 +244,8 @@ public final class ServerConfigFileManager {
             if (desiredMatches[i] != null) continue;
             Server d = desiredList.get(i);
             if (d == null) continue;
-            Integer matchIdx = claimFirstUnmatched(byEndpointKey.get(endpointMatchKey(d)), matchedExistingIndices);
+            Integer matchIdx = claimFirstUnmatched(byEndpointKey.get(endpointMatchKey(d)), matchedExistingIndices,
+                    idx -> isAdmin(existingList.get(idx)) == isAdmin(d));
             if (matchIdx != null) {
                 desiredMatches[i] = matchIdx;
             }
@@ -212,29 +259,22 @@ public final class ServerConfigFileManager {
                 toInsert.add(d);
             } else {
                 Server old = existingList.get(matchIdx);
-                if (serverFieldsEqual(old, d)) {
+                Server updated = new Server(
+                        old.getId(),
+                        d.getName(),
+                        d.getHost(),
+                        normalizePort(d.getPort()),
+                        d.getUsername(),
+                        hasPassword(d) ? d.getPassword() : old.getPassword());
+                if (serverFieldsEqual(old, updated)) {
                     unchanged.add(old);
                 } else {
-                    Server updated = new Server(
-                            old.getId(),
-                            d.getName(),
-                            d.getHost(),
-                            normalizePort(d.getPort()),
-                            d.getUsername(),
-                            d.getPassword());
                     toUpdate.add(updated);
                 }
             }
         }
 
-        for (int i = 0; i < existingList.size(); i++) {
-            Server old = existingList.get(i);
-            if (old != null && !matchedExistingIndices.contains(i)) {
-                toDelete.add(old);
-            }
-        }
-
-        return new ServerSyncPlan(toUpdate, toInsert, toDelete, unchanged);
+        return new ServerSyncPlan(toUpdate, toInsert, unchanged);
     }
 
     /**
@@ -243,41 +283,73 @@ public final class ServerConfigFileManager {
     @NonNull
     public static ServerSyncPlan computePresetSyncPlan(@NonNull ServerStore db,
                                                        @Nullable List<Server> desired) {
-        return computeSyncPlan(db.getServers(ServerStore.SOURCE_PRESET), desired);
+        ServerSyncPlan plan = computeSyncPlan(db.getServers(ServerStore.SOURCE_PRESET), desired);
+        List<Server> all = db.getServers();
+        for (Server s : plan.toInsert) {
+            if (!hasPassword(s)) {
+                s.setPassword(knownPassword(all, s));
+            }
+        }
+        return plan;
+    }
+
+    /** The password stored for the same host and port, such as in a server added by hand; else empty. */
+    @NonNull
+    private static String knownPassword(@NonNull List<Server> servers, @NonNull Server wanted) {
+        for (Server s : servers) {
+            if (hasPassword(s) && isAdmin(s) == isAdmin(wanted)
+                    && endpointMatchKey(s).equals(endpointMatchKey(wanted))) {
+                return s.getPassword();
+            }
+        }
+        return "";
+    }
+
+    private static boolean hasPassword(@NonNull Server s) {
+        return s.getPassword() != null && !s.getPassword().isEmpty();
+    }
+
+    private static boolean isAdmin(@NonNull Server s) {
+        return LoginName.isAdmin(s.getUsername());
+    }
+
+    /** What {@link #applyConfig} did, and the file's default server as stored in the database. */
+    record Applied(ServerSyncPlan plan, @Nullable Server target) {}
+
+    /** Brings the file's servers into the database; all other servers stay as they are. */
+    @NonNull
+    static Applied applyConfig(@NonNull ServerStore db, @NonNull List<Server> desired,
+                               @Nullable String defaultServerKey) {
+        ServerSyncPlan plan = computePresetSyncPlan(db, desired);
+        applySyncPlan(db, plan);
+        Server wanted = resolveDefaultServer(desired, defaultServerKey);
+        if (wanted != null) {
+            for (Server s : db.getServers(ServerStore.SOURCE_PRESET)) {
+                if (fullMatchKey(s).equals(fullMatchKey(wanted))) {
+                    return new Applied(plan, s);
+                }
+            }
+        }
+        return new Applied(plan, null);
     }
 
     /**
-     * Picks the default server among presets: the one whose name or host matches the key
-     * (case-insensitive), otherwise the first preset. Null when there are no presets.
+     * Picks the default among the file's servers: the one whose name or host matches the key
+     * (case-insensitive), otherwise the first. Null when there are none.
      */
     @Nullable
-    public static Server resolveDefaultServer(@Nullable List<Server> presets,
+    public static Server resolveDefaultServer(@Nullable List<Server> servers,
                                               @Nullable String defaultServerKey) {
-        if (presets == null || presets.isEmpty()) return null;
+        if (servers == null || servers.isEmpty()) return null;
         String key = defaultServerKey != null ? defaultServerKey.trim() : "";
         if (!key.isEmpty()) {
-            for (Server s : presets) {
+            for (Server s : servers) {
                 if (key.equalsIgnoreCase(s.getName()) || key.equalsIgnoreCase(s.getHost())) {
                     return s;
                 }
             }
         }
-        return presets.get(0);
-    }
-
-    /** Default server for the config file, chosen among the database's preset servers only. */
-    @Nullable
-    static Server resolveDefaultPreset(@NonNull ServerStore db, @Nullable String defaultServerKey) {
-        return resolveDefaultServer(db.getServers(ServerStore.SOURCE_PRESET), defaultServerKey);
-    }
-
-    /** {@link #computeDefaultChannelSeeds} over the database's preset servers only. */
-    @NonNull
-    static Map<String, Integer> computePresetChannelSeeds(@NonNull ServerStore db,
-                                                          int defaultChannelId,
-                                                          @NonNull Set<String> existingKeys) {
-        return computeDefaultChannelSeeds(
-                db.getServers(ServerStore.SOURCE_PRESET), defaultChannelId, existingKeys);
+        return servers.get(0);
     }
 
     /**
@@ -294,9 +366,6 @@ public final class ServerConfigFileManager {
             for (Server s : plan.toInsert) {
                 database.addServer(s, ServerStore.SOURCE_PRESET);
             }
-            for (Server s : plan.toDelete) {
-                database.removeServer(s);
-            }
         });
         return true;
     }
@@ -311,16 +380,10 @@ public final class ServerConfigFileManager {
             return SyncReport.of(SyncReport.Status.ERROR);
         }
 
-        File activeFile = null;
-        for (File candidate : getCandidateConfigFiles(context)) {
-            if (candidate != null && candidate.exists() && candidate.isFile() && candidate.canRead()) {
-                activeFile = candidate;
-                break;
-            }
-        }
-
+        List<File> candidates = getCandidateConfigFiles(context);
+        File activeFile = firstReadable(candidates);
         if (activeFile == null) {
-            return SyncReport.of(SyncReport.Status.NO_FILE);
+            return SyncReport.of(whyNoFile(candidates, canReadSharedStorage(context)));
         }
 
         try {
@@ -354,20 +417,18 @@ public final class ServerConfigFileManager {
             String normalizedSnapshot = root.toString();
             String lastSnapshot = syncPrefs.getString(KEY_LAST_JSON_SNAPSHOT, "");
 
-            ServerSyncPlan plan = computePresetSyncPlan(database, desiredServers);
+            Applied applied = applyConfig(database, desiredServers, defaultServerKey);
+            ServerSyncPlan plan = applied.plan();
             boolean configChanged = !normalizedSnapshot.equals(lastSnapshot) || plan.hasChanges();
 
             if (plan.hasChanges()) {
-                applySyncPlan(database, plan);
                 Log.i(TAG, "Upsert-synced servers from " + activeFile.getAbsolutePath()
                         + " (updated=" + plan.toUpdate.size()
                         + ", inserted=" + plan.toInsert.size()
-                        + ", deleted=" + plan.toDelete.size()
                         + ", unchanged=" + plan.unchanged.size() + ")");
             }
 
-            // Resolve defaultServer among presets and store its ID in Settings.setLastServer
-            Server target = resolveDefaultPreset(database, defaultServerKey);
+            Server target = applied.target();
             if (target != null) {
                 if (target.getUsername() != null && !target.getUsername().trim().isEmpty()) {
                     RemoteLogUploader.cacheUsername(context, target.getUsername());
@@ -381,8 +442,8 @@ public final class ServerConfigFileManager {
                 // it must never overwrite the channel a device was last in.
                 if (defaultChannelId > 0) {
                     SharedPreferences chanPrefs = LastChannelStore.prefs(context);
-                    Map<String, Integer> seeds = computePresetChannelSeeds(
-                            database, defaultChannelId, chanPrefs.getAll().keySet());
+                    Map<String, Integer> seeds = computeDefaultChannelSeeds(
+                            desiredServers, defaultChannelId, chanPrefs.getAll().keySet());
                     if (!seeds.isEmpty()) {
                         SharedPreferences.Editor editor = chanPrefs.edit();
                         for (Map.Entry<String, Integer> e : seeds.entrySet()) {
@@ -399,14 +460,13 @@ public final class ServerConfigFileManager {
             }
 
             return new SyncReport(SyncReport.Status.OK, plan.toInsert.size(), plan.toUpdate.size(),
-                    plan.toDelete.size(), configChanged);
+                    configChanged);
         } catch (Exception e) {
             Log.e(TAG, "Failed to parse config file " + activeFile.getAbsolutePath(), e);
             return SyncReport.of(SyncReport.Status.ERROR);
         }
     }
 
-    @Nullable
     /**
      * Last-channel pref keys to seed with {@code defaultChannelId}: only keys that do not
      * exist yet, so a remembered channel survives every cold start.
@@ -426,10 +486,11 @@ public final class ServerConfigFileManager {
     }
 
     private static Integer claimFirstUnmatched(@Nullable List<Integer> candidates,
-                                               @NonNull Set<Integer> claimed) {
+                                               @NonNull Set<Integer> claimed,
+                                               @NonNull IntPredicate allowed) {
         if (candidates == null) return null;
         for (Integer idx : candidates) {
-            if (!claimed.contains(idx)) {
+            if (!claimed.contains(idx) && allowed.test(idx)) {
                 claimed.add(idx);
                 return idx;
             }

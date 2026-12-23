@@ -60,7 +60,7 @@
     <string name="chatNotifications">Chat notifications</string>
     <string name="chatNotificationsSum">Shown for new chat messages.</string>
     <string name="defaultUsername">Default username</string>
-    <string name="defaultUsernameSum">Optional. Used for servers without a name of their own; if both are empty, the server gives one.</string>
+    <string name="defaultUsernameSum">Optional. Used for servers without a name of their own; if both are empty, it is User.</string>
     <string name="pttSettings">Push-to-talk settings</string>
     <string name="voiceActivitySettings">Voice activity settings</string>
     <string name="echoCancellationMethod">Echo Cancellation</string>

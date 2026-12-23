@@ -1007,7 +1007,10 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
                 server.setPassword(passwordField.getText().toString());
                 if (server.isSaved() && mDatabase != null) {
                     final ServerStore db = mDatabase;
-                    AppExecutors.io().execute(() -> db.updateServer(server));
+                    // Only the password: this Server carries the name we asked for, not the one saved.
+                    final long id = server.getId();
+                    final String password = server.getPassword();
+                    AppExecutors.io().execute(() -> db.updatePassword(id, password));
                 }
                 connectToServer(server);
                 break;

@@ -18,11 +18,11 @@ public class LoginNameTest {
     }
 
     @Test
-    public void requestedNameIsTheServersThenTheDefaultThenNone() {
+    public void requestedNameIsTheServersThenTheDefaultThenUser() {
         assertEquals("小明", LoginName.requested("小明", "小華"));
         assertEquals("小華", LoginName.requested("Mumla_User", "小華"));
-        assertEquals("", LoginName.requested("", "Mumla_User"));
-        assertEquals("", LoginName.requested(null, null));
+        assertEquals("User", LoginName.requested("", "Mumla_User"));
+        assertEquals("User", LoginName.requested(null, null));
     }
 
     @Test
@@ -30,7 +30,9 @@ public class LoginNameTest {
         assertTrue(LoginName.renamed("小明", "小明_2"));
         assertFalse(LoginName.renamed("小明", "小明"));
         assertFalse(LoginName.renamed("superuser", "SuperUser"));
-        assertFalse("no name asked for", LoginName.renamed("", "對講機_2"));
+        assertFalse("no name asked for", LoginName.renamed("", "User_2"));
+        assertFalse("nobody chose the default", LoginName.renamed("User", "User_2"));
+        assertFalse("the admin login has one name", LoginName.renamed("Super User", "SuperUser"));
         assertFalse(LoginName.renamed("小明", null));
     }
 

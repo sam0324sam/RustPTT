@@ -108,8 +108,10 @@
 * App 第一次使用時產生隨機識別碼並存在本機；覆蓋更新會保留，清除 App 資料或重裝會換新的。**做整台映像檔複製前不要先開過 App**，否則兩台識別碼相同，會互相取代。
 * 登入順序：先檢查封鎖與密碼，通過後才看識別碼。沒送或格式錯誤就拒絕，並提示更新 App；這不計入登入失敗次數。
 * 同識別碼＝同一台：取代舊連線，拿回同一個名稱。不同識別碼同名（不分大小寫、全形半形）：依序試 `小明`、`小明_2`、`小明_3`，含編號最長 100 字。
-* 名稱沒填時用「對講機」，手機用「手機」，一樣會加編號。
-* 名稱記在 `names.json`，重啟後不變。離線保留 30 天（實際 30 到 31 天），期間別人拿不到。檔案損壞時會改名為 `names.json.corrupt-<時間>`，伺服器照常啟動並重新編號。
+* 名稱沒填時一律用 `User`，不分對講機或手機，一樣會加編號（`User_2`、`User_3`）。
+* 名稱記在 `names.json`，重啟後不變。離線保留 30 天（實際 30 到 31 天），期間別人拿不到。過期的紀錄等到名稱或位置有人要用時才刪。
+* `names.json` 有一筆壞掉時只略過那筆；整份壞掉時從空的開始。兩種情況都先把原檔複製成 `names.json.corrupt-<時間>`（含完整識別碼，不要外流）並記警告。檔案在但讀不到時，伺服器不啟動，也不動該檔；修好權限或磁碟後再啟動。
+* 最多記 1000 台。滿了又沒有過期紀錄時，新裝置照樣能登入，但名稱只用到離線為止，並記警告；已保留的名稱不會被擠掉。
 * `SuperUser` 只能用管理員密碼登入。大小寫、空白、全形或相似字母的寫法，以及 `SuperUser_2` 這類名稱都一樣；它不編號、不需要識別碼，新的登入取代舊的。
 * 備註：定位檔、上傳的日誌與伺服器登入／斷線紀錄都附上伺服器給的名稱、原本要求的名稱、識別碼前 8 碼。完整識別碼只存在 `names.json`，不會送給任何使用者。
 
@@ -372,7 +374,7 @@ docker compose up -d
 | 路徑 | 內容 |
 | :--- | :--- |
 | `rustptt-server.json` | TLS 憑證與私鑰、SuperUser 密碼雜湊、頻道樹（每次變更時原子寫入）。**換主機時帶著它**，用戶端才會看到同一個伺服器身分 |
-| `names.json` | 哪台裝置用哪個名稱，含完整識別碼（0600）。換主機時一起帶走，名稱才不會重新編號；每日備份目前不含它 |
+| `names.json` | 哪台裝置用哪個名稱，含完整識別碼（0600）。換主機時一起帶走，名稱才不會重新編號 |
 | `locations/` | `.rustptt-locations`、`YYYY-MM-DD.jsonl`、`latest.json`（設定 `RUSTPTT_LOCATION_DIR` 時改到該目錄） |
 | `ota/` | `latest.apk`、`latest.json`（設定 `RUSTPTT_OTA_DIR` 時改到該目錄） |
 | `logs/<名稱>/<日期>/` | 上傳的日誌 `*.log.gz` |
@@ -380,7 +382,7 @@ docker compose up -d
 
 ### 狀態備份（VPS）
 
-`install.sh` 會裝一個每日 systemd timer（`rustptt-state-backup.timer`），把 `rustptt-server.json` 複製到 `/var/lib/rustptt-server/backup/rustptt-server-YYYYMMDD.json`（0600），只保留最新 14 份。還原：先 `systemctl stop rustptt-server`，用 `install -m 0600 -o rustptt -g rustptt <備份檔> /var/lib/rustptt-server/rustptt-server.json` 覆蓋狀態檔，再 `systemctl start rustptt-server`。
+`install.sh` 會裝一個每日 systemd timer（`rustptt-state-backup.timer`），把 `rustptt-server.json` 與 `names.json` 複製到 `/var/lib/rustptt-server/backup/rustptt-server-YYYYMMDD.json`（0600），只保留最新 14 份。還原：先 `systemctl stop rustptt-server`，用 `install -m 0600 -o rustptt -g rustptt <備份檔> /var/lib/rustptt-server/rustptt-server.json` 覆蓋狀態檔，再 `systemctl start rustptt-server`。
 
 備份和狀態檔在同一顆系統碟，只能防狀態檔損毀或誤刪，不能防整台主機遺失；異地備份需另外處理。
 
@@ -428,7 +430,7 @@ rustptt-server release-name 小明             # 讓下一台要求「小明」�
 rustptt-server release-name 小明 小明_2      # 換機：新機已經拿到小明_2 時，兩個一起釋出，再讓新機重新登入
 ```
 
-Linux 與 Docker 的執行方式和 `request-log` 相同。釋出由執行中的伺服器在幾秒內處理；仍在線上的裝置會保有名稱，直到它離線或重新登入。
+Linux 與 Docker 的執行方式和 `request-log` 相同。釋出由執行中的伺服器在幾秒內處理；仍在線上的裝置會保有名稱，直到它離線或重新登入。**換機時先關掉舊機再釋出**，否則新機會拿到編號並一直沿用。名稱換人後，地圖不再顯示舊機的位置，歷史檔保留。
 
 ---
 

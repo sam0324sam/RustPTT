@@ -165,11 +165,14 @@ public class GeneralSettingsFragment extends MumlaPreferenceFragment {
                 message = getString(R.string.reload_server_config_error);
             } else if (result.status() == ServerConfigFileManager.SyncReport.Status.NO_FILE) {
                 message = getString(R.string.reload_server_config_no_file);
+            } else if (result.status() == ServerConfigFileManager.SyncReport.Status.NO_PERMISSION) {
+                message = getString(R.string.reload_server_config_no_permission,
+                        "Android/data/" + requireContext().getPackageName() + "/files");
             } else if (result.status() == ServerConfigFileManager.SyncReport.Status.EMPTY) {
                 message = getString(R.string.reload_server_config_empty);
             } else {
                 message = getString(R.string.reload_server_config_result,
-                        result.inserted(), result.updated(), result.deleted());
+                        result.inserted(), result.updated());
             }
             Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
         });

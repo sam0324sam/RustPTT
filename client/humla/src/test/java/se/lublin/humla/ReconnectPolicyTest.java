@@ -34,6 +34,8 @@ public class ReconnectPolicyTest {
         // Older servers refuse a ghost's name until it times out, so keep trying.
         assertFalse(HumlaService.needsUserAction(reject(Mumble.Reject.RejectType.UsernameInUse)));
         assertFalse(HumlaService.needsUserAction(reject(Mumble.Reject.RejectType.ServerFull)));
+        // "Update the app": rolling the server back must be enough to get old radios back.
+        assertFalse(HumlaService.needsUserAction(reject(Mumble.Reject.RejectType.WrongVersion)));
         assertFalse(HumlaService.needsUserAction(new HumlaException("lost",
                 HumlaException.HumlaDisconnectReason.SOCKET_IO_ERROR)));
         assertFalse(HumlaService.needsUserAction(new HumlaException("timeout",

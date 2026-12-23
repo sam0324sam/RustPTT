@@ -80,7 +80,7 @@
    Windows、Docker、中國大陸 VPS 與搶佔式主機自動重建的作法見 [docs/server.md](docs/server.md#安裝)。
 2. **安裝 App**：把 APK 裝到對講機或 Android 手機。
 3. **加入伺服器**：新增伺服器，填主機位址、埠 `64738` 與伺服器密碼；名字可不填，建議每台取不同名字，同名時後來的會變成 `小明_2`。之後開機會自動連線，回到上次的頻道。
-   要部署很多台時，把同一份設定檔放到每台的 `/sdcard/mumla_config.json`，App 會把它列在「預設」伺服器清單。
+   要部署很多台時，把同一份設定檔放到每台的 `/sdcard/mumla_config.json`（[欄位與範例](docs/config-file.md)），App 會把它列在「預設」伺服器清單。
 4. **管理者**：伺服器啟動時設定 `MUMBLE_SUPERUSER_PASSWORD`，在自己的手機上以使用者名稱 `SuperUser` 和這組密碼登入，就會出現管理選項。管理員帳號不要放到隊員的對講機上。
 
 ## 操作速查
