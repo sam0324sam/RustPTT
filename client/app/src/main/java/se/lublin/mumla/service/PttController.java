@@ -604,18 +604,26 @@ final class PttController {
                         press.onRevoked(msg.getReason());
                     }
                     break;
-                case TAKEN:
-                    if (press != null && msg.hasSession()) {
-                        press.onFloorChanged(false, msg.getSession(), s.getSessionId());
+                case TAKEN: {
+                    int self = s.getSessionGateway().selfSessionId();
+                    if (!msg.hasSession() || self < 0) {
+                        break; // the connection just ended, and every floor with it
                     }
-                    if (msg.hasSession() && msg.getSession() != s.getSessionId()) {
+                    if (press != null) {
+                        press.onFloorChanged(false, msg.getSession(), self);
+                    }
+                    if (msg.getSession() != self) {
                         // UDP proof for this receiver before the talker's first voice packet.
                         s.onRemoteFloorTaken();
                     }
                     break;
+                }
                 case IDLE:
                     if (press != null && msg.hasSession()) {
-                        press.onFloorChanged(true, msg.getSession(), s.getSessionId());
+                        int self = s.getSessionGateway().selfSessionId();
+                        if (self >= 0) { // else the connection just ended
+                            press.onFloorChanged(true, msg.getSession(), self);
+                        }
                     }
                     if (msg.hasSession() && s.endRxSpurtOnFloorIdle(msg.getSession())) {
                         Log.i("MumlaPttDiag", "floor idle: RX spurt of session " + msg.getSession()
