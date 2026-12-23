@@ -46,14 +46,14 @@ public class ConnectionErrorPresenterTest {
         assertEquals(R.string.stop_reconnecting, spec.negativeLabel);
     }
 
-    /** Both buttons must fit side by side on the radio's 200 px screen (a CJK character is two wide). */
+    /** Both buttons must fit side by side on the radio's 200 px screen: 停止 and 繼續重連 just do. */
     @Test
     public void reconnectButtonLabelsFitTheSmallScreen() throws IOException {
         for (String dir : new String[]{"values", "values-zh-rTW"}) {
             String xml = new String(Files.readAllBytes(Paths.get("src/main/res", dir, "strings.xml")),
                     StandardCharsets.UTF_8);
             int width = labelWidth(xml, "keep_reconnecting") + labelWidth(xml, "stop_reconnecting");
-            assertTrue(dir + ": " + width, width <= 16);
+            assertTrue(dir + ": " + width, width <= 12);
         }
     }
 

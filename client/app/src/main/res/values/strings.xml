@@ -170,7 +170,7 @@
     <string name="invalid_host">Invalid host</string>
     <string name="invalid_port_range">Invalid port (1-65535)</string>
     <string name="cancel_reconnect">Cancel reconnect</string>
-    <string name="keep_reconnecting">Keep trying</string>
+    <string name="keep_reconnecting">Retry</string>
     <string name="stop_reconnecting">Stop</string>
     <string name="cancel_reconnect_confirm">It will not reconnect by itself, only when you press PTT. Cancel anyway?</string>
     <string name="reconnect_paused">Reconnect stopped. Press PTT to connect again</string>
