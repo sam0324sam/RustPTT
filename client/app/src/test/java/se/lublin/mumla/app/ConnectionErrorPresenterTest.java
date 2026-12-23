@@ -8,6 +8,11 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.humla.util.HumlaException;
@@ -28,7 +33,7 @@ public class ConnectionErrorPresenterTest {
         assertEquals(Action.KEEP_RECONNECTING, spec.positive);
         assertEquals(R.string.keep_reconnecting, spec.positiveLabel);
         assertEquals(Action.CONFIRM_CANCEL_RECONNECT, spec.negative);
-        assertEquals(R.string.cancel_reconnect, spec.negativeLabel);
+        assertEquals(R.string.stop_reconnecting, spec.negativeLabel);
     }
 
     @Test
@@ -38,7 +43,24 @@ public class ConnectionErrorPresenterTest {
         assertNull(spec.reconnectDetail);
         assertEquals(Action.KEEP_RECONNECTING, spec.positive);
         assertEquals(Action.CANCEL_RECONNECT, spec.negative);
-        assertEquals(R.string.cancel_reconnect, spec.negativeLabel);
+        assertEquals(R.string.stop_reconnecting, spec.negativeLabel);
+    }
+
+    /** Both buttons must fit side by side on the radio's 200 px screen (a CJK character is two wide). */
+    @Test
+    public void reconnectButtonLabelsFitTheSmallScreen() throws IOException {
+        for (String dir : new String[]{"values", "values-zh-rTW"}) {
+            String xml = new String(Files.readAllBytes(Paths.get("src/main/res", dir, "strings.xml")),
+                    StandardCharsets.UTF_8);
+            int width = labelWidth(xml, "keep_reconnecting") + labelWidth(xml, "stop_reconnecting");
+            assertTrue(dir + ": " + width, width <= 16);
+        }
+    }
+
+    private static int labelWidth(String xml, String name) {
+        Matcher m = Pattern.compile("<string name=\"" + name + "\">([^<]+)</string>").matcher(xml);
+        assertTrue(name, m.find());
+        return m.group(1).codePoints().map(c -> c < 0x2E80 ? 1 : 2).sum();
     }
 
     @Test

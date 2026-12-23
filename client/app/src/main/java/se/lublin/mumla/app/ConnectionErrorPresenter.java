@@ -76,7 +76,7 @@ public final class ConnectionErrorPresenter {
     public static DialogSpec confirmCancelReconnect(@NonNull String message) {
         return new DialogSpec(R.string.cancel_reconnect, message, false, null, false,
                 R.string.keep_reconnecting, Action.KEEP_RECONNECTING,
-                Action.CANCEL_RECONNECT, R.string.cancel_reconnect);
+                Action.CANCEL_RECONNECT, R.string.stop_reconnecting);
     }
 
     /**
@@ -90,7 +90,7 @@ public final class ConnectionErrorPresenter {
                 return new DialogSpec(R.string.connectionRefused, info.message, false,
                         info.detail != null ? info.detail : "unknown", false,
                         R.string.keep_reconnecting, Action.KEEP_RECONNECTING,
-                        Action.CONFIRM_CANCEL_RECONNECT, R.string.cancel_reconnect);
+                        Action.CONFIRM_CANCEL_RECONNECT, R.string.stop_reconnecting);
             case WRONG_PASSWORD:
                 return new DialogSpec(R.string.invalid_password, info.message, false, null, true,
                         R.string.reconnect, Action.RECONNECT_WITH_PASSWORD, Action.DISMISS);

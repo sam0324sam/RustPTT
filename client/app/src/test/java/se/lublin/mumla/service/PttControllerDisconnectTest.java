@@ -156,6 +156,54 @@ public class PttControllerDisconnectTest {
         assertEquals(List.of(SERVER_DOWN), service.tones);
     }
 
+    /** Pressed again (a tap) during the check: its answer timeout comes after the link was given up. */
+    @Test
+    public void answerTimeoutAfterTheConnectionEndedIsSilent() {
+        ptt.mFloorActions.serverDown(2_000L);
+        FloorPress tap = tap();
+        loseLink(true);
+        assertEquals(List.of(SERVER_DOWN, SERVER_DOWN), service.tones);
+        service.synced = false;
+        ptt.onFloorAnswerTimeout(tap);
+        assertEquals(List.of(SERVER_DOWN, SERVER_DOWN), service.tones);
+        assertEquals(1, service.reconnectRequests);
+    }
+
+    /** A tap just before the link was given up is still told, once, that nobody heard it. */
+    @Test
+    public void unansweredTapWhenTheConnectionEndsPlaysOneTone() {
+        FloorPress tap = tap();
+        loseLink(true);
+        ptt.onFloorAnswerTimeout(tap);
+        assertEquals(List.of(SERVER_DOWN), service.tones);
+        assertEquals(0, service.reconnectRequests);
+    }
+
+    @Test
+    public void unansweredTapWhenDisconnectingByHandIsSilent() {
+        FloorPress tap = tap();
+        ptt.onConnectionEnding(true);
+        ptt.onAudioReleased();
+        ptt.onFloorAnswerTimeout(tap);
+        assertEquals(List.of(), service.tones);
+        assertEquals(0, service.reconnectRequests);
+    }
+
+    @Test
+    public void unansweredTapWhileConnectedChecksTheLink() {
+        ptt.onFloorAnswerTimeout(tap());
+        assertEquals(List.of(SERVER_DOWN), service.tones);
+        assertEquals(1, service.reconnectRequests);
+    }
+
+    /** Pressed and released, not answered yet. */
+    private FloorPress tap() {
+        FloorPress press = new FloorPress(1, 0L, ptt.mFloorActions);
+        ptt.mFloorPress = press;
+        ptt.onTalkKeyUp();
+        return press;
+    }
+
     private void loseLink(boolean reconnecting) {
         service.reconnecting = reconnecting;
         ptt.onConnectionEnding(false);
@@ -194,6 +242,7 @@ public class PttControllerDisconnectTest {
         @Override public boolean isConnectionEstablished() { return synced; }
         @Override public void disarmPttCapture() { }
         @Override public void dropQueuedVoice() { }
+        @Override public boolean sendRustpttFloor(Mumble.RustpttFloor msg) { return synced; }
         @Override public void reconnectNow() { reconnectRequests++; }
         @Override public boolean isReconnecting() { return reconnecting; }
         @Override void showFloorBusyToast(int message) { toasts.add(message); }

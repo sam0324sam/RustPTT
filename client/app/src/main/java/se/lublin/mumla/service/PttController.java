@@ -107,7 +107,7 @@ final class PttController {
     volatile boolean mPendingPermitTx = false;
 
     /** PTT thread: the current press (the server judges every press), or null before the first. */
-    private FloorPress mFloorPress;
+    FloorPress mFloorPress;
     private int mFloorRequestSeq = 0;
     /** PTT thread: drops the second (TCP or UDP) copy of every floor message. */
     private final FloorDedupe mFloorDedupe = new FloorDedupe();
@@ -371,6 +371,7 @@ final class PttController {
             mLinkCheckMs = SystemClock.elapsedRealtime();
             // The CPU must stay up for the verdict (after the tone: that one sets a shorter time).
             s.acquireToneWakeLock(LINK_CHECK_MS);
+            Log.i(TAG, "PTT: checking the link");
             s.showPttToast(R.string.ptt_toast_checking_link);
         } else {
             s.showPttToast(R.string.ptt_toast_server_down);
@@ -405,11 +406,14 @@ final class PttController {
         if (micReadyAtArm(mFloorArm)) {
             press.onMicReady();
         }
-        mPttHandler.postDelayed(() -> {
-            if (press == mFloorPress) {
-                press.onAnswerTimeout(SystemClock.elapsedRealtime());
-            }
-        }, FloorPress.ANSWER_TIMEOUT_MS);
+        mPttHandler.postDelayed(() -> onFloorAnswerTimeout(press), FloorPress.ANSWER_TIMEOUT_MS);
+    }
+
+    /** {@link FloorPress#ANSWER_TIMEOUT_MS} after {@code press} (PTT thread). */
+    void onFloorAnswerTimeout(@NonNull FloorPress press) {
+        if (press == mFloorPress) {
+            press.onAnswerTimeout(SystemClock.elapsedRealtime());
+        }
     }
 
     /**
@@ -480,7 +484,7 @@ final class PttController {
         @Override
         public void serverDown(long elapsedMs) {
             Log.w(TAG, "PTT floor request: no answer from the server after " + elapsedMs
-                    + " ms; playing the server-down tone and checking the link");
+                    + " ms; playing the server-down tone");
             Log.i("MumlaPttDiag", "floor=no-answer");
             TelemetryStore.getInstance(s).incrementCounter(TelemetryCodes.PTT_SERVER_DOWN_TOTAL);
             stopTalkingAndCleanup();
@@ -577,12 +581,16 @@ final class PttController {
             mLinkCheckMs = null;
             if (byUser) {
                 mCutOffToneDue = false;
-            } else if (s.isTalking() || mPendingPermitTx) {
+            } else if (s.isTalking() || mPendingPermitTx
+                    || (mFloorPress != null && mFloorPress.state() == FloorPress.State.REQUESTED)) {
                 noteCutOff();
             } else if (mReconnectNoticeDue) {
                 s.acquireToneWakeLock(CUT_OFF_TONE_WAKE_MS);
             }
             stopTalkingAndCleanup();
+            // The press ended with its connection, and the tone above is its answer: the answer
+            // timeout must not play another one or ask for a reconnect that is already running.
+            mFloorPress = null;
         });
     }
 
