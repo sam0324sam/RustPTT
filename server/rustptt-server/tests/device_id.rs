@@ -91,14 +91,30 @@ async fn an_offline_owner_keeps_the_name_across_a_restart() {
 }
 
 #[tokio::test]
-async fn empty_names_get_a_default_for_their_role() {
+async fn empty_names_become_user_on_radios_and_phones() {
     let dir = tempfile::tempdir().unwrap();
     let srv = start(test_config(dir.path())).await;
-    assert_eq!(login(&srv, "", X).await.assigned_name(), "對講機");
-    assert_eq!(login(&srv, "  ", Y).await.assigned_name(), "對講機_2");
+    assert_eq!(login(&srv, "", X).await.assigned_name(), "User");
+    assert_eq!(login(&srv, "  ", Y).await.assigned_name(), "User_2");
     let phone = try_login(&srv, "", "", 2, Some(Z)).await.unwrap();
-    assert_eq!(phone.assigned_name(), "手機");
+    assert_eq!(phone.assigned_name(), "User_3");
+    // The app sends the default itself; that is the same name.
+    assert_eq!(login(&srv, "User", Y).await.assigned_name(), "User_2");
     stop(srv).await;
+}
+
+#[tokio::test]
+async fn names_that_could_not_be_saved_are_saved_at_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(test_config(dir.path())).await;
+    let path = dir.path().join(names::NAMES_FILE);
+    std::fs::create_dir(&path).unwrap(); // in the way: the rename onto it fails
+    login(&srv, "小明", X).await;
+    login(&srv, "小明", Y).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    std::fs::remove_dir(&path).unwrap();
+    stop(srv).await;
+    assert_eq!(names::Names::read(dir.path()).unwrap().records().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -323,11 +339,11 @@ async fn an_uploaded_log_starts_with_who_sent_it() {
     let ack: mp::RustpttLog = radio.expect_msg(MsgType::RustpttLog).await;
     assert_eq!(ack.error, None);
     stop(srv).await;
-    let file = std::fs::File::open(find_log(&dir.path().join("logs").join("對講機_2")).expect("stored")).unwrap();
+    let file = std::fs::File::open(find_log(&dir.path().join("logs").join("user_2")).expect("stored")).unwrap();
     let mut text = String::new();
     flate2::read::MultiGzDecoder::new(file).read_to_string(&mut text).unwrap();
     let mut lines = text.lines();
-    assert_eq!(lines.next(), Some("# RustPTT-Server name=\"對講機_2\" requested=\"\" device=bbbbbbbb"));
+    assert_eq!(lines.next(), Some("# RustPTT-Server name=\"User_2\" requested=\"\" device=bbbbbbbb"));
     assert_eq!(lines.next(), Some("=== MUMLA DIAGNOSTIC LOG ==="));
 }
 

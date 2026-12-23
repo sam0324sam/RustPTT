@@ -6,6 +6,7 @@
 //! The id is not a password: the server looks at it only after the password check. It is written
 //! in full to `names.json` only; everything else shows [`DeviceId::short`].
 
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -16,12 +17,12 @@ pub const NAMES_FILE: &str = "names.json";
 /// Longest name in characters, the number included.
 pub const MAX_NAME_LEN: usize = 100;
 const DAY_MS: i64 = 86_400_000;
-/// A name nobody used for this long is free again.
-const KEEP_MS: i64 = 30 * DAY_MS;
+/// A name nobody used for this long is free again. One day more than promised, because
+/// `last_seen_ms` may be up to [`REFRESH_MS`] old: a name is kept for 30 to 31 days.
+const KEEP_MS: i64 = 31 * DAY_MS;
 /// `last_seen_ms` is refreshed when older than this, so names.json is not written at every login.
-/// A name is therefore kept for 30 to 31 days.
 const REFRESH_MS: i64 = DAY_MS;
-/// Records kept at most; beyond this the device not seen for the longest time is forgotten.
+/// Records kept at most; beyond this only an expired one makes room.
 const MAX_RECORDS: usize = 1000;
 
 /// A device's random id: 32 hex characters, stored in lower case. `Debug` shows the short form.
@@ -129,9 +130,8 @@ pub fn is_superuser(name: &str) -> bool {
     letters.trim_end_matches(|c: char| c.is_ascii_digit()) == "superuser"
 }
 
-fn default_name(role: u32) -> &'static str {
-    if role == 2 { "手機" } else { "對講機" }
-}
+/// Given when a device asks for no name. The app shows and sends the same one.
+const DEFAULT_NAME: &str = "User";
 
 /// `base` for the first device, `base_2`, `base_3`, ... after it; `base` is cut so the whole
 /// name fits in [`MAX_NAME_LEN`].
@@ -169,9 +169,9 @@ pub struct Names {
 }
 
 #[derive(Serialize, Deserialize)]
-struct NamesFile {
+struct NamesFile<R> {
     version: u32,
-    names: Vec<Record>,
+    names: Vec<R>,
 }
 
 impl Names {
@@ -179,27 +179,32 @@ impl Names {
         &self.records
     }
 
+    pub fn has(&self, device: &DeviceId) -> bool {
+        self.records.iter().any(|r| r.device == *device)
+    }
+
     /// The name for `device`, which asks for `requested` (already trimmed and valid, maybe
     /// empty). `online_names` are the [`name_key`]s of everyone else online, `online` the devices
     /// online. Returns the name and whether the table changed enough to be saved.
+    ///
+    /// An expired record goes only when its name or its place is needed, so a clock that jumps
+    /// ahead for a moment does not empty the table. A table full of reserved names takes no new
+    /// record: the device gets a free name for this login only.
     pub fn assign(
         &mut self,
         device: &DeviceId,
         requested: &str,
-        role: u32,
         online_names: &HashSet<String>,
         online: &HashSet<DeviceId>,
         now_ms: i64,
     ) -> (String, bool) {
-        let before = self.records.len();
-        self.records.retain(|r| r.device == *device || online.contains(&r.device) || now_ms - r.last_seen_ms <= KEEP_MS);
-        let expired = self.records.len() != before;
+        let expired = |r: &Record| !online.contains(&r.device) && now_ms - r.last_seen_ms > KEEP_MS;
 
-        let base = if name_key(requested).is_empty() { default_name(role) } else { requested };
+        let base = if name_key(requested).is_empty() { DEFAULT_NAME } else { requested };
         let base_key = name_key(base);
         if let Some(r) = self.records.iter_mut().find(|r| r.device == *device) {
             if name_key(&r.base) == base_key && !online_names.contains(&name_key(&r.name)) {
-                let mut save = expired;
+                let mut save = false;
                 if name_key(&r.name) == base_key && r.name != base {
                     r.name = base.to_string(); // only the spelling changed, such as upper case
                     save = true;
@@ -216,21 +221,31 @@ impl Names {
                 return (r.name.clone(), save);
             }
         }
+        let before = self.records.len();
         self.records.retain(|r| r.device != *device);
-        let taken: HashSet<String> = self.records.iter().map(|r| name_key(&r.name)).collect();
-        let name = (1..)
-            .map(|n| numbered(base, n))
-            .find(|name| {
-                let key = name_key(name);
-                !taken.contains(&key) && !online_names.contains(&key)
-            })
-            .expect("some number is free");
+        let taken: HashSet<String> = self.records.iter().filter(|r| !expired(r)).map(|r| name_key(&r.name)).collect();
+        let free = |base: &str| {
+            (1..)
+                .map(|n| numbered(base, n))
+                .find(|name| {
+                    let key = name_key(name);
+                    !taken.contains(&key) && !online_names.contains(&key)
+                })
+                .expect("some number is free")
+        };
+        let mut name = free(base);
+        if is_superuser(&name) {
+            name = free(DEFAULT_NAME); // cutting a long name left only the SuperUser part
+        }
+        let key = name_key(&name);
+        self.records.retain(|r| name_key(&r.name) != key);
         if self.records.len() >= MAX_RECORDS {
             let oldest = (0..self.records.len())
-                .filter(|&i| !online.contains(&self.records[i].device))
+                .filter(|&i| expired(&self.records[i]))
                 .min_by_key(|&i| self.records[i].last_seen_ms);
-            if let Some(i) = oldest {
-                self.records.swap_remove(i);
+            match oldest {
+                Some(i) => drop(self.records.swap_remove(i)),
+                None => return (name, self.records.len() != before),
             }
         }
         self.records.push(Record {
@@ -261,23 +276,26 @@ impl Names {
         Some(self.records.swap_remove(i))
     }
 
-    fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
-        let file: NamesFile = serde_json::from_slice(bytes)?;
+    /// The table and how many entries were left out: damaged ones, and in a hand-edited file
+    /// those that repeat a device or a name (the first one counts).
+    fn parse(bytes: &[u8]) -> anyhow::Result<(Self, usize)> {
+        let file: NamesFile<serde_json::Value> = serde_json::from_slice(bytes)?;
         anyhow::ensure!(file.version == 1, "unknown version {}", file.version);
-        // A hand-edited file may repeat a device or a name: the first one counts.
+        let total = file.names.len();
         let (mut names, mut devices) = (HashSet::new(), HashSet::new());
-        let mut records = file.names;
+        let mut records: Vec<Record> = file.names.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
         records.retain(|r| {
             let key = name_key(&r.name);
             !key.is_empty() && !is_superuser(&r.name) && !devices.contains(&r.device) && names.insert(key) && devices.insert(r.device.clone())
         });
-        Ok(Self { records })
+        let skipped = total - records.len();
+        Ok((Self { records }, skipped))
     }
 
     /// Reads the table without changing anything on disk (for the command line).
     pub fn read(data_dir: &Path) -> anyhow::Result<Self> {
         match std::fs::read(data_dir.join(NAMES_FILE)) {
-            Ok(bytes) => Self::parse(&bytes),
+            Ok(bytes) => Ok(Self::parse(&bytes)?.0),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
@@ -296,23 +314,39 @@ impl NamesStore {
         Self { path: data_dir.join(NAMES_FILE), written: std::sync::Mutex::new(0) }
     }
 
-    /// Never fails: a file that cannot be used is set aside and everyone is numbered anew.
-    pub fn load(&self, now_ms: i64) -> Names {
-        let dir = self.path.parent().unwrap_or(Path::new("."));
-        Names::read(dir).unwrap_or_else(|e| {
-            let aside = dir.join(format!("{NAMES_FILE}.corrupt-{now_ms}"));
-            let moved = std::fs::rename(&self.path, &aside);
-            warn!(error = %format!("{e:#}"), to = %aside.display(), set_aside = moved.is_ok(), "names.json cannot be used; names are given out anew");
-            Names::default()
-        })
+    /// The table at startup. Damaged entries are left out; a file damaged as a whole gives an
+    /// empty table. Either way the original is copied to `names.json.corrupt-<now_ms>` first.
+    ///
+    /// Fails when the file is there but cannot be read, or the copy cannot be written: going on
+    /// would give reserved names away and then overwrite the file.
+    pub fn load(&self, now_ms: i64) -> anyhow::Result<Names> {
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Names::default()),
+            Err(e) => return Err(anyhow::Error::new(e).context(format!("cannot read {}", self.path.display()))),
+        };
+        let (names, problem) = match Names::parse(&bytes) {
+            Ok((names, 0)) => return Ok(names),
+            Ok((names, skipped)) => (names, format!("{skipped} unusable entries left out")),
+            Err(e) => (Names::default(), format!("unusable, names are given out anew: {e:#}")),
+        };
+        let copy = self.path.with_file_name(format!("{NAMES_FILE}.corrupt-{now_ms}"));
+        crate::state::write_atomic(&copy, &bytes).with_context(|| format!("cannot copy the damaged {NAMES_FILE}"))?;
+        self.write(&names)?;
+        warn!(kept = names.records.len(), original = %copy.display(), "{NAMES_FILE}: {problem}");
+        Ok(names)
+    }
+
+    fn write(&self, names: &Names) -> anyhow::Result<()> {
+        let file = NamesFile { version: 1, names: names.records.clone() };
+        crate::state::write_atomic(&self.path, &serde_json::to_vec_pretty(&file)?)
     }
 
     /// Blocking (fsync): call off the async workers. An older snapshot never replaces a newer one.
     pub fn save_generation(&self, generation: u64, names: &Names) -> anyhow::Result<()> {
         let mut last = self.written.lock().unwrap_or_else(|p| p.into_inner());
         if generation > *last {
-            let file = NamesFile { version: 1, names: names.records.clone() };
-            crate::state::write_atomic(&self.path, &serde_json::to_vec_pretty(&file)?)?;
+            self.write(names)?;
             *last = generation;
         }
         Ok(())
@@ -331,7 +365,7 @@ mod tests {
 
     /// `assign` with nobody else online.
     fn ask(n: &mut Names, device: u32, name: &str, now: i64) -> String {
-        n.assign(&id(device), name, 1, &HashSet::new(), &HashSet::new(), now).0
+        n.assign(&id(device), name, &HashSet::new(), &HashSet::new(), now).0
     }
 
     #[test]
@@ -358,7 +392,7 @@ mod tests {
     fn an_online_device_never_expires() {
         let mut n = Names::default();
         ask(&mut n, 1, "小明", T);
-        let (name, _) = n.assign(&id(2), "小明", 1, &HashSet::new(), &HashSet::from([id(1)]), T + 90 * DAY_MS);
+        let (name, _) = n.assign(&id(2), "小明", &HashSet::new(), &HashSet::from([id(1)]), T + 90 * DAY_MS);
         assert_eq!(name, "小明_2");
         assert!(n.seen(&id(1), T + 90 * DAY_MS));
         assert!(!n.seen(&id(1), T + 90 * DAY_MS + 1), "at most one write a day");
@@ -381,7 +415,7 @@ mod tests {
         assert_eq!(ask(&mut n, 2, "ALICE", T), "ALICE_2");
         assert_eq!(ask(&mut n, 3, "ａｌｉｃｅ", T), "ａｌｉｃｅ_3");
         assert_eq!(ask(&mut n, 4, "Al\u{200b}ice", T), "Al\u{200b}ice_4");
-        assert_eq!(ask(&mut n, 5, "\u{200b}", T), "對講機", "nothing visible counts as empty");
+        assert_eq!(ask(&mut n, 5, "\u{200b}", T), "User", "nothing visible counts as empty");
         // Same log directory, so not the same name either.
         assert_eq!((ask(&mut n, 6, "a/b", T), ask(&mut n, 7, "a:b", T)), ("a/b".into(), "a:b_2".into()));
         // The same device changing only the spelling is renamed in place.
@@ -391,7 +425,7 @@ mod tests {
     #[test]
     fn someone_online_without_a_record_still_blocks_the_name() {
         let mut n = Names::default();
-        let (name, _) = n.assign(&id(1), "小明", 1, &HashSet::from([name_key("小明")]), &HashSet::new(), T);
+        let (name, _) = n.assign(&id(1), "小明", &HashSet::from([name_key("小明")]), &HashSet::new(), T);
         assert_eq!(name, "小明_2");
     }
 
@@ -406,15 +440,56 @@ mod tests {
     }
 
     #[test]
-    fn a_full_table_forgets_the_longest_unseen_offline_device() {
+    fn a_full_table_never_pushes_out_a_reserved_name() {
         let mut n = Names::default();
         for i in 0..MAX_RECORDS as u32 {
             ask(&mut n, i + 1, &format!("n{i}"), T + i64::from(i));
         }
-        let (name, _) = n.assign(&id(5000), "new", 1, &HashSet::new(), &HashSet::from([id(1)]), T + 5000);
-        assert_eq!((name.as_str(), n.records().len()), ("new", MAX_RECORDS));
-        assert!(n.records().iter().any(|r| r.device == id(1)), "online: kept although the oldest");
-        assert!(!n.records().iter().any(|r| r.device == id(2)));
+        let before = n.clone();
+        // Newcomers get a free name but no record, however many there are.
+        for i in 0..50 {
+            let (name, save) = n.assign(&id(5000 + i), "n7", &HashSet::new(), &HashSet::new(), T + 5000);
+            assert_eq!((name.as_str(), save), ("n7_2", false));
+            assert!(!n.has(&id(5000 + i)));
+        }
+        assert_eq!(n, before);
+        // A device with a record is served as before, a new name included.
+        assert_eq!(ask(&mut n, 8, "n7", T + 5000), "n7");
+        assert_eq!(ask(&mut n, 8, "other", T + 5000), "other");
+        assert_eq!(n.records().len(), MAX_RECORDS);
+        // An expired record makes room; one of a device online does not.
+        let late = T + 40 * DAY_MS;
+        let (name, save) = n.assign(&id(6000), "new", &HashSet::new(), &HashSet::from([id(1)]), late);
+        assert_eq!((name.as_str(), save, n.records().len()), ("new", true, MAX_RECORDS));
+        assert!(n.has(&id(6000)) && n.has(&id(1)) && !n.has(&id(2)));
+    }
+
+    #[test]
+    fn a_clock_jump_alone_frees_nothing() {
+        let mut n = Names::default();
+        ask(&mut n, 1, "小明", T);
+        ask(&mut n, 2, "小華", T + 60 * DAY_MS); // the clock was wrong for one login
+        assert_eq!(ask(&mut n, 3, "小明", T + 1), "小明_2");
+        assert_eq!(ask(&mut n, 1, "小明", T + 2), "小明");
+    }
+
+    #[test]
+    fn a_name_is_kept_at_least_thirty_days_after_the_last_login() {
+        let mut n = Names::default();
+        ask(&mut n, 1, "小明", T);
+        ask(&mut n, 1, "小明", T + DAY_MS); // not written: seen a day ago at most
+        assert_eq!(ask(&mut n, 2, "小明", T + 31 * DAY_MS), "小明_2");
+    }
+
+    #[test]
+    fn cutting_a_long_name_never_leaves_a_superuser_look_alike() {
+        let mut n = Names::default();
+        let tricky = format!("SuperUser{}x", "\u{200b}".repeat(90));
+        assert!(!is_superuser(&tricky));
+        assert_eq!(ask(&mut n, 1, &tricky, T), tricky);
+        assert_eq!(ask(&mut n, 2, &tricky, T), "User");
+        assert_eq!(ask(&mut n, 3, &tricky, T), "User_2");
+        assert_eq!(ask(&mut n, 2, &tricky, T), "User", "and it keeps it");
     }
 
     #[test]
@@ -439,22 +514,66 @@ mod tests {
         }
     }
 
+    fn copies(dir: &Path) -> Vec<Vec<u8>> {
+        let is_copy = |e: &std::fs::DirEntry| e.file_name().to_string_lossy().starts_with("names.json.corrupt-");
+        std::fs::read_dir(dir).unwrap().flatten().filter(is_copy).map(|e| std::fs::read(e.path()).unwrap()).collect()
+    }
+
     #[test]
     fn file_round_trip_and_repeated_entries() {
         let dir = tempfile::tempdir().unwrap();
         let store = NamesStore::new(dir.path());
-        assert_eq!(store.load(T), Names::default());
+        assert_eq!(store.load(T).unwrap(), Names::default());
         let mut n = Names::default();
         ask(&mut n, 1, "小明", T);
         ask(&mut n, 2, "", T);
         store.save_generation(2, &n).unwrap();
         store.save_generation(1, &Names::default()).unwrap();
-        assert_eq!(store.load(T), n, "the older snapshot did not win");
+        assert_eq!(store.load(T).unwrap(), n, "the older snapshot did not win");
+        assert!(copies(dir.path()).is_empty());
 
         n.records.push(n.records[0].clone());
         n.records.push(Record { device: id(3), ..n.records[0].clone() });
         store.save_generation(3, &n).unwrap();
-        assert_eq!(store.load(T).records().len(), 2);
+        assert_eq!(store.load(T).unwrap().records().len(), 2);
+    }
+
+    #[test]
+    fn one_bad_entry_costs_only_itself_and_the_original_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NamesStore::new(dir.path());
+        let mut n = Names::default();
+        for i in 1..=5 {
+            ask(&mut n, i, "小明", T);
+        }
+        store.save_generation(1, &n).unwrap();
+        let path = dir.path().join(NAMES_FILE);
+        let text = std::fs::read_to_string(&path).unwrap().replace(&format!("{:032x}", 3), "typo");
+        std::fs::write(&path, &text).unwrap();
+
+        let mut got = store.load(T).unwrap();
+        assert_eq!(got.records().len(), 4);
+        assert_eq!(ask(&mut got, 5, "小明", T), "小明_5");
+        assert_eq!(copies(dir.path()), [text.into_bytes()]);
+        assert_eq!(store.load(T + 1).unwrap().records().len(), 4);
+        assert_eq!(copies(dir.path()).len(), 1, "the cleaned table was written, so no copy at every start");
+    }
+
+    #[test]
+    fn a_broken_file_is_copied_before_starting_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(NAMES_FILE), b"{broken").unwrap();
+        assert_eq!(NamesStore::new(dir.path()).load(T).unwrap(), Names::default());
+        assert_eq!(copies(dir.path()), [b"{broken".to_vec()]);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_an_error_and_stays_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory in its place: reading fails with something else than "not found".
+        std::fs::create_dir(dir.path().join(NAMES_FILE)).unwrap();
+        assert!(NamesStore::new(dir.path()).load(T).is_err());
+        assert!(dir.path().join(NAMES_FILE).is_dir() && copies(dir.path()).is_empty());
     }
 
     #[cfg(unix)]

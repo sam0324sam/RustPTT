@@ -408,6 +408,8 @@ pub struct Server {
     state_gen: AtomicU64,
     names_store: Arc<NamesStore>,
     names_gen: AtomicU64,
+    /// The last write of names.json failed: tried again every hour and at shutdown.
+    names_unsaved: Arc<AtomicBool>,
     /// State and names writes queued or running on the blocking pool (waited on at shutdown).
     state_writes: Arc<AtomicUsize>,
     pub udp: Arc<UdpSocket>,
@@ -468,7 +470,7 @@ impl Server {
         let loc_writer = LocWriter::spawn(loc_dir, locations.clone());
         let ota_dir = cfg.ota_dir.clone();
         let names_store = NamesStore::new(&cfg.data_dir);
-        let names = names_store.load(crate::loc_io::now_ms());
+        let names = names_store.load(crate::loc_io::now_ms())?;
         let preauth = PreAuthLimiter::new(cfg.max_preauth_per_ip);
         let auth_throttle =
             AuthThrottle::new(cfg.auth_fail_limit, cfg.auth_fail_window, cfg.auth_ban, AUTH_THROTTLE_MAX_IPS);
@@ -489,6 +491,7 @@ impl Server {
             state_gen: AtomicU64::new(0),
             names_store: Arc::new(names_store),
             names_gen: AtomicU64::new(0),
+            names_unsaved: Arc::new(AtomicBool::new(false)),
             state_writes: Arc::new(AtomicUsize::new(0)),
             voice_out,
             udp,
@@ -562,10 +565,13 @@ impl Server {
         let snapshot = w.names.clone();
         let generation = self.names_gen.fetch_add(1, Ordering::Relaxed) + 1;
         let (store, writes) = (self.names_store.clone(), self.state_writes.clone());
+        let unsaved = self.names_unsaved.clone();
+        unsaved.store(false, Ordering::Release);
         writes.fetch_add(1, Ordering::AcqRel);
         tokio::task::spawn_blocking(move || {
             if let Err(e) = store.save_generation(generation, &snapshot) {
                 warn!("saving names failed: {e:#}");
+                unsaved.store(true, Ordering::Release);
             }
             writes.fetch_sub(1, Ordering::AcqRel);
         });
@@ -576,13 +582,16 @@ impl Server {
         let mut w = self.world.lock().unwrap();
         let online: Vec<DeviceId> = w.authed().filter_map(|(_, u)| u.device.clone()).collect();
         let changed = online.iter().fold(false, |acc, d| w.names.seen(d, now_ms) | acc);
-        if changed {
+        if changed || self.names_unsaved.load(Ordering::Acquire) {
             self.persist_names(&w);
         }
     }
 
     /// Waits (up to [`STATE_FLUSH_WAIT`]) for queued state writes to finish; called at shutdown.
     pub async fn flush_state(&self) {
+        if self.names_unsaved.load(Ordering::Acquire) {
+            self.persist_names(&self.world.lock().unwrap());
+        }
         let deadline = tokio::time::Instant::now() + STATE_FLUSH_WAIT;
         while self.state_writes.load(Ordering::Acquire) != 0 {
             if tokio::time::Instant::now() >= deadline {
@@ -927,9 +936,12 @@ impl Server {
                 let online_names: HashSet<String> = w.authed().map(|(_, u)| name_key(&u.name)).collect();
                 let online: HashSet<DeviceId> = w.authed().filter_map(|(_, u)| u.device.clone()).collect();
                 let now = crate::loc_io::now_ms();
-                let (name, changed) = w.names.assign(device, &requested, role, &online_names, &online, now);
+                let (name, changed) = w.names.assign(device, &requested, &online_names, &online, now);
                 if changed {
                     self.persist_names(&w);
+                }
+                if !w.names.has(device) {
+                    warn!(%name, "names.json is full of reserved names; this name is not kept after logout");
                 }
                 name
             }
@@ -1010,7 +1022,13 @@ impl Server {
                 self.publish(member);
             }
         }
-        let online = self.locations().member(&name, client.session);
+        let online = {
+            let mut locations = self.locations();
+            if !is_su {
+                locations.forget_other_device(&who);
+            }
+            locations.member(&name, client.session)
+        };
         if let Some(member) = online {
             self.publish(member);
         }

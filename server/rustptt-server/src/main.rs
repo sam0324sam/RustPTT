@@ -153,6 +153,7 @@ fn release_names(cfg: &rustptt_server::Config, names: &[String]) -> anyhow::Resu
         rustptt_server::logs::write_release(&cfg.data_dir, name.trim(), now).map_err(|e| e.context("release-name failed"))?;
         println!("queued: the running server frees {} within seconds; a device online with it keeps it until it logs in again", name.trim());
     }
+    println!("switch the old device off first; otherwise the new one gets a number and stays with it");
     Ok(())
 }
 

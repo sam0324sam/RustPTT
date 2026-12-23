@@ -380,6 +380,18 @@ impl LocationStore {
         out
     }
 
+    /// The name now belongs to another device: its place, track and resend state go, so they are
+    /// not taken for the new one's. The history files stay. Returns whether anything went.
+    pub fn forget_other_device(&mut self, who: &Who) -> bool {
+        let key = who.name.to_lowercase();
+        let other = |d: &String| !d.is_empty() && !who.device.is_empty() && *d != who.device;
+        let gone = self.members.get(&key).is_some_and(|m| m.device.as_ref().is_some_and(other));
+        if gone {
+            self.members.remove(&key);
+        }
+        gone
+    }
+
     /// Notes which device `who.name` last reported from (see [`LatestMember::device`]).
     pub fn note_device(&mut self, who: &Who) {
         if let Some(m) = self.members.get_mut(&who.name.to_lowercase()) {
@@ -617,6 +629,21 @@ mod tests {
         mp::RustpttFix { seq: Some(seq), time_ms: Some(t), lat_e7: Some(409_600_000), lon_e7: Some(1_154_500_000), acc_dm: Some(80), ..Default::default() }
     }
     fn none() -> HashMap<String, u32> { HashMap::new() }
+
+    #[test]
+    fn a_new_device_under_the_name_starts_afresh() {
+        let who = |device: &str| Who { name: "小明".into(), requested: "小明".into(), device: device.into() };
+        let now = 1_797_566_400_000;
+        let mut s = LocationStore::new();
+        s.ingest("小明", &[fix(500, now - 1000)], None, now);
+        s.note_device(&who("aaaaaaaa"));
+        assert!(!s.forget_other_device(&who("aaaaaaaa")), "the same device keeps its place");
+        assert!(!s.forget_other_device(&who("")), "nothing is known about the other one");
+        assert!(s.forget_other_device(&who("bbbbbbbb")));
+        assert!(s.member("小明", 1).is_none(), "the old device's place is not shown as the new one's");
+        let out = s.ingest("小明", &[fix(1, now - 5000), fix(2, now - 4000)], None, now);
+        assert_eq!(out.accepted.len(), 2, "older points of the new device are not resends");
+    }
 
     #[test]
     fn utc8_date_boundaries() {

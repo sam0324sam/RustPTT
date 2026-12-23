@@ -79,15 +79,19 @@ An older binary can read state written by a newer one, because `State` does not 
 
 ### State backups
 
-A systemd timer copies the state file once a day (plus up to 30 minutes of random delay; a missed run happens at the next boot) to `/var/lib/rustptt-server/backup/rustptt-server-YYYYMMDD.json` and keeps the newest 14. Check with `systemctl list-timers rustptt-state-backup.timer`; run one now with `systemctl start rustptt-state-backup.service`.
+A systemd timer copies the state file and `names.json` (which device has which name, with the full device ids) once a day (plus up to 30 minutes of random delay; a missed run happens at the next boot) to `/var/lib/rustptt-server/backup/rustptt-server-YYYYMMDD.json` and `names-YYYYMMDD.json`, and keeps the newest 14 of each. The copies are 0600 like the originals; keep them as private as the state file. Check with `systemctl list-timers rustptt-state-backup.timer`; run one now with `systemctl start rustptt-state-backup.service`.
 
 Restore one:
 
 ```bash
 systemctl stop rustptt-server
 install -m 0600 -o rustptt -g rustptt /var/lib/rustptt-server/backup/rustptt-server-YYYYMMDD.json /var/lib/rustptt-server/rustptt-server.json
+# only when the names are wrong or gone too:
+install -m 0600 -o rustptt -g rustptt /var/lib/rustptt-server/backup/names-YYYYMMDD.json /var/lib/rustptt-server/names.json
 systemctl start rustptt-server
 ```
+
+When the server moves to a rebuilt host, bring `names.json` along: install it with the same commands after `install.sh`, before the radios connect. Without it logins still work, but names are given out anew in the order the devices connect.
 
 These backups are on the same system disk, so they protect against a damaged or deleted state file but not against losing the instance. Offsite copies are a separate step.
 
