@@ -66,6 +66,7 @@ import se.lublin.humla.model.TalkState;
 import se.lublin.humla.model.User;
 import se.lublin.humla.model.WhisperTarget;
 import se.lublin.humla.model.WhisperTargetList;
+import se.lublin.humla.net.DefaultNetwork;
 import se.lublin.humla.net.HumlaConnection;
 import se.lublin.humla.net.HumlaTCPMessageType;
 import se.lublin.humla.net.KeepaliveLog;
@@ -160,7 +161,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
      * thread, not via the main looper). Voice waits in the send queue while it is down.
      */
     private volatile boolean mNetworkUp = true;
-    private Network mActiveNetwork;
+    /** Main thread only; set in onCreate. */
+    private DefaultNetwork<Network> mDefaultNetwork = new DefaultNetwork<>(null);
 
     private final Runnable mReconnectRunnable = new Runnable() {
         @Override
@@ -465,7 +467,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             if (cm != null) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    mActiveNetwork = cm.getActiveNetwork();
+                    mDefaultNetwork = new DefaultNetwork<>(cm.getActiveNetwork());
                 }
                 mNetworkUp = isNetworkAvailable();
                 mNetworkCallback = new ConnectivityManager.NetworkCallback() {
@@ -478,19 +480,14 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                             public void run() {
                                 Log.i(TAG, "NetworkCallback: System reported Internet network is available");
                                 updateActiveConnectionPingInterval();
+                                boolean probe = mDefaultNetwork.onAvailable(network);
                                 if (mConnectionState == ConnectionState.CONNECTED) {
-                                    if (mActiveNetwork != null && !mActiveNetwork.equals(network)) {
-                                        Log.i(TAG, "Underlying network switched while CONNECTED; triggering rapid ping probe");
-                                        mActiveNetwork = network;
-                                        HumlaConnection conn = mConnection;
-                                        if (conn != null) {
-                                            conn.triggerNetworkProbe();
-                                        }
-                                    } else {
-                                        mActiveNetwork = network;
+                                    HumlaConnection conn = mConnection;
+                                    if (probe && conn != null) {
+                                        Log.i(TAG, "Network switched or back while CONNECTED; triggering rapid ping probe");
+                                        conn.triggerNetworkProbe();
                                     }
                                 } else {
-                                    mActiveNetwork = network;
                                     // Only resume a pending reconnect: after a kick, a bad password or a
                                     // user disconnect there is none, and a network change must not revive it.
                                     if (mAutoReconnect && mReconnecting && mConnectionState != ConnectionState.CONNECTING) {
@@ -526,12 +523,16 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                         } else {
                             mNetworkUp = isNetworkAvailable();
                         }
+                        final boolean allLost = !mNetworkUp;
                         mHandler.post(new Runnable() {
                             @Override
                             public void run() {
+                                if (allLost) {
+                                    // Even if a network is back by now: its onAvailable follows.
+                                    mDefaultNetwork.onLost();
+                                }
                                 if (!isNetworkAvailable()) {
                                     Log.i(TAG, "NetworkCallback: No active internet network, pausing reconnect timer.");
-                                    mActiveNetwork = null;
                                     mHandler.removeCallbacks(mReconnectRunnable);
                                 } else {
                                     updateActiveConnectionPingInterval();

@@ -19,7 +19,7 @@ pub(super) const SERVER_NONCE: [u8; 16] = [3; 16];
 /// A logged-in server that counts TCP pings and answers those `answer` accepts (0-based).
 pub(super) struct Synced {
     pub(super) port: u16,
-    pings: Arc<AtomicUsize>,
+    pub(super) pings: Arc<AtomicUsize>,
     pub(super) stop: Arc<AtomicBool>,
 }
 

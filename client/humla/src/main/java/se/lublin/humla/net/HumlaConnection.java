@@ -329,7 +329,8 @@ public class HumlaConnection {
     }
 
     /**
-     * Pings at once (e.g. when the OS switches active networks); without a pong within 3 s the
+     * Pings at once (e.g. when the OS switches active networks, or a lost one is back). A newer
+     * probe replaces one still waiting for its pong, so there is never more than one. Without a pong within 3 s the
      * connection ends with NETWORK_LOST so HumlaService reconnects instead of stalling.
      */
     public void triggerNetworkProbe() {
