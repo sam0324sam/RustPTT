@@ -312,13 +312,14 @@ fn standby_tunnels_voice_until_activity_promotes_it_back_to_udp() {
     let b_good = b.link.metrics().good;
     a.link.send_voice(&udp::build_opus(0, 1, &[1; 30], false));
     assert_eq!(parse_relayed(&b.rec.wait_voice(1)).1, 1);
-    assert_eq!(b.link.metrics().good, b_good, "tunnelled, not UDP");
 
-    // RX voice promotes standby to UDP (a UDP ping tells the server); later voice is UDP.
+    // RX voice promotes standby to UDP (a UDP ping tells the server); later voice is UDP. The ping
+    // leaves before the voice is handed over, so its pong may already be here.
     wait_until("RX promotion", || b.link.is_using_udp());
     wait_until("UDP pong after promotion", || b.link.metrics().good > b_good);
-    let b_good = b.link.metrics().good;
     std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(b.link.metrics().good, b_good + 1, "only the pong: the voice was tunnelled, not UDP");
+    let b_good = b.link.metrics().good;
     a.link.send_voice(&udp::build_opus(0, 2, &[2; 30], false));
     assert_eq!(parse_relayed(&b.rec.wait_voice(2)).1, 2);
     wait_until("voice over UDP again", || b.link.metrics().good > b_good);
