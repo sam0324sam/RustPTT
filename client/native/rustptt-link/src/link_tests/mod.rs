@@ -4,6 +4,7 @@
 
 mod connect;
 mod keepalive;
+mod udp;
 
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::mpsc::{Receiver, Sender, channel};

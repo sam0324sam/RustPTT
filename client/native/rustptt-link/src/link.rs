@@ -27,7 +27,7 @@ use crate::proto;
 use crate::tls::{self, ReadError, TlsChannel};
 use crate::transport::{
     IdleTimeoutAction, RX_PING_INTERVAL_MS, RxUdpPing, StandbyTransition, Switch,
-    TransportController, UdpTxPath,
+    TransportController, UdpRefusal, UdpTxPath,
 };
 use crate::udp::{UdpEngine, UdpEvents};
 use crate::{DisconnectReason, Event, Host, VoiceSink, msg};
@@ -220,6 +220,7 @@ struct St {
     transport: TransportController,
     tx_path: UdpTxPath,
     rx_ping: RxUdpPing,
+    udp_refusal: UdpRefusal,
     ping_stats: PingStats,
     ping_interval_s: u32,
     awaiting_tcp_pong: bool,
@@ -306,6 +307,7 @@ impl Link {
                 transport,
                 tx_path: UdpTxPath::new(),
                 rx_ping: RxUdpPing::default(),
+                udp_refusal: UdpRefusal::default(),
                 ping_stats: PingStats::default(),
                 ping_interval_s: clamp_ping_interval_s(cfg.ping_interval_s),
                 awaiting_tcp_pong: false,
@@ -580,6 +582,7 @@ impl Inner {
             st.voice_idle = None;
             st.next_rx_ping = None;
             st.rx_ping.reset();
+            st.udp_refusal.clear();
             st.transport.reset_for_disconnect();
             st.tx_path.reset();
             st.timer_exit = true;
@@ -644,7 +647,7 @@ impl Inner {
         if start_udp {
             let events: Weak<dyn UdpEvents> = Arc::downgrade(&(self.clone() as Arc<dyn UdpEvents>));
             let sink = lock(&self.sink).clone();
-            match UdpEngine::connect(&self.host, self.port, sink, events) {
+            match UdpEngine::connect(chan.peer(), sink, events) {
                 Ok(u) => *lock(&self.udp) = Some(u),
                 Err(e) => {
                     // The old HumlaUDP reported this as a UDP error: TCP tunnel from now on.
@@ -789,7 +792,14 @@ impl Inner {
         self.send_msg(msg::UDP_TUNNEL, &proto::UdpTunnel { packet: vec![0; 3] });
     }
 
+    /// The pings around voice; skipped while a refused UDP port is left alone.
     fn send_udp_ping(&self, timestamp_us: u64) {
+        if self.st().udp_refusal.may_try(self.now_ms()) {
+            self.send_udp_ping_now(timestamp_us);
+        }
+    }
+
+    fn send_udp_ping_now(&self, timestamp_us: u64) {
         let (buf, len) = encode_udp_ping(timestamp_us);
         self.send_udp_forced(&buf[..len]);
     }
@@ -863,7 +873,7 @@ impl Inner {
     fn send_floor_datagram(&self, body: &[u8]) -> bool {
         {
             let st = self.st();
-            if !st.connected || !st.crypt.is_valid() {
+            if !st.connected || !st.crypt.is_valid() || !st.udp_refusal.may_try(self.now_ms()) {
                 return false;
             }
         }
@@ -1115,7 +1125,7 @@ impl Inner {
         ));
         // A UDP ping (unless voice is forced onto TCP or UDP is down), then a TCP ping.
         if self.udp_running().is_some() {
-            self.send_udp_ping(now_us);
+            self.send_udp_ping_now(now_us);
         }
         self.send_tcp_ping(now_us);
     }
@@ -1286,7 +1296,7 @@ impl Inner {
             }
             if self.udp_running().is_some() {
                 self.st().transport.mark_udp_ping_sent();
-                self.send_udp_ping(t);
+                self.send_udp_ping_now(t);
             }
         }
         {
@@ -1585,14 +1595,34 @@ impl Inner {
 
 impl UdpEvents for Inner {
     fn on_datagram(&self, plain: &[u8]) {
-        if !self.closed.load(Ordering::SeqCst) {
-            Inner::on_datagram(self, plain);
+        if self.closed.load(Ordering::SeqCst) {
+            return;
         }
+        if self.st().udp_refusal.clear() {
+            self.log("I UDP answers again after a refusal");
+        }
+        Inner::on_datagram(self, plain);
     }
 
     fn on_resync(&self) {
         // Ask the server for a fresh nonce (an empty CryptSetup).
         self.send_msg(msg::CRYPT_SETUP, &proto::CryptSetup::default());
+    }
+
+    fn on_refused(&self) {
+        let (first, tunnelled) = {
+            let mut st = self.st();
+            let first = st.udp_refusal.on_refused(self.now_ms());
+            (first, st.transport.should_force_tcp())
+        };
+        if !first {
+            return;
+        }
+        self.log("W UDP port refused; voice uses the TCP tunnel until UDP answers");
+        if !tunnelled {
+            // The server's voice too; our next UDP ping that arrives switches it back.
+            self.enable_force_tcp();
+        }
     }
 
     fn on_socket_error(&self) {

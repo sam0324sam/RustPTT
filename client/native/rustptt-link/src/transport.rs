@@ -510,6 +510,48 @@ impl UdpTxPath {
 }
 
 // ---------------------------------------------------------------------------------------------
+// UdpRefusal: the server's UDP port refused a datagram
+// ---------------------------------------------------------------------------------------------
+
+/// How long after the first, second and every later refusal UDP is left alone.
+const REFUSED_BACKOFF_MS: [i64; 3] = [1_000, 5_000, 30_000];
+
+/// Backoff after "connection refused" (an ICMP port unreachable) on the UDP socket. A passing
+/// fault: the socket and its crypt state stay, voice takes the tunnel, and any datagram from
+/// the server ends it. There is no timer: once the backoff is over, the next ping that voice
+/// sends anyway tries UDP again, so an idle link sends nothing.
+#[derive(Debug, Default)]
+pub struct UdpRefusal {
+    /// When UDP may be tried again, and the next step of the backoff.
+    state: Option<(i64, usize)>,
+}
+
+impl UdpRefusal {
+    /// A datagram was refused. Returns true for the first one since UDP last worked.
+    pub fn on_refused(&mut self, now_ms: i64) -> bool {
+        let step = match self.state {
+            // Several datagrams of one attempt.
+            Some((retry_at, _)) if now_ms < retry_at => return false,
+            Some((_, step)) => step,
+            None => 0,
+        };
+        let last = REFUSED_BACKOFF_MS.len() - 1;
+        self.state = Some((now_ms + REFUSED_BACKOFF_MS[step], (step + 1).min(last)));
+        step == 0
+    }
+
+    /// Whether UDP may be used now.
+    pub fn may_try(&self, now_ms: i64) -> bool {
+        self.state.is_none_or(|(retry_at, _)| now_ms >= retry_at)
+    }
+
+    /// UDP works, or the connection is new. Returns true if it had been refused.
+    pub fn clear(&mut self) -> bool {
+        self.state.take().is_some()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // RxUdpPing: keep pinging UDP while remote voice plays
 // ---------------------------------------------------------------------------------------------
 
@@ -875,6 +917,24 @@ mod tests {
         assert!(p.active(2000));
         assert!(!p.on_talk_state(7, false, 2500));
         assert!(!p.active(3000));
+    }
+
+    #[test]
+    fn a_refused_port_is_retried_after_one_five_then_thirty_seconds() {
+        let mut r = UdpRefusal::default();
+        assert!(r.may_try(0));
+        assert!(r.on_refused(0));
+        assert!(!r.on_refused(10), "the same attempt");
+        assert!(!r.may_try(999) && r.may_try(1_000));
+        assert!(!r.on_refused(1_000), "still down: not news");
+        assert!(!r.may_try(5_999) && r.may_try(6_000));
+        for start in [6_000, 100_000] {
+            r.on_refused(start);
+            assert!(!r.may_try(start + 29_999) && r.may_try(start + 30_000));
+        }
+        assert!(r.clear() && !r.clear());
+        assert!(r.may_try(100_001) && r.on_refused(100_001));
+        assert!(r.may_try(101_001), "the backoff starts over");
     }
 
     #[test]

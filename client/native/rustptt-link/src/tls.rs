@@ -112,6 +112,7 @@ pub struct TlsChannel {
     /// Held for every socket write; the buffer the pending records are swapped into.
     wr: Mutex<Vec<u8>>,
     sock: TcpStream,
+    peer: SocketAddr,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -237,10 +238,16 @@ pub fn connect(
         }),
         wr: Mutex::new(Vec::with_capacity(4096)),
         sock,
+        peer: addr,
     })
 }
 
 impl TlsChannel {
+    /// The server address this channel is connected to.
+    pub fn peer(&self) -> SocketAddr {
+        self.peer
+    }
+
     /// Writes one frame as one TLS record. Blocks while the socket is full (bounded by the
     /// write timeout).
     pub fn write_frame(&self, msg_type: u16, body: &[u8]) -> io::Result<()> {
