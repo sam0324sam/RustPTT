@@ -115,6 +115,8 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     public static final String EXTRAS_HALF_DUPLEX = "half_duplex";
     /** RustPTT device role announced on Authenticate: 0 = undeclared, 1 = radio, 2 = phone. */
     public static final String EXTRAS_RUSTPTT_ROLE = "rustptt_role";
+    /** This install's random id (32 hex characters), sent on Authenticate. Never log it. */
+    public static final String EXTRAS_RUSTPTT_DEVICE_ID = "rustptt_device_id";
     public static final String EXTRAS_ENABLE_PREPROCESSOR = "enable_preprocessor";
     public static final String EXTRAS_ECHO_CANCELLATION_METHOD = "echo_cancellation_method";
 
@@ -124,6 +126,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     private boolean mCellularTcpStandbyPref;
     private boolean mHalfDuplexPref;
     private int mRustpttRole;
+    private String mRustpttDeviceId;
     private String mClientName;
     private List<String> mAccessTokens;
     private AudioHandler.Builder mAudioBuilder;
@@ -752,16 +755,24 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         version.setOs("Android");
         version.setOsVersion(Build.VERSION.RELEASE);
 
+        mConnection.sendTCPMessage(version.build(), HumlaTCPMessageType.Version);
+        mConnection.sendTCPMessage(authenticate(mServer, mAccessTokens, mRustpttRole, mRustpttDeviceId),
+                HumlaTCPMessageType.Authenticate);
+    }
+
+    /** The login message. The name is optional: the server gives one when it is empty. */
+    static Mumble.Authenticate authenticate(Server server, List<String> tokens, int role, @Nullable String deviceId) {
         final Mumble.Authenticate.Builder auth = Mumble.Authenticate.newBuilder();
-        auth.setUsername(mServer.getUsername());
-        auth.setPassword(mServer.getPassword());
+        auth.setUsername(server.getUsername() != null ? server.getUsername() : "");
+        auth.setPassword(server.getPassword());
         // Modern Opus-only walkie-talkie client (legacy CELT7/11 codecs removed)
         auth.setOpus(true);
-        auth.addAllTokens(mAccessTokens);
-        auth.setRustpttRole(mRustpttRole);
-
-        mConnection.sendTCPMessage(version.build(), HumlaTCPMessageType.Version);
-        mConnection.sendTCPMessage(auth.build(), HumlaTCPMessageType.Authenticate);
+        auth.addAllTokens(tokens);
+        auth.setRustpttRole(role);
+        if (deviceId != null) {
+            auth.setRustpttDeviceId(deviceId);
+        }
+        return auth.build();
     }
 
     @Override
@@ -1124,6 +1135,9 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
                 // The role is only announced on Authenticate.
                 reconnectNeeded = true;
             }
+        }
+        if (extras.containsKey(EXTRAS_RUSTPTT_DEVICE_ID)) {
+            mRustpttDeviceId = extras.getString(EXTRAS_RUSTPTT_DEVICE_ID);
         }
         if (extras.containsKey(EXTRAS_HALF_DUPLEX)) {
             mHalfDuplexPref = extras.getBoolean(EXTRAS_HALF_DUPLEX);

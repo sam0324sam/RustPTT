@@ -36,6 +36,9 @@
     <string name="server_match_not_found">找不到伺服器</string>
     <string name="server_match_found">成功尋找到伺服器</string>
     <string name="server_username">使用者名稱</string>
+    <string name="server_username_hint">可不填，由伺服器取名</string>
+    <string name="renamed_title">你在這裡的名稱是 %1$s</string>
+    <string name="renamed_by_server">「%1$s」已有其他裝置使用，你在這個伺服器的名稱是「%2$s」。</string>
     <string name="server_port">連接埠</string>
     <string name="server_host">位址</string>
     <string name="server_label">標籤</string>

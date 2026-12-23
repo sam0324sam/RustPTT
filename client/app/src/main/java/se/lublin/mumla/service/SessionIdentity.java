@@ -12,7 +12,7 @@ import se.lublin.mumla.Settings;
  * server we connect to, else the default username, else "WalkieTalkie".
  */
 public final class SessionIdentity {
-    static final String FALLBACK_NAME = "WalkieTalkie";
+    public static final String FALLBACK_NAME = "WalkieTalkie";
 
     /** The running service's view of the session; null when none is running. */
     public interface Source {

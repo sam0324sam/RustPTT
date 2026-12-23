@@ -76,6 +76,7 @@ import se.lublin.mumla.update.AppUpdaterManager;
 import se.lublin.mumla.audio.PttSoundManager;
 import se.lublin.mumla.logging.LogUploadClient;
 import se.lublin.mumla.logging.RemoteLogUploader;
+import se.lublin.mumla.servers.RenameNotice;
 import se.lublin.mumla.audio.VoiceAnnouncementPlayer;
 import se.lublin.humla.model.HumlaCoreMetrics;
 import androidx.annotation.Nullable;
@@ -780,6 +781,7 @@ public class MumlaService extends HumlaService implements
             IUser self = getSessionUser();
             if (self != null && self.getName() != null) {
                 RemoteLogUploader.cacheUsername(this, self.getName());
+                RenameNotice.onLoggedIn(this, getTargetServer(), self.getName());
             }
         } catch (Exception ignored) {}
 

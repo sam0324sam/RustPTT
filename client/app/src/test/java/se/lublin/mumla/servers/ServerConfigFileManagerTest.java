@@ -88,14 +88,14 @@ public class ServerConfigFileManagerTest {
         arr.put(new JSONObject().put("name", "Backup").put("host", "backup.example.com")
                 .put("port", 64740).put("username", "Hiyoko").put("password", "secret"));
 
-        List<Server> parsed = ServerConfigFileManager.parseServersJson(arr, "Sam");
+        List<Server> parsed = ServerConfigFileManager.parseServersJson(arr);
         assertEquals(2, parsed.size());
 
         Server first = parsed.get(0);
         assertEquals("ski.example.com", first.getName());
         assertEquals("ski.example.com", first.getHost());
         assertEquals(Constants.DEFAULT_PORT, first.getPort());
-        assertEquals("Sam", first.getUsername());
+        assertEquals("the name is optional", "", first.getUsername());
         assertEquals("", first.getPassword());
 
         Server second = parsed.get(1);
@@ -103,6 +103,12 @@ public class ServerConfigFileManagerTest {
         assertEquals(64740, second.getPort());
         assertEquals("Hiyoko", second.getUsername());
         assertEquals("secret", second.getPassword());
+    }
+
+    @Test
+    public void theOldDefaultNameInAConfigFileCountsAsNone() throws Exception {
+        JSONArray arr = new JSONArray().put(new JSONObject().put("host", "h").put("username", "Mumla_User"));
+        assertEquals("", ServerConfigFileManager.parseServersJson(arr).get(0).getUsername());
     }
 
     @Test
@@ -115,11 +121,11 @@ public class ServerConfigFileManagerTest {
                 .put("servers", new JSONArray().put(new JSONObject()
                         .put("name", "Ski").put("host", "ski.example.com").put("port", 64738)));
 
-        List<Server> parsed = ServerConfigFileManager.parseServersJson(root.optJSONArray("servers"), "Sam");
+        List<Server> parsed = ServerConfigFileManager.parseServersJson(root.optJSONArray("servers"));
 
         assertEquals(1, parsed.size());
         assertEquals("ski.example.com", parsed.get(0).getHost());
-        assertEquals("Sam", parsed.get(0).getUsername());
+        assertEquals("", parsed.get(0).getUsername());
     }
 
     @Test

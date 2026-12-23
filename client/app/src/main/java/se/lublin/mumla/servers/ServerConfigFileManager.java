@@ -120,13 +120,11 @@ public final class ServerConfigFileManager {
      * Pure-Java JSON parser for the {@code servers} array in mumla_config.json.
      */
     @NonNull
-    public static List<Server> parseServersJson(@Nullable JSONArray serversArray,
-                                                @Nullable String defaultUsername) {
+    public static List<Server> parseServersJson(@Nullable JSONArray serversArray) {
         List<Server> desiredServers = new ArrayList<>();
         if (serversArray == null) {
             return desiredServers;
         }
-        String fallbackUser = defaultUsername != null ? defaultUsername : Settings.DEFAULT_DEFAULT_USERNAME;
         for (int i = 0; i < serversArray.length(); i++) {
             JSONObject item = serversArray.optJSONObject(i);
             if (item == null) continue;
@@ -137,8 +135,7 @@ public final class ServerConfigFileManager {
             if (name.isEmpty()) name = host;
             int port = item.optInt("port", Constants.DEFAULT_PORT);
             if (port <= 0) port = Constants.DEFAULT_PORT;
-            String username = item.optString("username", fallbackUser).trim();
-            if (username.isEmpty()) username = fallbackUser;
+            String username = LoginName.clean(item.optString("username", "")); // optional
             String password = item.optString("password", "");
 
             desiredServers.add(new Server(-1, name, host, port, username, password));
@@ -348,7 +345,7 @@ public final class ServerConfigFileManager {
             String defaultServerKey = root.optString("defaultServer", "").trim();
             int defaultChannelId = root.optInt("defaultChannelId", -1);
 
-            List<Server> desiredServers = parseServersJson(serversArray, settings.getDefaultUsername());
+            List<Server> desiredServers = parseServersJson(serversArray);
             if (desiredServers.isEmpty()) {
                 return SyncReport.of(SyncReport.Status.EMPTY);
             }

@@ -123,7 +123,8 @@ public class ServerEditFragment extends DialogFragment {
         mHostEdit = view.findViewById(R.id.server_edit_host);
         mPortEdit = view.findViewById(R.id.server_edit_port);
         mUsernameEdit = view.findViewById(R.id.server_edit_username);
-        mUsernameEdit.setHint(settings.getDefaultUsername());
+        String defaultName = settings.getDefaultUsername();
+        mUsernameEdit.setHint(defaultName.isEmpty() ? getString(R.string.server_username_hint) : defaultName);
         mPasswordEdit = view.findViewById(R.id.server_edit_password);
 
         Server oldServer = getServer();
@@ -133,7 +134,7 @@ public class ServerEditFragment extends DialogFragment {
             if (oldServer.getPort() != 0) {
                 mPortEdit.setText(String.valueOf(oldServer.getPort()));
             }
-            mUsernameEdit.setText(oldServer.getUsername());
+            mUsernameEdit.setText(LoginName.clean(oldServer.getUsername()));
             mPasswordEdit.setText(oldServer.getPassword());
         }
 
@@ -165,9 +166,6 @@ public class ServerEditFragment extends DialogFragment {
 
         String username = (mUsernameEdit).getText().toString().trim();
         String password = mPasswordEdit.getText().toString();
-
-        if (username.equals(""))
-            username = mUsernameEdit.getHint().toString();
 
         // Inherit database ID of provided server.
         long id;

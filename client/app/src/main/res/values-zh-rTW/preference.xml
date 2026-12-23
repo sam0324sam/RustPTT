@@ -34,8 +34,7 @@
     <string name="detectionThreshold">音量偵測門檻</string>
     <string name="audioInputVolumeSum">音量調整目標。</string>
     <string name="detectionThresholdSum">最小啟動發話音量 (當發話模式為音量偵測時)。</string>
-    <string name="defaultUsernameSum">新增伺服器時或連上公共伺服器時預填的名稱。</string>
-    <string name="defaultUsernameDefault">Mumla_User</string>
+    <string name="defaultUsernameSum">可不填。伺服器沒有另外填名稱時使用；都沒填就由伺服器取名。</string>
     <string name="pttSettings">按鍵發話設定</string>
     <string name="echoCancellationDisabled">停用</string>
     <string name="echoCancellationMethodSum">降低使用裝置上的喇叭進行通話時的迴音。品質視裝置而定。</string>

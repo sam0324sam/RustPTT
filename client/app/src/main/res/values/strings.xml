@@ -81,6 +81,9 @@
     <string name="no_servers">Press \'Add\' from the action bar to add a server first.</string>
     <string name="server_password">Password</string>
     <string name="server_username">Username</string>
+    <string name="server_username_hint">Optional: the server gives one</string>
+    <string name="renamed_title">You are %1$s here</string>
+    <string name="renamed_by_server">%1$s is already used by another device. Your name on this server is %2$s.</string>
     <string name="server_port">Port</string>
     <string name="server_host">Address</string>
     <string name="server_label">Label</string>
