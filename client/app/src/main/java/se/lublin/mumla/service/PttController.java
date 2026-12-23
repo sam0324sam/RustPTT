@@ -120,6 +120,10 @@ final class PttController {
 
     /** Longest onDestroy waits for the PTT thread's final cleanup. */
     static final long PTT_CLEANUP_WAIT_MS = 1_000L;
+    /** PTT thread: the lost connection cut off a transmission; its tone has not played yet. */
+    private boolean mCutOffToneDue = false;
+    /** Covers the audio shutdown (up to 3.5 s if both its threads hang) and the 460 ms tone. */
+    private static final long CUT_OFF_TONE_WAKE_MS = 4_000L;
     private final Runnable mTotRunnable = new Runnable() {
         @Override
         public void run() {
@@ -545,6 +549,41 @@ final class PttController {
         }
     }
 
+    /**
+     * The connection ended; its audio handler is shut down next (main thread). TX stops now. If it
+     * cut someone off, the server-down tone follows in {@link #onAudioReleased}: queued in the old
+     * mixer now, it would be destroyed with it.
+     */
+    void onConnectionEnding(boolean byUser) {
+        runOnPtt(() -> {
+            if (byUser) {
+                mCutOffToneDue = false;
+            } else if (s.isTalking() || mPendingPermitTx) {
+                noteCutOff();
+            }
+            stopTalkingAndCleanup();
+        });
+    }
+
+    /** The ended connection's audio handler is gone, and its mic and audio mode with it. */
+    void onAudioReleased() {
+        runOnPtt(() -> {
+            if (mCutOffToneDue) {
+                mCutOffToneDue = false;
+                Log.w(TAG, "PTT cut off: the connection was lost while transmitting");
+                if (s.mPttSoundManager != null) {
+                    s.mPttSoundManager.playServerDownTone();
+                }
+            }
+        });
+    }
+
+    private void noteCutOff() {
+        mCutOffToneDue = true;
+        // The voice wake lock goes with the connection; the CPU must stay up for the tone.
+        s.acquireToneWakeLock(CUT_OFF_TONE_WAKE_MS);
+    }
+
     /** A new connection: the server may have restarted, and its floor seq with it (PTT thread). */
     void onConnectionReset() {
         mFloorDedupe.onConnectionReset();
@@ -789,7 +828,14 @@ final class PttController {
         FloorPress floorPress = mFloorPress;
         boolean floorTransmitted = floorPress == null || floorPress.isKeyUp()
                 || floorPress.permitPlayed();
-        boolean wasActive = (s.isTalking() || mPendingPermitTx) && floorTransmitted;
+        boolean transmitting = s.isTalking() || mPendingPermitTx;
+        boolean connected = s.isSynchronized();
+        if (transmitting && !connected) {
+            // The link died under this press and the main thread has not handled it yet: the end
+            // of the press must not sound as if the words had gone out.
+            noteCutOff();
+        }
+        boolean wasActive = transmitting && connected && floorTransmitted;
         stopTalkingAndCleanup();
         if (wasActive) {
             boolean playedNative = s.playNativePttTone(se.lublin.humla.audio.RxEngineNative.RX_LOCAL_TONE_END);

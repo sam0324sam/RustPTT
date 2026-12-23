@@ -793,9 +793,10 @@ public class MumlaService extends HumlaService implements
 
     @Override
     public void onConnectionDisconnected(HumlaException e) {
-        mPtt.runOnPtt(mPtt::stopTalkingAndCleanup);
+        mPtt.onConnectionEnding(e == null);
         mPtt.runOnPtt(mPtt::onConnectionReset);
         super.onConnectionDisconnected(e);
+        mPtt.onAudioReleased();
         AppUpdaterManager.onDisconnected();
         logUploader().onDisconnected();
         detachMapState();
@@ -1181,7 +1182,7 @@ public class MumlaService extends HumlaService implements
         }
     }
 
-    private void acquireToneWakeLock(long timeoutMs) {
+    void acquireToneWakeLock(long timeoutMs) {
         PowerManager.WakeLock wl = mToneWakeLock;
         if (wl != null) {
             try {
