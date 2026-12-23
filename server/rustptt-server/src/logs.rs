@@ -3,6 +3,7 @@
 //! total size, plus remote log requests queued as files in `<data_dir>/requests/`.
 
 use crate::location::utc8_date;
+use crate::names::Who;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -103,6 +104,17 @@ pub async fn save_log(data_dir: &Path, name: &str, reason: &str, data: &[u8], no
         }
     }
     anyhow::bail!("too many logs in one second")
+}
+
+/// The upload with a first line saying who sent it. The line is a gzip member of its own, so
+/// `zcat` shows it on top and the uploaded bytes stay as they came.
+pub fn with_header(who: &Who, data: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::Write;
+    let mut gz = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() + 160), flate2::Compression::default());
+    writeln!(gz, "# RustPTT-Server {who}")?;
+    let mut out = gz.finish()?;
+    out.extend_from_slice(data);
+    Ok(out)
 }
 
 struct LogFile {
@@ -244,9 +256,18 @@ fn chown_like(reference: &Path, path: &Path) {
     }
 }
 
-/// Queues a request (for the CLI, so synchronous): `requests/log-<id>.json`, 0644, owned like
-/// `data_dir`. Returns `(request_id, path)`.
+/// Queues a request for `name`'s log (for the CLI, so synchronous): `requests/log-<id>.json`,
+/// 0644, owned like `data_dir`. Returns `(request_id, path)`.
 pub fn write_request(data_dir: &Path, name: &str, now_ms: i64) -> anyhow::Result<(String, PathBuf)> {
+    queue_request(data_dir, "log", name, now_ms)
+}
+
+/// Queues the release of a reserved name (see `crate::names`): `requests/release-<id>.json`.
+pub fn write_release(data_dir: &Path, name: &str, now_ms: i64) -> anyhow::Result<(String, PathBuf)> {
+    queue_request(data_dir, "release", name, now_ms)
+}
+
+fn queue_request(data_dir: &Path, kind: &str, name: &str, now_ms: i64) -> anyhow::Result<(String, PathBuf)> {
     let dir = data_dir.join("requests");
     #[cfg(unix)]
     let existed = dir.is_dir();
@@ -263,7 +284,7 @@ pub fn write_request(data_dir: &Path, name: &str, now_ms: i64) -> anyhow::Result
     let body = serde_json::to_vec(&RequestFile { name: name.to_string(), request_id: request_id.clone(), created_ms: now_ms })?;
     // Written under a name the server ignores, then renamed, so it never reads half a file.
     let tmp = dir.join(format!(".tmp-{request_id}"));
-    let path = dir.join(format!("log-{request_id}.json"));
+    let path = dir.join(format!("{kind}-{request_id}.json"));
     {
         use std::io::Write;
         let mut o = std::fs::OpenOptions::new();
@@ -279,14 +300,23 @@ pub fn write_request(data_dir: &Path, name: &str, now_ms: i64) -> anyhow::Result
     Ok((request_id, path))
 }
 
-/// The queued requests; those older than 24 hours are deleted on the way and not returned.
+/// The queued log requests; those older than 24 hours are deleted on the way and not returned.
 pub async fn pending_requests(data_dir: &Path, now_ms: i64) -> Vec<Request> {
+    pending(data_dir, "log", now_ms).await
+}
+
+/// The queued name releases, with the same time limit.
+pub async fn pending_releases(data_dir: &Path, now_ms: i64) -> Vec<Request> {
+    pending(data_dir, "release", now_ms).await
+}
+
+async fn pending(data_dir: &Path, kind: &str, now_ms: i64) -> Vec<Request> {
     let dir = data_dir.join("requests");
     let mut out = Vec::new();
     let Ok(mut rd) = tokio::fs::read_dir(&dir).await else { return out };
     while let Ok(Some(e)) = rd.next_entry().await {
         let fname = e.file_name().to_string_lossy().into_owned();
-        if !(fname.starts_with("log-") && fname.ends_with(".json")) {
+        if !(fname.strip_prefix(kind).is_some_and(|r| r.starts_with('-')) && fname.ends_with(".json")) {
             continue;
         }
         let path = e.path();

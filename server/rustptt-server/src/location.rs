@@ -9,6 +9,7 @@ use prost::Message;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use crate::names::Who;
 use crate::proto::mp;
 
 /// Only this many points of one heartbeat are processed; the rest are not acked.
@@ -187,6 +188,12 @@ impl HealthRow {
 pub struct LatestMember {
     pub key: String,
     pub name: String,
+    /// Name asked for at login and first 8 characters of the device id: for the operator only,
+    /// never sent to phones. Absent in files from before device ids.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
     pub last_seq: u64,
     pub last_time_ms: i64,
     pub last_seen_ms: i64,
@@ -220,6 +227,8 @@ pub struct Ingest {
 #[derive(Default)]
 struct Member {
     name: String,
+    requested: Option<String>,
+    device: Option<String>,
     last_seq: u64,
     last_time_ms: i64,
     last_seen_ms: i64,
@@ -371,6 +380,14 @@ impl LocationStore {
         out
     }
 
+    /// Notes which device `who.name` last reported from (see [`LatestMember::device`]).
+    pub fn note_device(&mut self, who: &Who) {
+        if let Some(m) = self.members.get_mut(&who.name.to_lowercase()) {
+            m.requested = Some(who.requested.clone());
+            m.device = Some(who.device.clone());
+        }
+    }
+
     /// One entry per member: last health plus today's track newer than `since_ms`, always with
     /// the last known fix (added in time order unless the filtered track already holds it, by
     /// `(seq, time_ms)`). `online` maps lowercase name to session.
@@ -428,6 +445,8 @@ impl LocationStore {
                 .map(|(key, m)| LatestMember {
                     key: key.clone(),
                     name: m.name.clone(),
+                    requested: m.requested.clone(),
+                    device: m.device.clone(),
                     last_seq: m.last_seq,
                     last_time_ms: m.last_time_ms,
                     last_seen_ms: m.last_seen_ms,
@@ -461,6 +480,10 @@ impl LocationStore {
                 if let Some(h) = &lm.health {
                     m.health = Some(h.to_proto());
                 }
+            }
+            if theirs_newer || m.device.is_none() {
+                m.requested = lm.requested.clone();
+                m.device = lm.device.clone();
             }
             m.last_seq = m.last_seq.max(lm.last_seq);
             m.last_time_ms = m.last_time_ms.max(lm.last_time_ms);

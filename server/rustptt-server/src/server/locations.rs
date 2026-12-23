@@ -12,13 +12,14 @@ impl Server {
     /// Stores the fixes and health carried by a heartbeat, queues them for disk and pushes them
     /// to subscribed phones. Returns the ack for the Ping reply.
     pub(super) fn ingest_location(&self, client: &Arc<Client>, m: &mp::Ping) -> Option<u64> {
-        let name = self.world.lock().unwrap().user(client.session)?.name.clone();
+        let who = self.world.lock().unwrap().user(client.session)?.who();
         let now = crate::loc_io::now_ms();
         let (ingest, member) = {
             let mut store = self.locations();
-            let mut ingest = store.ingest(&name, &m.rustptt_fixes, m.rustptt_health.as_ref(), now);
+            let mut ingest = store.ingest(&who.name, &m.rustptt_fixes, m.rustptt_health.as_ref(), now);
+            store.note_device(&who);
             let member = if ingest.changed {
-                store.member(&name, client.session).map(|mut mm| {
+                store.member(&who.name, client.session).map(|mut mm| {
                     mm.track = std::mem::take(&mut ingest.today);
                     mm
                 })
@@ -27,7 +28,7 @@ impl Server {
             };
             (ingest, member)
         }; // locations released before anything below takes world
-        self.loc_writer.append(&name, &ingest.accepted);
+        self.loc_writer.append(&who, &ingest.accepted);
         if ingest.changed {
             self.loc_writer.mark_dirty();
             if let Some(member) = member {

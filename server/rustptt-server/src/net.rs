@@ -198,6 +198,7 @@ async fn sweep_loop(server: Arc<Server>, shutdown: CancellationToken) {
             _ = prune.tick() => {
                 server.loc_writer.prune(loc_io::now_ms());
                 server.log_prune(loc_io::now_ms());
+                server.refresh_names(loc_io::now_ms());
             }
         }
     }

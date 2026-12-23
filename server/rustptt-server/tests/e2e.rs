@@ -269,12 +269,13 @@ async fn probe_limit_per_ip() {
 }
 
 #[tokio::test]
-async fn newer_login_with_same_name_kicks_the_older_one() {
+async fn newer_login_of_the_same_device_kicks_the_older_one() {
     let dir = tempfile::tempdir().unwrap();
     let srv = start(test_config(dir.path())).await;
     let mut watcher = logged_in(srv.addr, "Watcher").await;
 
-    // Different certificates (radios usually have none): the name alone decides.
+    // Different certificates (radios usually have none): the device id alone decides
+    // (the test client derives it from the name, ignoring case).
     let mut old = logged_in(srv.addr, "Alice").await;
     let old_session = old.session;
     watcher.expect(MsgType::UserState).await;

@@ -153,6 +153,7 @@ impl Harness {
             password: Some(password.into()),
             opus: Some(true),
             rustptt_role: Some(1),
+            rustptt_device_id: (name != "SuperUser").then(|| common::device_for(name)),
             ..Default::default()
         };
         link.send(msg::AUTHENTICATE, &auth.encode_to_vec());

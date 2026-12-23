@@ -60,7 +60,7 @@ async fn upload_is_stored_and_acked() {
     let stored = files(&dir.path().join("logs").join("hiyoko"));
     assert_eq!(stored.len(), 1, "{stored:?}");
     assert!(stored[0].file_name().unwrap().to_str().unwrap().ends_with("-crash.log.gz"));
-    assert_eq!(std::fs::read(&stored[0]).unwrap(), data);
+    assert!(std::fs::read(&stored[0]).unwrap().ends_with(&data), "the upload is stored unchanged after the header");
 }
 
 #[tokio::test]

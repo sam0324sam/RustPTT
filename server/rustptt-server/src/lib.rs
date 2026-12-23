@@ -12,6 +12,7 @@ pub mod logs;
 #[cfg(feature = "denoise")]
 pub mod denoise;
 pub mod floor;
+pub mod names;
 pub mod net;
 pub mod ota;
 pub mod proto;

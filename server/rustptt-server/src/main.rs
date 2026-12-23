@@ -9,6 +9,9 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 const USAGE: &str = "\
 usage: rustptt-server                     run the server (settings come from the environment)
        rustptt-server request-log <name>  queue a log request for <name> and exit
+       rustptt-server names               list who has which name and exit
+       rustptt-server release-name <name>...
+                                          free reserved names (a new or reset device) and exit
        rustptt-server --version | -V      print the version and exit
        rustptt-server --help | -h         print this help and exit";
 
@@ -18,7 +21,7 @@ async fn main() -> anyhow::Result<()> {
     // server or create state in the data directory.
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        None | Some("request-log") => {}
+        None | Some("request-log" | "names" | "release-name") => {}
         Some("--version" | "-V") => {
             println!("rustptt-server {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -44,6 +47,11 @@ async fn main() -> anyhow::Result<()> {
     // `rustptt-server request-log <name>` queues a log request and exits; it never starts the server.
     if args.first().map(String::as_str) == Some("request-log") {
         return request_log(&cfg, &args[1..]);
+    }
+    match args.first().map(String::as_str) {
+        Some("names") => return list_names(&cfg),
+        Some("release-name") => return release_names(&cfg, &args[1..]),
+        _ => {}
     }
     let spot_target = cfg.spot_notice_url.as_deref().and_then(spot::Target::parse);
     let mut running = rustptt_server::start(cfg).await?;
@@ -122,6 +130,30 @@ async fn shutdown_signal() {
     {
         let _ = tokio::signal::ctrl_c().await;
     }
+}
+
+/// Prints `names.json`: name, name asked for, short device id, day last seen (tab separated).
+fn list_names(cfg: &rustptt_server::Config) -> anyhow::Result<()> {
+    let names = rustptt_server::names::Names::read(&cfg.data_dir)?;
+    println!("name\trequested\tdevice\tlast seen");
+    for r in names.records() {
+        let day = rustptt_server::location::utc8_date(r.last_seen_ms);
+        println!("{}\t{}\t{}\t{day}", r.name, r.requested, r.device().short());
+    }
+    Ok(())
+}
+
+fn release_names(cfg: &rustptt_server::Config, names: &[String]) -> anyhow::Result<()> {
+    if names.is_empty() || names.iter().any(|n| n.trim().is_empty()) {
+        eprintln!("usage: rustptt-server release-name <name>...");
+        std::process::exit(2);
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    for name in names {
+        rustptt_server::logs::write_release(&cfg.data_dir, name.trim(), now).map_err(|e| e.context("release-name failed"))?;
+        println!("queued: the running server frees {} within seconds; a device online with it keeps it until it logs in again", name.trim());
+    }
+    Ok(())
 }
 
 fn request_log(cfg: &rustptt_server::Config, args: &[String]) -> anyhow::Result<()> {
