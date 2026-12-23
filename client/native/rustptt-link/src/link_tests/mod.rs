@@ -3,6 +3,7 @@
 //! parallel, so the file takes about as long as its slowest test.
 
 mod connect;
+mod keepalive;
 
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::mpsc::{Receiver, Sender, channel};

@@ -16,6 +16,12 @@ pub const MIN_PING_INTERVAL_S: u32 = 10;
 pub const MAX_PING_INTERVAL_S: u32 = 600;
 /// Missed TCP pongs in a row that end the connection (PING_TIMEOUT).
 pub const MAX_MISSED_TCP_PINGS: u32 = 2;
+/// A keepalive ping's pong must arrive within this (measured: up to 0.4 s on 4G).
+pub const PONG_TIMEOUT_MS: u64 = 10_000;
+/// After that, the ping is repeated this often, each with [`PONG_RETRY_TIMEOUT_MS`], before the
+/// link ends with PING_TIMEOUT: 20 s after the first ping. A healthy link never sends these.
+pub const PONG_RETRIES: u32 = 2;
+pub const PONG_RETRY_TIMEOUT_MS: u64 = 5_000;
 /// Return to cellular TCP standby after this long with no TX/RX voice activity.
 pub const VOICE_UDP_IDLE_TIMEOUT_S: u64 = 10;
 /// After a network switch, a TCP pong must arrive within this or the link reconnects.

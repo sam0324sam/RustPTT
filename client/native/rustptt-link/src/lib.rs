@@ -93,8 +93,8 @@ pub enum Event<'a> {
     Warning(&'a str),
     /// A log line. `keepalive` lines are the keepalive log's lines as the Java client wrote
     /// them: `PING cfg=<s>s standby=<b> forceTcp=<b> missed=<n>` (Java prefixes the measured
-    /// gap), `PONG rtt=<ms>ms`, `SESSION <detail>`, `STANDBY <b>`, `INTERVAL <s>s`,
-    /// `FATAL <reason>: <msg>`. Other lines start with `I `, `W ` or `E ` (level).
+    /// gap), `PONG rtt=<ms>ms`, `REPING <n>/<max>`, `SESSION <detail>`, `STANDBY <b>`,
+    /// `INTERVAL <s>s`, `FATAL <reason>: <msg>`. Other lines start with `I `, `W ` or `E ` (level).
     Log { keepalive: bool, line: &'a str },
     /// The link ended (exactly once, unless [`Link::disconnect`] was called first). For
     /// REJECT and USER_REMOVE the `Message` with the server's reason came right before.

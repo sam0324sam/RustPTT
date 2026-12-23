@@ -33,6 +33,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.SystemClock;
 import android.util.Log;
 
 
@@ -68,6 +69,7 @@ import se.lublin.humla.net.HumlaConnection;
 import se.lublin.humla.net.HumlaTCPMessageType;
 import se.lublin.humla.net.KeepaliveLog;
 import se.lublin.humla.net.KeepaliveTuner;
+import se.lublin.humla.net.NatDropCheck;
 import se.lublin.humla.net.HumlaUDPMessageType;
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.humla.protocol.AudioHandler;
@@ -134,6 +136,7 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     volatile boolean mLocalTalking = false;
     Handler mHandler;
     private KeepaliveTuner mKeepaliveTuner;
+    private final NatDropCheck mNatDropCheck = new NatDropCheck();
     private HumlaCallbacks mCallbacks;
 
     private volatile HumlaConnection mConnection;
@@ -781,7 +784,14 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         mConnectionState = ConnectionState.CONNECTED;
 
         Log.v(TAG, "Connected");
-        updateKeepaliveTuner(mConnection, mConnection.isTcpStandby());
+        boolean standby = mConnection.isTcpStandby();
+        int natDropIntervalS = mNatDropCheck.onSynchronized(
+                standby ? cellularNetworkKey() : null, SystemClock.elapsedRealtime());
+        if (natDropIntervalS > 0 && mKeepaliveTuner != null
+                && mKeepaliveTuner.onMainDropped(cellularNetworkKey(), natDropIntervalS)) {
+            applyTransportKeepalivePolicy(mConnection); // the learned interval changed
+        }
+        updateKeepaliveTuner(mConnection, standby);
         mPower.acquireOnSynchronized();
 
         try {
@@ -814,11 +824,15 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
         HumlaConnection droppedConn = mConnection;
         if (mKeepaliveTuner != null) {
             mKeepaliveTuner.stop();
-            // Two missed pongs while idling in cellular TCP standby: the carrier NAT may have expired the flow.
-            if (e != null && e.getReason() == HumlaException.HumlaDisconnectReason.PING_TIMEOUT
-                    && droppedConn != null && droppedConn.isTcpStandby()) {
-                mKeepaliveTuner.onMainDropped(cellularNetworkKey(), droppedConn.getPingIntervalSeconds());
-            }
+        }
+        // No pong while idling in cellular TCP standby: the carrier NAT may have expired the flow.
+        // The learner hears of it once a quick reconnect shows that the network itself works.
+        if (e != null && e.getReason() == HumlaException.HumlaDisconnectReason.PING_TIMEOUT
+                && droppedConn != null && droppedConn.isTcpStandby()) {
+            mNatDropCheck.onPingTimeout(cellularNetworkKey(), droppedConn.getPingIntervalSeconds(),
+                    SystemClock.elapsedRealtime());
+        } else {
+            mNatDropCheck.clear();
         }
         if (e != null) {
             Log.e(TAG, "Connection lost: " + e.getMessage() + " (reason: " + e.getReason().name() + ")");
