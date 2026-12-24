@@ -56,6 +56,8 @@ public final class HardwareKeyBridge {
         void onPocketVolUpEvent(boolean isDown);
         /** @param pressUptimeMs when the line was read, on the clock of {@code KeyEvent.getEventTime} */
         void onPocketDpadDownPress(long pressUptimeMs);
+        /** The system wakes up for it, and only later broadcasts that the screen is on. */
+        void onPocketPowerKeyPress();
         void onPocketOtherKeyPress(int keyCode);
 
         /** The log is being read. Reader thread, as the next two. */
@@ -102,6 +104,7 @@ public final class HardwareKeyBridge {
     private final Runnable mVolDownPressRunnable;
     private final Runnable mVolUpDownRunnable;
     private final Runnable mVolUpUpRunnable;
+    private final Runnable mPowerPressRunnable;
     private final Runnable mPttKeyLineRunnable;
 
     private final PowerManager.WakeLock mKeyWakeLock;
@@ -137,6 +140,7 @@ public final class HardwareKeyBridge {
         mVolDownPressRunnable = mCallback::onPocketVolDownPress;
         mVolUpDownRunnable = () -> mCallback.onPocketVolUpEvent(true);
         mVolUpUpRunnable = () -> mCallback.onPocketVolUpEvent(false);
+        mPowerPressRunnable = mCallback::onPocketPowerKeyPress;
         mPttKeyLineRunnable = mCallback::onPttKeyLine;
     }
 
@@ -293,8 +297,13 @@ public final class HardwareKeyBridge {
                     mUiHandler.post(() -> mCallback.onPocketDpadDownPress(pressUptimeMs));
                 }
                 break;
-            case KeyEvent.KEYCODE_VOLUME_DOWN: // the firmware's own, after F4
             case KeyEvent.KEYCODE_POWER:
+                if (isDown) {
+                    // On the main thread on purpose: while that hangs, the key lights the screen.
+                    mUiHandler.post(mPowerPressRunnable);
+                }
+                break;
+            case KeyEvent.KEYCODE_VOLUME_DOWN: // the firmware's own, after F4
                 break;
             default:
                 if (keyCode > 0) {

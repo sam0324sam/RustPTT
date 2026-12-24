@@ -13,6 +13,11 @@ public class PocketTheaterTest {
     private boolean writable = true;
     private int checks;
     private int screenOffs;
+    private boolean screenOn;
+    /** Requests to turn the screen off that the system still ignores. */
+    private int ignoredScreenOffs;
+    private int retries;
+    private boolean retryPending;
 
     private final PocketTheater t = new PocketTheater(new PocketTheater.Host() {
         @Override public boolean isAllowed() { return allowed; }
@@ -21,7 +26,13 @@ public class PocketTheaterTest {
             return setting == on;
         }
         @Override public void checkReader() { checks++; }
-        @Override public void turnScreenOff() { screenOffs++; }
+        @Override public void turnScreenOff() {
+            screenOffs++;
+            if (ignoredScreenOffs > 0) ignoredScreenOffs--; else screenOn = false;
+        }
+        @Override public boolean isScreenOn() { return screenOn; }
+        @Override public void retryDarken() { retries++; retryPending = true; }
+        @Override public void cancelRetry() { retryPending = false; }
     });
 
     private void lockAndAnswer() {
@@ -173,5 +184,120 @@ public class PocketTheaterTest {
         writable = false;
         t.onReaderAnswered();
         assertEquals(0, screenOffs);
+    }
+
+    /** The system wakes up for the power key; its broadcast is still to come. */
+    private void systemWakes() {
+        setting = false;
+        screenOn = true;
+    }
+
+    private void runRetry() {
+        assertTrue("a retry is due", retryPending);
+        retryPending = false;
+        t.onRetryDarken();
+    }
+
+    @Test
+    public void thePowerKeyLineDarkensTheScreenWithoutTheBroadcast() {
+        lockAndAnswer();
+        systemWakes();
+        t.onPowerKey();
+        assertEquals(1, screenOffs);
+        assertFalse(screenOn);
+        assertTrue(setting);
+        assertFalse(retryPending);
+    }
+
+    @Test
+    public void aPowerKeyLineReadBeforeTheSystemWokeIsRetried() {
+        lockAndAnswer();
+        t.onPowerKey();
+        assertEquals("a sleeping system ignores it", 0, screenOffs);
+        runRetry();
+        systemWakes();
+        runRetry();
+        assertEquals(1, screenOffs);
+        assertTrue(setting);
+        assertFalse(retryPending);
+    }
+
+    @Test
+    public void anIgnoredScreenOffIsRepeated() {
+        lockAndAnswer();
+        systemWakes();
+        ignoredScreenOffs = 1;
+        t.onPowerKey();
+        assertTrue(screenOn);
+        runRetry();
+        assertFalse(screenOn);
+        assertFalse(retryPending);
+    }
+
+    @Test
+    public void theRetriesEndWhenTheScreenNeverComesOn() {
+        lockAndAnswer();
+        t.onPowerKey();
+        while (retryPending) {
+            runRetry();
+            assertTrue("no endless loop", retries < 1000);
+        }
+        assertEquals(0, screenOffs);
+    }
+
+    @Test
+    public void theLateBroadcastStillDarkensAScreenThatIsLit() {
+        lockAndAnswer();
+        systemWakes();
+        t.onPowerKey();
+        systemWakes();
+        t.onScreenOn();
+        t.onReaderAnswered();
+        assertEquals(2, screenOffs);
+        assertFalse(screenOn);
+    }
+
+    @Test
+    public void thePowerKeyLineDoesNothingWhenUnlockedOrNotKeptDark() {
+        screenOn = true;
+        t.onPowerKey();
+        lockAndAnswer();
+        t.onReaderLost();
+        t.onPowerKey();
+        assertEquals("no proven key reader: the lit screen is the way out", 0, screenOffs);
+        assertFalse(retryPending);
+    }
+
+    @Test
+    public void unlockingOrALostReaderStopsTheRetries() {
+        lockAndAnswer();
+        t.onPowerKey();
+        t.onUnlocked();
+        assertFalse(retryPending);
+
+        lockAndAnswer();
+        t.onPowerKey();
+        t.onReaderLost();
+        assertFalse(retryPending);
+
+        lockAndAnswer();
+        t.onPowerKey();
+        t.onScreenOff();
+        t.onReaderSilent();
+        assertFalse(retryPending);
+        screenOn = true;
+        t.onRetryDarken();
+        assertEquals("one already under way", 0, screenOffs);
+    }
+
+    @Test
+    public void thePowerKeyLineLeavesTheScreenLitWhenTheSettingDoesNotStick() {
+        lockAndAnswer();
+        systemWakes();
+        writable = false;
+        t.onPowerKey();
+        assertEquals(0, screenOffs);
+        assertFalse(t.isOn());
+        assertFalse(retryPending);
     }
 }
