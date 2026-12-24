@@ -881,6 +881,9 @@ public class MumlaService extends HumlaService implements
             Log.d(TAG, "exception in onConnectionSynchronized: " + e);
             return;
         }
+        if (!isConnected()) {
+            return; // it ended meanwhile, or the audio did not start
+        }
 
         // Cache active username for crash-safe reporting (zero SQLite in CrashLogHandler)
         try {

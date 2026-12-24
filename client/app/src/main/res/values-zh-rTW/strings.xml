@@ -78,6 +78,7 @@
     <string name="disconnect_no_response">伺服器沒有回應</string>
     <string name="disconnect_closed">伺服器關閉了連線</string>
     <string name="disconnect_unreachable">連不上伺服器</string>
+    <string name="disconnect_audio_failed">麥克風或喇叭無法啟動</string>
     <string name="change_requires_reconnect">重新連線以套用新的設定。</string>
     <string name="reconnect_dialog_message">你已連線至伺服器。確定要改為連線至這個伺服器嗎？</string>
     <string name="mumlaConnected">RustPTT 已連線</string>

@@ -57,6 +57,8 @@ public final class DisconnectInfo {
             case SOCKET_IO_ERROR:
             case CONNECTION_ERROR:
                 return R.string.disconnect_unreachable;
+            case AUDIO_FAILED:
+                return R.string.disconnect_audio_failed;
             default:
                 return 0;
         }

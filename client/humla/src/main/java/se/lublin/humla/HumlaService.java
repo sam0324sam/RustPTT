@@ -819,8 +819,12 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             mConnection.addTCPMessageHandlers(mAudioHandler);
             mConnection.setNativeRxMixerHandle(mAudioHandler.getOutputNativeRxHandle());
         } catch (AudioException e) {
-            e.printStackTrace();
-            onConnectionWarning(e.getMessage());
+            // A radio that can neither talk nor listen must not look connected: go the way of a
+            // lost connection, which shows it and tries again.
+            Log.e(TAG, "Audio did not start", e);
+            mConnection.onLinkEndedOnMain(new HumlaException("Audio did not start: " + e.getMessage(),
+                    e, HumlaException.HumlaDisconnectReason.AUDIO_FAILED));
+            return;
         } catch (NotSynchronizedException e) {
             throw new RuntimeException("Connection should be synchronized in callback for synchronization!", e);
         }
