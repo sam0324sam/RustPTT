@@ -61,7 +61,6 @@ import se.lublin.humla.model.IChannel;
 import se.lublin.humla.model.IUser;
 import se.lublin.humla.model.Message;
 import se.lublin.humla.model.Server;
-import se.lublin.humla.model.ServerSettings;
 import se.lublin.humla.model.TalkState;
 import se.lublin.humla.model.User;
 import se.lublin.humla.model.WhisperTarget;
@@ -1360,15 +1359,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     }
 
     @Override
-    public int getServerVersion() {
-        try {
-            return getConnection().getServerVersion();
-        } catch (NotSynchronizedException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    @Override
     public String getServerRelease() {
         try {
             return getConnection().getServerRelease();
@@ -1681,63 +1671,10 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     }
 
     @Override
-    public void sendAccessTokens(final List<String> tokens) {
-        getConnection().sendAccessTokens(tokens);
-    }
-
-    @Override
-    public void requestBanList() {
-        throw new UnsupportedOperationException("Not yet implemented"); // TODO
-    }
-
-    @Override
-    public void requestUserList() {
-        throw new UnsupportedOperationException("Not yet implemented"); // TODO
-    }
-
-    @Override
     public void requestPermissions(int channel) {
         Mumble.PermissionQuery.Builder pqb = Mumble.PermissionQuery.newBuilder();
         pqb.setChannelId(channel);
         getConnection().sendTCPMessage(pqb.build(), HumlaTCPMessageType.PermissionQuery);
-    }
-
-    @Override
-    public void requestComment(int session) {
-        Mumble.RequestBlob.Builder rbb = Mumble.RequestBlob.newBuilder();
-        rbb.addSessionComment(session);
-        getConnection().sendTCPMessage(rbb.build(), HumlaTCPMessageType.RequestBlob);
-    }
-
-    @Override
-    public void requestAvatar(int session) {
-        Mumble.RequestBlob.Builder rbb = Mumble.RequestBlob.newBuilder();
-        rbb.addSessionTexture(session);
-        getConnection().sendTCPMessage(rbb.build(), HumlaTCPMessageType.RequestBlob);
-    }
-
-    @Override
-    public void requestChannelDescription(int channel) {
-        Mumble.RequestBlob.Builder rbb = Mumble.RequestBlob.newBuilder();
-        rbb.addChannelDescription(channel);
-        getConnection().sendTCPMessage(rbb.build(), HumlaTCPMessageType.RequestBlob);
-    }
-
-    @Override
-    public void registerUser(int session) {
-        Mumble.UserState.Builder usb = Mumble.UserState.newBuilder();
-        usb.setSession(session);
-        usb.setUserId(0);
-        getConnection().sendTCPMessage(usb.build(), HumlaTCPMessageType.UserState);
-    }
-
-    @Override
-    public void kickBanUser(int session, String reason, boolean ban) {
-        Mumble.UserRemove.Builder urb = Mumble.UserRemove.newBuilder();
-        urb.setSession(session);
-        urb.setReason(reason);
-        urb.setBan(ban);
-        getConnection().sendTCPMessage(urb.build(), HumlaTCPMessageType.UserRemove);
     }
 
     @Override
@@ -1784,49 +1721,10 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     }
 
     @Override
-    public void setUserComment(int session, String comment) {
-        Mumble.UserState.Builder usb = Mumble.UserState.newBuilder();
-        usb.setSession(session);
-        usb.setComment(comment);
-        getConnection().sendTCPMessage(usb.build(), HumlaTCPMessageType.UserState);
-    }
-
-    @Override
-    public void setChannelDescription(int channel, String description) {
-        try {
-            if (!isSynchronized() || getConnection() == null) return;
-            Mumble.ChannelState.Builder csb = Mumble.ChannelState.newBuilder();
-            csb.setChannelId(channel);
-            csb.setDescription(description);
-            getConnection().sendTCPMessage(csb.build(), HumlaTCPMessageType.ChannelState);
-        } catch (Exception e) {
-            Log.w(TAG, "Failed setting channel description for " + channel + ": " + e.getMessage());
-        }
-    }
-
-    @Override
-    public void setPrioritySpeaker(int session, boolean priority) {
-        Mumble.UserState.Builder usb = Mumble.UserState.newBuilder();
-        usb.setSession(session);
-        usb.setPrioritySpeaker(priority);
-        getConnection().sendTCPMessage(usb.build(), HumlaTCPMessageType.UserState);
-    }
-
-    @Override
     public void removeChannel(int channel) {
         Mumble.ChannelRemove.Builder crb = Mumble.ChannelRemove.newBuilder();
         crb.setChannelId(channel);
         getConnection().sendTCPMessage(crb.build(), HumlaTCPMessageType.ChannelRemove);
-    }
-
-    @Override
-    public void setMuteDeafState(int session, boolean mute, boolean deaf) {
-        Mumble.UserState.Builder usb = Mumble.UserState.newBuilder();
-        usb.setSession(session);
-        usb.setMute(mute);
-        usb.setDeaf(deaf);
-        if (!mute) usb.setSuppress(false);
-        getConnection().sendTCPMessage(usb.build(), HumlaTCPMessageType.UserState);
     }
 
     @Override
@@ -1848,47 +1746,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
     @Override
     public boolean isConnected() {
         return mConnectionState == ConnectionState.CONNECTED;
-    }
-
-    @Override
-    public void linkChannels(IChannel channelA, IChannel channelB) {
-        Mumble.ChannelState.Builder csb = Mumble.ChannelState.newBuilder();
-        csb.setChannelId(channelA.getId());
-        csb.addLinksAdd(channelB.getId());
-        getConnection().sendTCPMessage(csb.build(), HumlaTCPMessageType.ChannelState);
-    }
-
-    @Override
-    public void unlinkChannels(IChannel channelA, IChannel channelB) {
-        Mumble.ChannelState.Builder csb = Mumble.ChannelState.newBuilder();
-        csb.setChannelId(channelA.getId());
-        csb.addLinksRemove(channelB.getId());
-        getConnection().sendTCPMessage(csb.build(), HumlaTCPMessageType.ChannelState);
-    }
-
-    @Override
-    public void unlinkAllChannels(IChannel channel) {
-        Mumble.ChannelState.Builder csb = Mumble.ChannelState.newBuilder();
-        csb.setChannelId(channel.getId());
-        for (IChannel linked : channel.getLinks()) {
-            csb.addLinksRemove(linked.getId());
-        }
-        getConnection().sendTCPMessage(csb.build(), HumlaTCPMessageType.ChannelState);
-    }
-
-    @Override
-    public byte registerWhisperTarget(final WhisperTarget target) {
-        byte id = mWhisperTargetList.append(target);
-        if (id < 0) {
-            return -1;
-        }
-
-        Mumble.VoiceTarget.Target voiceTarget = target.createTarget();
-        Mumble.VoiceTarget.Builder vtb = Mumble.VoiceTarget.newBuilder();
-        vtb.setId(id);
-        vtb.addTargets(voiceTarget);
-        getConnection().sendTCPMessage(vtb.build(), HumlaTCPMessageType.VoiceTarget);
-        return id;
     }
 
     @Override
@@ -1925,15 +1782,6 @@ public class HumlaService extends Service implements IHumlaService, IHumlaSessio
             return mWhisperTargetList.get(mVoiceTargetId);
         }
         return null;
-    }
-
-    @Override
-    public ServerSettings getServerSettings() {
-        try {
-            return getModelHandler().getServerSettings();
-        } catch (NotSynchronizedException e) {
-            throw new IllegalStateException(e);
-        }
     }
 
     public static class HumlaBinder extends Binder {

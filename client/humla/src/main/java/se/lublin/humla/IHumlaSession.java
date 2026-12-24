@@ -1,12 +1,10 @@
 package se.lublin.humla;
 
-import java.util.List;
 
 import se.lublin.humla.model.HumlaCoreMetrics;
 import se.lublin.humla.model.IChannel;
 import se.lublin.humla.model.IUser;
 import se.lublin.humla.model.Message;
-import se.lublin.humla.model.ServerSettings;
 import se.lublin.humla.model.WhisperTarget;
 import se.lublin.humla.net.HumlaUDPMessageType;
 import se.lublin.humla.util.VoiceTargetMode;
@@ -42,15 +40,6 @@ public interface IHumlaSession {
      *         if unknown (prior to connection or after disconnection).
      */
     int getCurrentBandwidth();
-
-    /**
-     * Returns the protocol version returned by the server in the format 0xAABBCC, where AA
-     * indicates the major version, BB indicates the minor version, and CC indicates the patch
-     * version. This is the same formatting used by the Mumble protocol in big-endian format.
-     * @return the current bandwidth in bps for audio sent to the server, or a negative integer
-     *         if unknown (prior to connection or after disconnection).
-     */
-    int getServerVersion();
 
     /**
      * @return a user-readable string with the server's Mumble release info.
@@ -126,63 +115,15 @@ public interface IHumlaSession {
 
     void createChannel(int parent, String name, String description, int position, boolean temporary);
 
-    void sendAccessTokens(List<String> tokens);
-
-    void requestBanList();
-
-    void requestUserList();
-
     void requestPermissions(int channel);
-
-    void requestComment(int session);
-
-    void requestAvatar(int session);
-
-    void requestChannelDescription(int channel);
-
-    void registerUser(int session);
-
-    void kickBanUser(int session, String reason, boolean ban);
 
     Message sendUserTextMessage(int session, String message);
 
     Message sendChannelTextMessage(int channel, String message, boolean tree);
 
-    void setUserComment(int session, String comment);
-
-    void setChannelDescription(int channel, String description);
-
-    void setPrioritySpeaker(int session, boolean priority);
-
     void removeChannel(int channel);
 
-    void setMuteDeafState(int session, boolean mute, boolean deaf);
-
     void setSelfMuteDeafState(boolean mute, boolean deaf);
-
-    /**
-     * Links the provided two channels together.
-     */
-    void linkChannels(IChannel channelA, IChannel channelB);
-
-    /**
-     * Unlinks the two provided channels.
-     */
-    void unlinkChannels(IChannel channelA, IChannel channelB);
-
-    /**
-     * Unlinks all channels from the provided channel.
-     * @param channel The channel to be unlinked.
-     */
-    void unlinkAllChannels(IChannel channel);
-
-    /**
-     * Registers a whisper target to be used as a voice target on the server.
-     * Note that Mumble only supports a maximum of 30 active voice targets at once.
-     * @param target The target to register.
-     * @return A voice target ID in the range [1, 30], or a negative value if all slots are full.
-     */
-    byte registerWhisperTarget(final WhisperTarget target);
 
     /**
      * Unregisters a whisper target from the server.
@@ -218,9 +159,4 @@ public interface IHumlaSession {
      */
     WhisperTarget getWhisperTarget();
 
-    /**
-     * Gets the current server settings.
-     * @return Settings of the current server.
-     */
-    ServerSettings getServerSettings();
 }
