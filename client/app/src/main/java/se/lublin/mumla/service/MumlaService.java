@@ -201,7 +201,23 @@ public class MumlaService extends HumlaService implements
         public void turnScreenOff() {
             ScreenOff.now(MumlaService.this);
         }
+
+        @Override
+        public boolean isScreenOn() {
+            return ((PowerManager) getSystemService(POWER_SERVICE)).isInteractive();
+        }
+
+        @Override
+        public void retryDarken() {
+            mUiHandler.postDelayed(mRetryDarken, PocketTheater.RETRY_MS);
+        }
+
+        @Override
+        public void cancelRetry() {
+            mUiHandler.removeCallbacks(mRetryDarken);
+        }
     });
+    private final Runnable mRetryDarken = mTheater::onRetryDarken;
     private final Runnable mReaderSilent = mTheater::onReaderSilent;
 
     private BroadcastReceiver mTalkReceiver;
@@ -646,6 +662,11 @@ public class MumlaService extends HumlaService implements
             @Override
             public void onPocketDpadDownPress(long pressUptimeMs) {
                 PocketLockState.notifyDpadDownPress(pressUptimeMs);
+            }
+
+            @Override
+            public void onPocketPowerKeyPress() {
+                mTheater.onPowerKey();
             }
 
             @Override
