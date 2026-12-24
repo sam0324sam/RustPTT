@@ -2,12 +2,15 @@ package se.lublin.mumla.service;
 
 import android.Manifest;
 import android.content.Context;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
-import androidx.core.content.ContextCompat;
+import androidx.annotation.Nullable;
+
+import java.util.Arrays;
 
 /** Android's hidden global setting "theater_mode_on". Never throws. */
 public final class TheaterSetting {
@@ -19,12 +22,26 @@ public final class TheaterSetting {
 
     /**
      * {@code adb shell pm grant se.lublin.mumla android.permission.WRITE_SECURE_SETTINGS} is what
-     * switches the feature on for a device. The G393 firmware lets the app write without it, so
-     * trying a write would not tell.
+     * switches the feature on for a device. The G393 firmware lets the app write without it, and
+     * checkSelfPermission says granted either way; only the package record tells.
      */
     static boolean isAllowed(@NonNull Context context) {
-        return ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_SECURE_SETTINGS)
-                == PackageManager.PERMISSION_GRANTED;
+        try {
+            PackageInfo info = context.getPackageManager().getPackageInfo(
+                    context.getPackageName(), PackageManager.GET_PERMISSIONS);
+            return isGranted(info.requestedPermissions, info.requestedPermissionsFlags);
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            Log.w(TAG, "Could not read the granted permissions: " + e);
+            return false;
+        }
+    }
+
+    static boolean isGranted(@Nullable String[] requested, @Nullable int[] flags) {
+        if (requested == null || flags == null) {
+            return false;
+        }
+        int i = Arrays.asList(requested).indexOf(Manifest.permission.WRITE_SECURE_SETTINGS);
+        return i >= 0 && (flags[i] & PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0;
     }
 
     /** True when the setting then reads back as written. */
