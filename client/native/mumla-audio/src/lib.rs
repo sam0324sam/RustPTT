@@ -1,5 +1,6 @@
 //! Safe RAII Rust bindings over the statically linked vendored Opus and Speex C libraries.
 
+pub mod replay;
 pub mod rx_mixer;
 pub mod tx_dsp;
 

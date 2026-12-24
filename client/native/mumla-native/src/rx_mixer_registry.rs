@@ -1,8 +1,9 @@
 //! The live `RxMixerEngine`s, by handle. Engine-level (no JNI): the JNI layer, the UDP RX thread
 //! and the AAudio output all reach a mixer through here.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 
+use mumla_audio::replay::ReplayStore;
 use mumla_audio::rx_mixer::RxMixerEngine;
 
 use crate::jni_support::GenTable;
@@ -15,10 +16,15 @@ pub(crate) struct RxMixerSlot {
 
 static RX_MIXERS: GenTable<Arc<RxMixerSlot>> = GenTable::new();
 
+/// The last thing somebody else said. One for all mixers: a reconnect makes a new mixer.
+pub(crate) static REPLAY: LazyLock<Arc<Mutex<ReplayStore>>> = LazyLock::new(Arc::default);
+
 /// Creates a mixer mixing `requested_samples` per frame; returns its handle (0 on failure).
 pub(crate) fn create(requested_samples: usize) -> i64 {
+    let mut engine = RxMixerEngine::new(requested_samples);
+    engine.set_replay_store(REPLAY.clone());
     RX_MIXERS.insert(Arc::new(RxMixerSlot {
-        engine: Mutex::new(RxMixerEngine::new(requested_samples)),
+        engine: Mutex::new(engine),
         wake_lock: Mutex::new(false),
         wake_cv: Condvar::new(),
     }))

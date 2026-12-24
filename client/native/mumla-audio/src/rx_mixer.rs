@@ -2,10 +2,12 @@
 //! fade-in/out + multi-speaker mixing completely in Rust.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rustptt_wire::udp;
 
+use crate::replay::ReplayStore;
 use crate::{
     JITTER_BUFFER_GET_AVAILABLE_COUNT, JITTER_BUFFER_MISSING, JITTER_BUFFER_OK,
     JITTER_BUFFER_SET_MARGIN, JitterBuffer, OpusDecoder, packet_get_nb_frames,
@@ -920,18 +922,18 @@ impl RxSession {
 /// peak limiter. No denoiser / EQ / AGC here: the server-side DeepFilterNet3-LL stage already owns
 /// denoising and loudness, and a client AGC would only pump the residual noise floor back up.
 /// Operates on the normalised float mix so multi-speaker sums are soft-limited, not hard-clipped.
-struct RxPostProcessor {
+pub(crate) struct RxPostProcessor {
     hpf_100hz: BiquadFilter,
 }
 
 impl RxPostProcessor {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             hpf_100hz: BiquadFilter::high_pass(SAMPLE_RATE as f32, 100.0),
         }
     }
 
-    fn process_to_i16(&mut self, mix: &[f32], out: &mut [i16]) {
+    pub(crate) fn process_to_i16(&mut self, mix: &[f32], out: &mut [i16]) {
         for (dst, &x) in out.iter_mut().zip(mix.iter()) {
             let y = soft_limit(self.hpf_100hz.process_sample(x));
             *dst = (y * 32_768.0)
@@ -1006,6 +1008,7 @@ pub struct RxMixerEngine {
     local_clip_pos: usize,
     jitter_missing_frames: u64,
     decode_avg_us: u64,
+    replay: Option<Arc<Mutex<ReplayStore>>>,
 }
 
 impl RxMixerEngine {
@@ -1023,7 +1026,13 @@ impl RxMixerEngine {
             local_clip_pos: 0,
             jitter_missing_frames: 0,
             decode_avg_us: 0,
+            replay: None,
         }
+    }
+
+    /// Keeps a copy of the received voice in `store`, which outlives this mixer.
+    pub fn set_replay_store(&mut self, store: Arc<Mutex<ReplayStore>>) {
+        self.replay = Some(store);
     }
 
     pub fn set_rx_tones_enabled(&mut self, enabled: bool) {
@@ -1193,12 +1202,18 @@ impl RxMixerEngine {
             if let Ok(mut sess) = RxSession::new(self.requested_samples) {
                 sess.suppress_start_tone = suppress_start_tone;
                 self.sessions.insert(session_id, sess);
+                if let Some(Ok(mut replay)) = self.replay.as_ref().map(|r| r.lock()) {
+                    replay.begin(session_id, suppress_start_tone);
+                }
             } else {
                 return;
             }
         }
         if let Some(sess) = self.sessions.get_mut(&session_id) {
             sess.push_packet(flags, seq, payload);
+            if let Some(Ok(mut replay)) = self.replay.as_ref().map(|r| r.lock()) {
+                replay.record(session_id, seq, payload);
+            }
         }
     }
 
