@@ -357,13 +357,13 @@ public class AudioHandler extends HumlaNetworkListener implements AudioInput.Aud
 
     /**
      * Speculative pre-warm for a PTT key press that may follow (the key was seen in the system
-     * log before the vendor's broadcast): powers the speaker path up, silently, for
+     * log before the vendor's broadcast), or for somebody's voice (the floor was taken): powers the speaker path up, silently, for
      * {@code holdMs}. Does nothing audible, starts no mic and grants nothing; if no press
      * follows the hold runs out by itself.
      *
      * @return true if the output was primed
      */
-    public boolean prewarmForPttKey(long holdMs) {
+    public boolean prewarmSpeaker(long holdMs) {
         // Also with a warm mic: the speaker path's power-up (~60-70 ms) is then all that
         // stands between the press and the beep.
         if (mOutput.getNativeRxHandle() == 0L) {

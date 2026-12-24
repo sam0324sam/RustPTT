@@ -45,9 +45,11 @@ public class PttControllerDisconnectTest {
         ptt.onFloorMessage(Mumble.RustpttFloor.newBuilder()
                 .setKind(Mumble.RustpttFloor.Kind.TAKEN).setSession(3).setSeq(1).build());
         assertFalse(service.remoteFloorTaken); // ourselves
+        assertFalse(service.speakerWarm);
         ptt.onFloorMessage(Mumble.RustpttFloor.newBuilder()
                 .setKind(Mumble.RustpttFloor.Kind.TAKEN).setSession(9).setSeq(2).build());
         assertTrue(service.remoteFloorTaken);
+        assertTrue(service.speakerWarm);
     }
 
     @Test
@@ -279,6 +281,7 @@ public class PttControllerDisconnectTest {
         boolean synced = true;
         boolean talking;
         boolean remoteFloorTaken;
+        boolean speakerWarm;
         int arms;
 
         FakeService() {
@@ -315,5 +318,6 @@ public class PttControllerDisconnectTest {
         @Override public void setTalkingState(boolean on) { talking = on; }
         @Override public int getTransmitMode() { return Constants.TRANSMIT_PUSH_TO_TALK; }
         @Override public void onRemoteFloorTaken() { remoteFloorTaken = true; }
+        @Override public boolean prewarmSpeaker(long holdMs) { return speakerWarm = true; }
     }
 }

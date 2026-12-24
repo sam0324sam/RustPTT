@@ -115,6 +115,8 @@ final class PttController {
     private int mFloorRequestSeq = 0;
     /** PTT thread: drops the second (TCP or UDP) copy of every floor message. */
     private final FloorDedupe mFloorDedupe = new FloorDedupe();
+    /** Voice follows a TAKEN within the talker's mic start and beep; if none does, this runs out. */
+    private static final long REMOTE_VOICE_PREWARM_MS = 1_000L;
     /** While a REQUEST waits for its answer, its UDP copy is sent again this often. */
     static final long REQUEST_UDP_REPEAT_MS = 300L;
     /** A RELEASE's UDP copy goes out twice: at once and this much later. */
@@ -285,7 +287,7 @@ final class PttController {
         if (!s.isConnectionEstablished() || !s.isSynchronized()) {
             return;
         }
-        boolean primed = s.prewarmPttKey(PttKeyPrewarm.PREWARM_TIMEOUT_MS);
+        boolean primed = s.prewarmSpeaker(PttKeyPrewarm.PREWARM_TIMEOUT_MS);
         Log.i("MumlaPttDiag", "key pre-warm: PTT key line seen; speaker "
                 + (primed ? "primed" : "not primed (no native output)"));
         mPttHandler.removeCallbacks(mPttKeyPrewarmTimeout);
@@ -721,6 +723,8 @@ final class PttController {
                     if (msg.getSession() != self) {
                         // UDP proof for this receiver before the talker's first voice packet.
                         s.onRemoteFloorTaken();
+                        // The speaker needs 70-100 ms to power up: use the time of the talker's beep.
+                        s.prewarmSpeaker(REMOTE_VOICE_PREWARM_MS);
                     }
                     break;
                 }
