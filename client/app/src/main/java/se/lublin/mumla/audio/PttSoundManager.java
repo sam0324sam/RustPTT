@@ -95,6 +95,16 @@ public class PttSoundManager {
         playAuxSamples(generateTone(330, 110, UNLOCK_TONE_AMPLITUDE));
     }
 
+    /** The key was held long enough; the last talk follows. */
+    public synchronized void playReplayTone() {
+        playAuxSamples(generateTone(1000, 40, UNLOCK_TONE_AMPLITUDE));
+    }
+
+    /** Two short low notes: there is nothing to replay. */
+    public synchronized void playNothingToReplayTone() {
+        playAuxSamples(generateSequence(FALLBACK_AMPLITUDE, 500, 70, 0, 60, 500, 70));
+    }
+
     public synchronized void playTotWarningTone() {
         if (mReleased) return;
         if (tryPlayNative(RxEngineNative.RX_LOCAL_TONE_TOT_WARNING)) return;
