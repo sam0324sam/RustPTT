@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -35,6 +36,10 @@ public final class HardwareKeyBridge {
     private static final long[] BACKOFF_DELAYS_MS = { 1000L, 2000L, 5000L, 30_000L };
     private static final int MAX_CONSECUTIVE_FAILURES = 8;
     private static final long HEALTHY_RUN_RESET_MS = 30_000L;
+    /** Keeps the CPU up to handle a key, and the ones that follow it, while the screen stays off. */
+    private static final long KEY_WAKE_LOCK_MS = 3_000L;
+    /** A vendor broadcast this soon after a release seen in the log is a late copy of that press. */
+    private static final long LATE_BROADCAST_MS = 1_000L;
 
     public interface Callback {
         void onPttDown(@NonNull PttEventDebouncer.Source source);
@@ -70,6 +75,10 @@ public final class HardwareKeyBridge {
     private final Runnable mVolUpUpRunnable;
     private final Runnable mPttKeyLineRunnable;
 
+    private final PowerManager.WakeLock mKeyWakeLock;
+    private final SleepPttTracker mPttTracker = new SleepPttTracker(); // reader thread only
+    private volatile long mSleepReleaseMs = -LATE_BROADCAST_MS;
+
     private Thread mLogcatThread;
     private volatile boolean mRunning = false;
     private volatile Process mLogcatProcess;
@@ -86,6 +95,9 @@ public final class HardwareKeyBridge {
         mUiHandler = uiHandler;
         mPttHandler = pttHandler;
         mCallback = callback;
+        PowerManager pm = (PowerManager) mAppContext.getSystemService(Context.POWER_SERVICE);
+        mKeyWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Mumla:PocketKeys");
+        mKeyWakeLock.setReferenceCounted(false);
 
         mTalkDownRunnable = () -> mCallback.onPttDown(PttEventDebouncer.Source.LOGCAT);
         mTalkUpRunnable = () -> mCallback.onPttUp(PttEventDebouncer.Source.LOGCAT);
@@ -148,9 +160,14 @@ public final class HardwareKeyBridge {
                             // Not exclusive: the same line still feeds the checks below.
                             mPttHandler.postAtFrontOfQueue(mPttKeyLineRunnable);
                         }
+                        trackSleepRelease(line);
                         if (line.contains("unipro.hotkey.ptt.down")) {
                             mPttHandler.post(mTalkDownRunnable);
+                            if (mPttTracker.onDown()) {
+                                releaseSeenInLog();
+                            }
                         } else if (line.contains("unipro.hotkey.ptt.up")) {
+                            mPttTracker.onUp();
                             mPttHandler.post(mTalkUpRunnable);
                         } else if (line.contains("MSG_KEY_F4_LONG_PRESS_TIMEOUT")) {
                             mUiHandler.post(mPocketLockRunnable);
@@ -164,6 +181,7 @@ public final class HardwareKeyBridge {
                                 && line.contains("interactive=false")) {
                             int kc = parseInterceptKeyCode(line);
                             long now = SystemClock.elapsedRealtime();
+                            mKeyWakeLock.acquire(KEY_WAKE_LOCK_MS);
                             if (kc == 24) {
                                 if (!sleepVolUpDown || (now - sleepVolUpDownMs > 3000L)) {
                                     sleepVolUpDown = true;
@@ -195,6 +213,10 @@ public final class HardwareKeyBridge {
                 }
                 Log.w(TAG, "Logcat monitor error: " + e.getMessage());
             } finally {
+                if (mPttTracker.onReaderLost()) {
+                    Log.w(TAG, "Key log lost during a PTT press: ending it");
+                    mPttHandler.post(mTalkUpRunnable);
+                }
                 destroyProcessQuietly(proc);
                 if (mLogcatProcess == proc) {
                     mLogcatProcess = null;
@@ -232,6 +254,35 @@ public final class HardwareKeyBridge {
                 break;
             }
         }
+    }
+
+    /** Ends the press at its release line: with the screen off no "ptt.up" follows. */
+    private void trackSleepRelease(String line) {
+        if (!line.contains("interceptKeyTq keycode=")) {
+            return;
+        }
+        int keyCode = parseInterceptKeyCode(line);
+        boolean interactive = !line.contains("interactive=false");
+        if (!interactive && SleepPttTracker.isPttKey(keyCode)) {
+            mKeyWakeLock.acquire(KEY_WAKE_LOCK_MS);
+        }
+        if (mPttTracker.onKeyLine(keyCode, interactive, SystemClock.elapsedRealtime())) {
+            releaseSeenInLog();
+        }
+    }
+
+    private void releaseSeenInLog() {
+        mSleepReleaseMs = SystemClock.elapsedRealtime();
+        mPttHandler.post(mTalkUpRunnable);
+    }
+
+    /**
+     * True when a PTT-down broadcast now can only be a late copy of a press that already ended with
+     * the screen off. No PTT-up broadcast would follow it, so it must not start a transmission. A
+     * new press comes through the log anyway.
+     */
+    boolean isLateBroadcast() {
+        return SystemClock.elapsedRealtime() - mSleepReleaseMs < LATE_BROADCAST_MS;
     }
 
     static int parseInterceptKeyCode(String line) {

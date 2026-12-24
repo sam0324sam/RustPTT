@@ -1033,6 +1033,10 @@ public class MumlaService extends HumlaService implements
      * Deduplicates dual-path triggers within 80ms to eliminate double busy tones and state races.
      */
     public void onPttDownFromSource(@NonNull PttEventDebouncer.Source source) {
+        HardwareKeyBridge bridge = mHardwareKeyBridge;
+        if (source == PttEventDebouncer.Source.BROADCAST && bridge != null && bridge.isLateBroadcast()) {
+            return;
+        }
         mPtt.onPttDownFromSource(source);
     }
 
