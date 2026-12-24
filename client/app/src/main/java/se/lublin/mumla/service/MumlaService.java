@@ -142,6 +142,20 @@ public class MumlaService extends HumlaService implements
         }
 
         @Override
+        public void playUnlockProgress() {
+            if (mPttSoundManager != null) {
+                mPttSoundManager.playUnlockProgressTone();
+            }
+        }
+
+        @Override
+        public void playUnlockBroken() {
+            if (mPttSoundManager != null) {
+                mPttSoundManager.playUnlockBrokenTone();
+            }
+        }
+
+        @Override
         public void onLocked() {
             mTheater.onLocked();
         }

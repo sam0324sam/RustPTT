@@ -177,6 +177,22 @@ public class PocketLockActivity extends Activity {
             public void onUnlock() {
                 unlockAndFinish(PocketLockState.actions());
             }
+
+            @Override
+            public void onUnlockProgress() {
+                PocketLockState.Actions service = PocketLockState.actions();
+                if (service != null) {
+                    service.playUnlockProgress();
+                }
+            }
+
+            @Override
+            public void onUnlockBroken() {
+                PocketLockState.Actions service = PocketLockState.actions();
+                if (service != null) {
+                    service.playUnlockBroken();
+                }
+            }
         });
 
         // 綁定音量控制串流，防止音量鍵彈出系統面板或發出系統音效

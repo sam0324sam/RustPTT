@@ -15,11 +15,15 @@ public class PocketLockKeyControllerTest {
 
     private long mNow = START;
     private int mUnlocks;
+    private int mTicks;
+    private int mBroken;
     private final PocketLockKeyController mController = new PocketLockKeyController(
             new PocketLockKeyController.Callback() {
                 @Override public void onAnnounceTime() { }
                 @Override public void onVolumeStep(int delta) { }
                 @Override public void onUnlock() { mUnlocks++; }
+                @Override public void onUnlockProgress() { mTicks++; }
+                @Override public void onUnlockBroken() { mBroken++; }
             }, () -> mNow);
 
     /** A press made at {@code at} and handled {@code late} ms after that. */
@@ -116,6 +120,56 @@ public class PocketLockKeyControllerTest {
         mController.onOtherKeyPress(4);
         press(DEVICE_PRESSES[4]);
         assertEquals(0, mUnlocks);
+    }
+
+    private void pressTimes(int count) {
+        for (int i = 0; i < count; i++) press(DEVICE_PRESSES[i]);
+    }
+
+    @Test
+    public void everyPressFromTheSecondTicksAndTheLastUnlocksInstead() {
+        press(0);
+        assertEquals("one press may be an accident", 0, mTicks);
+        pressTimes(5);
+        assertEquals(3, mTicks);
+        assertEquals(1, mUnlocks);
+        assertEquals(0, mBroken);
+    }
+
+    @Test
+    public void aBounceDoesNotTick() {
+        press(0);
+        press(30);
+        assertEquals(0, mTicks);
+    }
+
+    @Test
+    public void givingUpIsHeardOnceFromTheSecondPressOn() {
+        pressTimes(1);
+        mController.onUnlockTimeout();
+        assertEquals(0, mBroken);
+        mNow += 5_000;
+        press(5_000);
+        press(5_200);
+        mController.onUnlockTimeout();
+        mController.onUnlockTimeout();
+        assertEquals(1, mBroken);
+        press(5_400);
+        assertEquals("the count started again", 1, mTicks);
+    }
+
+    @Test
+    public void aWrongKeyIsHeardButThePttIsNot() {
+        pressTimes(3);
+        mController.onOtherKeyPress(4);
+        mController.onOtherKeyPress(4);
+        assertEquals(1, mBroken);
+        for (int ptt : new int[]{131, 132}) {
+            press(10_000 + ptt * 1_000);
+            press(10_200 + ptt * 1_000);
+            mController.onOtherKeyPress(ptt);
+        }
+        assertEquals("the talk-permit tone follows", 1, mBroken);
     }
 
     @Test

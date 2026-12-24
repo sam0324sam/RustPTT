@@ -32,6 +32,12 @@ public final class PocketLockState {
 
         void playUnlockAck();
 
+        /** A short tick: one more press towards unlocking counted. */
+        void playUnlockProgress();
+
+        /** A low tone: the unlock presses have to start again. */
+        void playUnlockBroken();
+
         /** The lock screen is up. */
         void onLocked();
 

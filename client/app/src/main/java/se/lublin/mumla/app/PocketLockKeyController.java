@@ -4,6 +4,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.KeyEvent;
 
 import androidx.annotation.VisibleForTesting;
 
@@ -27,6 +28,10 @@ public class PocketLockKeyController {
     private static final long DOUBLE_CLICK_WINDOW_MS = 550L;
     private static final long UNLOCK_CLICK_WINDOW_MS = 800L;
     private static final int UNLOCK_REQUIRED_CLICKS = 5;
+    /** A single press may be an accident in the pocket: no sound for it. */
+    private static final int AUDIBLE_FROM_CLICKS = 2;
+    /** A press inside the window may be handled this much later. */
+    private static final long LATE_PRESS_MARGIN_MS = 200L;
     private static final long KEY_BOUNCE_DEBOUNCE_MS = 120L;
     private static final long LOCK_RESIDUE_GUARD_MS = 600L;
 
@@ -34,6 +39,12 @@ public class PocketLockKeyController {
         void onAnnounceTime();
         void onVolumeStep(int delta);
         void onUnlock();
+
+        /** A press that counts towards unlocking, from the second on. */
+        void onUnlockProgress();
+
+        /** The unlock presses stopped short, after at least two. */
+        void onUnlockBroken();
     }
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
@@ -54,6 +65,7 @@ public class PocketLockKeyController {
     private int mUnlockClicks = 0;
     private long mLastUnlockPressUptimeMs = 0L;
 
+    private final Runnable mUnlockTimeoutRunnable = this::onUnlockTimeout;
     private final Runnable mVolUpLongPressRunnable = new Runnable() {
         @Override
         public void run() {
@@ -77,7 +89,7 @@ public class PocketLockKeyController {
     }
 
     public synchronized void onVolumeUpEvent(boolean isDown, int repeatCount) {
-        resetUnlockStreak("Volume+");
+        resetUnlockStreak("Volume+", true);
         mVolDownClickCount = 0;
 
         if (isDown) {
@@ -127,7 +139,7 @@ public class PocketLockKeyController {
             return;
         }
 
-        resetUnlockStreak("Volume-");
+        resetUnlockStreak("Volume-", true);
         mVolUpClickCount = 0;
 
         if (now - mLastVolDownClickElapsedMs < KEY_BOUNCE_DEBOUNCE_MS) {
@@ -179,17 +191,30 @@ public class PocketLockKeyController {
         }
 
         Log.d(TAG, "DPAD_DOWN clean unlock click: " + mUnlockClicks + "/" + UNLOCK_REQUIRED_CLICKS);
+        mHandler.removeCallbacks(mUnlockTimeoutRunnable);
         if (mUnlockClicks >= UNLOCK_REQUIRED_CLICKS) {
             mUnlockClicks = 0;
             Log.i(TAG, "Unlocked by 5 clean rapid DPAD_DOWN clicks!");
             mCallback.onUnlock();
+        } else {
+            mHandler.postDelayed(mUnlockTimeoutRunnable, UNLOCK_CLICK_WINDOW_MS + LATE_PRESS_MARGIN_MS);
+            if (mUnlockClicks >= AUDIBLE_FROM_CLICKS) {
+                mCallback.onUnlockProgress();
+            }
         }
     }
 
     public synchronized void onOtherKeyPress(int keyCode) {
-        resetUnlockStreak("keyCode=" + keyCode);
+        // Silent for the PTT: its own tone follows.
+        resetUnlockStreak("keyCode=" + keyCode, keyCode != KeyEvent.KEYCODE_F1 && keyCode != KeyEvent.KEYCODE_F2);
         mVolUpClickCount = 0;
         mVolDownClickCount = 0;
+    }
+
+    /** Runs once no press can continue the count any more. */
+    @VisibleForTesting
+    synchronized void onUnlockTimeout() {
+        resetUnlockStreak("timeout", true);
     }
 
     public synchronized void destroy() {
@@ -201,7 +226,11 @@ public class PocketLockKeyController {
         mUnlockClicks = 0;
     }
 
-    private void resetUnlockStreak(String reason) {
+    private void resetUnlockStreak(String reason, boolean audible) {
+        mHandler.removeCallbacks(mUnlockTimeoutRunnable);
+        if (audible && mUnlockClicks >= AUDIBLE_FROM_CLICKS) {
+            mCallback.onUnlockBroken();
+        }
         if (mUnlockClicks > 0) {
             Log.d(TAG, "DPAD_DOWN unlock streak reset (" + mUnlockClicks + " -> 0) by " + reason);
             mUnlockClicks = 0;
