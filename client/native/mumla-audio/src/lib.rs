@@ -118,6 +118,7 @@ unsafe extern "C" {
     fn opus_decoder_destroy(st: *mut COpusDecoder);
     fn opus_packet_get_nb_frames(packet: *const u8, len: i32) -> c_int;
     fn opus_packet_get_samples_per_frame(data: *const u8, fs: i32) -> c_int;
+    fn opus_get_version_string() -> *const c_char;
 
     fn jitter_buffer_init(step_size: c_int) -> *mut CJitterBuffer;
     fn jitter_buffer_reset(jitter: *mut CJitterBuffer);
@@ -391,6 +392,14 @@ impl Drop for OpusDecoder {
         // SAFETY: `self.ptr` was allocated by `opus_decoder_create`.
         unsafe { opus_decoder_destroy(self.ptr.as_ptr()) };
     }
+}
+
+/// The vendored libopus version, e.g. `libopus 1.6.1-fixed`.
+pub fn opus_version() -> &'static str {
+    // SAFETY: libopus returns a pointer to a static NUL-terminated string.
+    unsafe { std::ffi::CStr::from_ptr(opus_get_version_string()) }
+        .to_str()
+        .unwrap_or("libopus ?")
 }
 
 pub fn packet_get_nb_frames(packet: &[u8]) -> i32 {
@@ -1011,6 +1020,11 @@ mod tests {
                 (theta.sin() * amp) as i16
             })
             .collect()
+    }
+
+    #[test]
+    fn vendored_opus_is_the_expected_fixed_point_release() {
+        assert_eq!(opus_version(), "libopus 1.6.1-fixed");
     }
 
     #[test]

@@ -1758,9 +1758,13 @@ mod tests {
     }
 
     /// Replays a 5 s utterance in 1 ms steps: 20 ms packets arrive in order with bounded Wi-Fi
-    /// jitter (no loss), and an AudioTrack-like consumer keeps an 80 ms FIFO topped up in 20 ms
-    /// chunks, draining it in `hal_period_ms` steps. Returns (jitter misses, PLC frames).
-    fn simulate_on_time_stream(max_jitter_ms: u64, hal_period_ms: u64) -> (u64, u32) {
+    /// jitter (no loss), and an AudioTrack-like consumer keeps a FIFO of `fifo_cap_ms` topped up in
+    /// 20 ms chunks, draining it in `hal_period_ms` steps. Returns (jitter misses, PLC frames).
+    fn simulate_on_time_stream(
+        max_jitter_ms: u64,
+        hal_period_ms: u64,
+        fifo_cap_ms: u64,
+    ) -> (u64, u32) {
         let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
         let mut mixer = RxMixerEngine::new(960);
         mixer.set_rx_tones_enabled(false);
@@ -1800,7 +1804,7 @@ mod tests {
             if now % hal_period_ms == 0 {
                 fifo_ms = fifo_ms.saturating_sub(hal_period_ms);
             }
-            while fifo_ms + 20 <= 80 {
+            while fifo_ms + 20 <= fifo_cap_ms {
                 if let Some(sess) = mixer.sessions.get(&9) {
                     plc_frames = sess.diag.plc_frames;
                 }
@@ -1818,13 +1822,16 @@ mod tests {
         // Before the startup-prebuffer and insertion-feedback fixes this loss-free, on-time stream
         // still concealed 19-24 frames per 5 s utterance (AudioTrack pre-fill burst at spurt start
         // pushed the margin to 100 ms, then Speex filled the gap with PLC insertions).
-        for (jitter, period) in [(0, 20), (28, 20), (28, 40), (40, 20)] {
-            let (misses, plc) = simulate_on_time_stream(jitter, period);
-            assert!(
-                plc == 0,
-                "loss-free stream must not be concealed (jitter<= {jitter}ms, period {period}ms): \
-                 jb_miss={misses} plc={plc}"
-            );
+        // The start prebuffer must hold for the shorter trial buffers (60, 40 ms) as well.
+        for fifo in [80, 60, 40] {
+            for (jitter, period) in [(0, 20), (28, 20), (28, 40), (40, 20)] {
+                let (misses, plc) = simulate_on_time_stream(jitter, period, fifo);
+                assert!(
+                    plc == 0,
+                    "loss-free stream must not be concealed (jitter<= {jitter}ms, \
+                     period {period}ms, fifo {fifo}ms): jb_miss={misses} plc={plc}"
+                );
+            }
         }
     }
 
