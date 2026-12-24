@@ -23,6 +23,9 @@ public final class PocketLockState {
         /** @param pressUptimeMs when it was pressed, on the {@code SystemClock.uptimeMillis} clock */
         void onDpadDownPress(long pressUptimeMs);
 
+        /** The release of the press at {@code pressUptimeMs}. */
+        void onDpadDownRelease(long pressUptimeMs, long releaseUptimeMs);
+
         void onOtherKeyPress(int keyCode);
     }
 
@@ -140,6 +143,13 @@ public final class PocketLockState {
         Screen screen = sScreen;
         if (screen != null) {
             screen.onDpadDownPress(pressUptimeMs);
+        }
+    }
+
+    public static void notifyDpadDownRelease(long pressUptimeMs, long releaseUptimeMs) {
+        Screen screen = sScreen;
+        if (screen != null) {
+            screen.onDpadDownRelease(pressUptimeMs, releaseUptimeMs);
         }
     }
 

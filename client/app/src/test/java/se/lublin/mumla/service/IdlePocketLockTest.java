@@ -22,6 +22,7 @@ public class IdlePocketLockTest {
         @Override public void onVolumeDownPress() { }
         @Override public void onVolumeDownRelease() { }
         @Override public void onDpadDownPress(long pressUptimeMs) { }
+        @Override public void onDpadDownRelease(long pressUptimeMs, long releaseUptimeMs) { }
         @Override public void onOtherKeyPress(int keyCode) { }
     };
 

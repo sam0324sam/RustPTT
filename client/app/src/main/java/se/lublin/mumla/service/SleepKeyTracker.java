@@ -47,4 +47,9 @@ final class SleepKeyTracker {
     void onHeld(int keyCode, long nowMs) {
         mPressedAtMs.put(keyCode, nowMs);
     }
+
+    /** Pressed with the screen off and not released since. */
+    boolean isHeld(int keyCode) {
+        return mPressedAtMs.containsKey(keyCode);
+    }
 }
