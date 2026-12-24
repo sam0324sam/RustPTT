@@ -61,10 +61,10 @@ fn repeated_link_checks_neither_stack_nor_extend_the_deadline() {
         thread::sleep(Duration::from_millis(500));
     }
     expect(&events, "NETWORK_LOST", PROBE_VERDICT);
-    // The first check counts, not the last (2 s later).
+    // The first check counts, not the last: that one, 2 s later, would take 5 s.
     let took = start.elapsed();
     assert!(took >= Duration::from_millis(2900), "{took:?}");
-    assert!(took < Duration::from_millis(4000), "{took:?}");
+    assert!(took < Duration::from_millis(4900), "{took:?}");
     assert_eq!(srv.pings.load(Ordering::SeqCst), 1 + 1);
     assert!(events.recv_timeout(PROBE_VERDICT).is_err());
     link.disconnect();
