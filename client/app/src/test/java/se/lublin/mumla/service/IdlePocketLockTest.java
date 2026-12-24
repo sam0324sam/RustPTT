@@ -20,7 +20,7 @@ public class IdlePocketLockTest {
         @Override public boolean isActive() { return screenActive; }
         @Override public void onVolumeUpEvent(boolean isDown) { }
         @Override public void onVolumeDownPress() { }
-        @Override public void onDpadDownPress() { }
+        @Override public void onDpadDownPress(long pressUptimeMs) { }
         @Override public void onOtherKeyPress(int keyCode) { }
     };
 

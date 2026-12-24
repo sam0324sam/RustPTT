@@ -1,0 +1,127 @@
+package se.lublin.mumla.app;
+
+import static org.junit.Assert.assertEquals;
+
+import org.junit.Test;
+
+/**
+ * The 5 quick DPAD_DOWN presses that unlock. Every press has the time it was made and the later
+ * time the app got round to it: only the first may count.
+ */
+public class PocketLockKeyControllerTest {
+    /** Press times of a real unlock on a G393: gaps of 155, 169, 171 and 169 ms. */
+    private static final long[] DEVICE_PRESSES = {0, 155, 324, 495, 664};
+    private static final long START = 100_000L;
+
+    private long mNow = START;
+    private int mUnlocks;
+    private final PocketLockKeyController mController = new PocketLockKeyController(
+            new PocketLockKeyController.Callback() {
+                @Override public void onAnnounceTime() { }
+                @Override public void onVolumeStep(int delta) { }
+                @Override public void onUnlock() { mUnlocks++; }
+            }, () -> mNow);
+
+    /** A press made at {@code at} and handled {@code late} ms after that. */
+    private void press(long at, long late) {
+        mNow = Math.max(mNow, START + at + late);
+        mController.onDpadDownPress(0, START + at);
+    }
+
+    private void press(long at) {
+        press(at, 0);
+    }
+
+    @Test
+    public void theRecordedPressesUnlock() {
+        for (long at : DEVICE_PRESSES) press(at);
+        assertEquals(1, mUnlocks);
+    }
+
+    @Test
+    public void aFirstPressHandledLateStillCounts() {
+        for (long late = 40; late <= 100; late += 10) {
+            mUnlocks = 0;
+            mController.onOtherKeyPress(4);
+            long base = late * 1_000;
+            press(base, late);
+            for (int i = 1; i < DEVICE_PRESSES.length; i++) press(base + DEVICE_PRESSES[i]);
+            assertEquals("first press handled " + late + " ms late", 1, mUnlocks);
+        }
+    }
+
+    @Test
+    public void pressesHandledInOneGoAfterAStallCount() {
+        for (long at : DEVICE_PRESSES) press(at, 700 - at);
+        assertEquals(1, mUnlocks);
+    }
+
+    @Test
+    public void aBounceIsNoPress() {
+        for (int i = 0; i < 4; i++) {
+            press(DEVICE_PRESSES[i]);
+            press(DEVICE_PRESSES[i] + 30);
+            press(DEVICE_PRESSES[i] + 119);
+        }
+        assertEquals("4 presses, each with two bounces", 0, mUnlocks);
+        press(DEVICE_PRESSES[4]);
+        assertEquals(1, mUnlocks);
+    }
+
+    /** A bounce handled late looks like a press of its own by the time it is handled. */
+    @Test
+    public void aBounceHandledLateIsNoPress() {
+        for (int i = 0; i < 4; i++) {
+            press(DEVICE_PRESSES[i]);
+            press(DEVICE_PRESSES[i] + 20, 125);
+        }
+        assertEquals(0, mUnlocks);
+    }
+
+    /** One press seen by both sources: the log line is read after the time the key event carries. */
+    @Test
+    public void onePressFromBothSourcesCountsOnceInEitherOrder() {
+        for (int i = 0; i < 4; i++) {
+            long at = DEVICE_PRESSES[i];
+            boolean logFirst = i % 2 == 0;
+            press(logFirst ? at + 60 : at);
+            press(logFirst ? at : at + 60);
+        }
+        assertEquals(0, mUnlocks);
+        press(DEVICE_PRESSES[4]);
+        assertEquals("the later time of the same press must not swallow the next one", 1, mUnlocks);
+    }
+
+    /** The log reader fell behind: the earlier press comes after the later one. */
+    @Test
+    public void anEarlierPressArrivingLateCounts() {
+        press(155, 0);
+        press(0, 200);
+        press(324);
+        press(495);
+        assertEquals(0, mUnlocks);
+        press(664);
+        assertEquals(1, mUnlocks);
+    }
+
+    @Test
+    public void slowPressesDoNotUnlock() {
+        for (int i = 0; i < 10; i++) press(i * 801L);
+        assertEquals(0, mUnlocks);
+    }
+
+    @Test
+    public void anotherKeyStartsTheCountAgain() {
+        for (int i = 0; i < 4; i++) press(DEVICE_PRESSES[i]);
+        mController.onOtherKeyPress(4);
+        press(DEVICE_PRESSES[4]);
+        assertEquals(0, mUnlocks);
+    }
+
+    @Test
+    public void aHeldKeyIsOnePress() {
+        press(0);
+        for (int i = 1; i < 10; i++) mController.onDpadDownPress(i, START + i * 200L);
+        assertEquals(0, mUnlocks);
+    }
+}

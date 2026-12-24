@@ -5,6 +5,10 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
+import androidx.annotation.VisibleForTesting;
+
+import java.util.function.LongSupplier;
+
 /**
  * Decoupled key-gesture state machine for {@link PocketLockActivity}.
  *
@@ -34,6 +38,7 @@ public class PocketLockKeyController {
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Callback mCallback;
+    private final LongSupplier mClock;
     private final long mLockStartElapsedMs;
 
     private boolean mInitialVolDownReleaseSeen = false;
@@ -47,7 +52,7 @@ public class PocketLockKeyController {
     private long mLastVolDownClickElapsedMs = 0L;
 
     private int mUnlockClicks = 0;
-    private long mLastUnlockClickElapsedMs = 0L;
+    private long mLastUnlockPressUptimeMs = 0L;
 
     private final Runnable mVolUpLongPressRunnable = new Runnable() {
         @Override
@@ -61,8 +66,14 @@ public class PocketLockKeyController {
     };
 
     public PocketLockKeyController(Callback callback) {
+        this(callback, SystemClock::elapsedRealtime);
+    }
+
+    @VisibleForTesting
+    PocketLockKeyController(Callback callback, LongSupplier clock) {
         mCallback = callback;
-        mLockStartElapsedMs = SystemClock.elapsedRealtime();
+        mClock = clock;
+        mLockStartElapsedMs = clock.getAsLong();
     }
 
     public synchronized void onVolumeUpEvent(boolean isDown, int repeatCount) {
@@ -91,7 +102,7 @@ public class PocketLockKeyController {
             return;
         }
 
-        long now = SystemClock.elapsedRealtime();
+        long now = mClock.getAsLong();
         if (now - mLastVolUpClickElapsedMs < KEY_BOUNCE_DEBOUNCE_MS) {
             return;
         }
@@ -107,7 +118,7 @@ public class PocketLockKeyController {
     }
 
     public synchronized void onVolumeDownPress(boolean isRepeat) {
-        long now = SystemClock.elapsedRealtime();
+        long now = mClock.getAsLong();
         if (!mInitialVolDownReleaseSeen && (now - mLockStartElapsedMs < LOCK_RESIDUE_GUARD_MS || isRepeat)) {
             return;
         }
@@ -137,24 +148,35 @@ public class PocketLockKeyController {
         mInitialVolDownReleaseSeen = true;
     }
 
-    public synchronized void onDpadDownPress(int repeatCount) {
+    /**
+     * Counts by when the key was pressed, not by when the press is handled: the main thread can be
+     * 100 ms late, which makes the gap to the next press look like a bounce.
+     *
+     * @param pressUptimeMs when the key was pressed, on the {@link SystemClock#uptimeMillis} clock,
+     *                      as in {@link android.view.KeyEvent#getEventTime}
+     */
+    public synchronized void onDpadDownPress(int repeatCount, long pressUptimeMs) {
         if (repeatCount > 0) {
             return;
         }
         mVolUpClickCount = 0;
         mVolDownClickCount = 0;
 
-        long now = SystemClock.elapsedRealtime();
-        if (now - mLastUnlockClickElapsedMs < KEY_BOUNCE_DEBOUNCE_MS) {
+        // Negative when the log and the key events deliver out of order.
+        long gap = pressUptimeMs - mLastUnlockPressUptimeMs;
+        if (Math.abs(gap) < KEY_BOUNCE_DEBOUNCE_MS) {
+            // The same press. Its earliest time is the true one: the next gap counts from there.
+            mLastUnlockPressUptimeMs = Math.min(mLastUnlockPressUptimeMs, pressUptimeMs);
             return;
         }
 
-        if (mUnlockClicks > 0 && (now - mLastUnlockClickElapsedMs <= UNLOCK_CLICK_WINDOW_MS)) {
+        if (mUnlockClicks > 0 && Math.abs(gap) <= UNLOCK_CLICK_WINDOW_MS) {
             mUnlockClicks++;
+            mLastUnlockPressUptimeMs = Math.max(mLastUnlockPressUptimeMs, pressUptimeMs);
         } else {
             mUnlockClicks = 1;
+            mLastUnlockPressUptimeMs = pressUptimeMs;
         }
-        mLastUnlockClickElapsedMs = now;
 
         Log.d(TAG, "DPAD_DOWN clean unlock click: " + mUnlockClicks + "/" + UNLOCK_REQUIRED_CLICKS);
         if (mUnlockClicks >= UNLOCK_REQUIRED_CLICKS) {

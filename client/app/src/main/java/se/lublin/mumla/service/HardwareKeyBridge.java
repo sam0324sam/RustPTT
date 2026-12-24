@@ -43,7 +43,8 @@ public final class HardwareKeyBridge {
         boolean isPocketLocked();
         void onPocketVolDownPress();
         void onPocketVolUpEvent(boolean isDown);
-        void onPocketDpadDownPress();
+        /** @param pressUptimeMs when the line was read, on the clock of {@code KeyEvent.getEventTime} */
+        void onPocketDpadDownPress(long pressUptimeMs);
         void onPocketOtherKeyPress(int keyCode);
 
         /**
@@ -67,7 +68,6 @@ public final class HardwareKeyBridge {
     private final Runnable mVolDownPressRunnable;
     private final Runnable mVolUpDownRunnable;
     private final Runnable mVolUpUpRunnable;
-    private final Runnable mDpadDownPressRunnable;
     private final Runnable mPttKeyLineRunnable;
 
     private Thread mLogcatThread;
@@ -93,7 +93,6 @@ public final class HardwareKeyBridge {
         mVolDownPressRunnable = mCallback::onPocketVolDownPress;
         mVolUpDownRunnable = () -> mCallback.onPocketVolUpEvent(true);
         mVolUpUpRunnable = () -> mCallback.onPocketVolUpEvent(false);
-        mDpadDownPressRunnable = mCallback::onPocketDpadDownPress;
         mPttKeyLineRunnable = mCallback::onPttKeyLine;
     }
 
@@ -178,7 +177,8 @@ public final class HardwareKeyBridge {
                                 if (!sleepDpadDownActive || (now - sleepDpadDownMs > 1500L)) {
                                     sleepDpadDownActive = true;
                                     sleepDpadDownMs = now;
-                                    mUiHandler.post(mDpadDownPressRunnable);
+                                    final long pressUptimeMs = SystemClock.uptimeMillis();
+                                    mUiHandler.post(() -> mCallback.onPocketDpadDownPress(pressUptimeMs));
                                 } else {
                                     sleepDpadDownActive = false;
                                 }

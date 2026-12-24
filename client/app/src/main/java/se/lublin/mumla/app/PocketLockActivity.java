@@ -88,10 +88,10 @@ public class PocketLockActivity extends Activity {
         }
 
         @Override
-        public void onDpadDownPress() {
+        public void onDpadDownPress(long pressUptimeMs) {
             if (accepting()) {
                 acquireWakeFocus(3500L);
-                mKeyController.onDpadDownPress(0);
+                mKeyController.onDpadDownPress(0, pressUptimeMs);
             }
         }
 
@@ -324,7 +324,7 @@ public class PocketLockActivity extends Activity {
         // 3. 方向鍵下鍵 (KEYCODE_DPAD_DOWN 20)：乾淨快速連按 5 下解鎖
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
             if (action == KeyEvent.ACTION_DOWN) {
-                mKeyController.onDpadDownPress(event.getRepeatCount());
+                mKeyController.onDpadDownPress(event.getRepeatCount(), event.getEventTime());
             }
             return true;
         }

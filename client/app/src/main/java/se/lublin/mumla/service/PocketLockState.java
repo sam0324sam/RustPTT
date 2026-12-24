@@ -18,7 +18,8 @@ public final class PocketLockState {
 
         void onVolumeDownPress();
 
-        void onDpadDownPress();
+        /** @param pressUptimeMs when it was pressed, on the {@code SystemClock.uptimeMillis} clock */
+        void onDpadDownPress(long pressUptimeMs);
 
         void onOtherKeyPress(int keyCode);
     }
@@ -104,10 +105,10 @@ public final class PocketLockState {
         }
     }
 
-    public static void notifyDpadDownPress() {
+    public static void notifyDpadDownPress(long pressUptimeMs) {
         Screen screen = sScreen;
         if (screen != null) {
-            screen.onDpadDownPress();
+            screen.onDpadDownPress(pressUptimeMs);
         }
     }
 

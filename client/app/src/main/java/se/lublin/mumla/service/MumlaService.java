@@ -587,8 +587,8 @@ public class MumlaService extends HumlaService implements
             }
 
             @Override
-            public void onPocketDpadDownPress() {
-                PocketLockState.notifyDpadDownPress();
+            public void onPocketDpadDownPress(long pressUptimeMs) {
+                PocketLockState.notifyDpadDownPress(pressUptimeMs);
             }
 
             @Override
