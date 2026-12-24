@@ -256,6 +256,9 @@
     <string name="update_none_offered">伺服器目前沒有提供更新</string>
     <string name="update_up_to_date">目前已是最新版本 (%1$s)</string>
     <string name="update_offered_toast">發現新版 %1$s，請到設定按「檢查更新」下載</string>
+    <string name="update_waiting">下載完成，沒人講話且解鎖後就會安裝</string>
+    <string name="update_installing">正在安裝，App 會自己重新啟動</string>
+    <string name="update_failed_refused">沒有安裝：檔案不是這個 App 的更新版本</string>
     <string name="update_failed_unavailable">伺服器目前無法提供更新，請稍後再試</string>
     <string name="update_failed_changed">伺服器上的版本已更換，請重新檢查更新</string>
     <string name="update_failed_bad_sha">安裝檔驗證失敗，請重新檢查更新</string>

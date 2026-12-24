@@ -44,13 +44,13 @@
 | 一般語音 App **不是為對講機設計** | 直接支援實體 PTT 鍵；128×160 小螢幕自動換成清晰的點陣字；開機自動連線、斷線自動重連 |
 | 好幾個人**同時講，糊成一團** | 伺服器是唯一的發話權裁判，同時按下時只有一人拿到發話權，其他人聽到忙碌音。發話權訊息同時走 TCP 與 UDP，弱網下約一個 RTT 就有回應。單次發話超過 60 秒自動切斷 |
 | **按了 PTT 才發現伺服器斷了** | 按下立刻向伺服器要發話權；2 秒沒回應就播斷線音並檢查連線，再 3 秒仍沒回應才重連；連線正常就不會被切斷。突然斷線時半秒內先重連一次；講話中斷線會立刻停止發話並播斷線音 |
-| **風大聽不清楚** | 手機端有強風保護，伺服器再用 AI 模型（DPDFNet）降噪並拉平音量，所有人聽到同一份乾淨的聲音 |
+| **風大聽不清楚** | 手機端有強風保護，伺服器再用 AI 模型（DPDFNet）降噪並拉平音量，所有人聽到同一份乾淨的聲音；上傳途中短暫掉的封包，伺服器會先補好再送出 |
 | **4G 待機很耗電** | 待機走 TCP，並自動學出各家電信 NAT 能撐多久的心跳（實測從 120 秒拉長到 285 秒，心跳次數少約 58%）；對講機上不跑降噪 |
 | **放口袋會誤按** | 閒置 3 分鐘自動上鎖熄屏，連按 5 下方向鍵下解鎖；鎖著照樣能按 PTT，也能聽報時、報音量。[授權一次](#快速開始)後，上鎖時按什麼鍵都不亮屏，更省電 |
 | **每台都要另外取名字** | 名字可以不填，預設是 `User`；同名時伺服器自動編號（`小明_2`、`小明_3`），重連或伺服器重啟後每台仍拿回自己的名字 |
 | **隊員走散找不到人** | 定位點附在心跳裡上傳；手機打開地圖就看到所有人的位置與今天的軌跡（支援離線圖磚），也能一鍵要大家立刻回報 |
-| 對講機分散各地，**維護很麻煩** | App 透過同一條連線自動更新（OTA）；當機日誌自動上傳；伺服器清單可用設定檔統一派發 |
-| 便宜的搶佔式主機**會被回收** | NAS 上的看守程式 [rustptt-guard](server/rustptt-server/deploy/guard/README.md) 發現主機不見就自動重建、綁回原 IP，約 1.5–2 分鐘恢復，對講機自己連回來 |
+| 對講機分散各地，**維護很麻煩** | App 透過同一條連線自動更新（OTA），更新下載後會自己裝完、自己連回來；當機日誌自動上傳；伺服器清單可用設定檔統一派發 |
+| 便宜的搶佔式主機**會被回收** | NAS 上的看守程式 [rustptt-guard](server/rustptt-server/deploy/guard/README.md) 發現主機不見就自動重建、綁回原 IP，約 1.5–2 分鐘恢復，對講機自己連回來；伺服器更新與退版也各只要一個指令 |
 | 出國、到**中國大陸**用當地 SIM | 伺服器可架在當地雲端；連不到 GitHub 時有離線安裝包 |
 
 ## 適用情境
@@ -103,6 +103,7 @@
 | 解除口袋鎖 | 連按 5 下方向鍵下（第 2 下起有短音，中斷時有低音） |
 | 關機或重新啟動 | 先解鎖，再長按電源鍵 |
 | 聽現在幾點 | 鎖定時長按音量上鍵 |
+| 重播上一句 | 鎖定時長按音量下鍵：重播別人最近講的一段，斷線也能聽。有人講話或按 PTT 就停；沒有可播的會響兩聲低音 |
 | 調音量並聽目前音量 | 鎖定時雙擊音量上／下鍵（0–15） |
 | 電量提醒 | 電量到 80%／60%／40%／20%／10%／5% 時自動語音提醒 |
 
@@ -140,10 +141,10 @@ cargo test --manifest-path client/native/rustptt-link/Cargo.toml
 cargo test --manifest-path client/native/mumla-audio/Cargo.toml
 cargo test --manifest-path client/native/mumla-native/Cargo.toml
 
-# Android 單元測試、Lint 與 Debug APK（Gradle 專案在 client/，Android Studio 也開這個資料夾）
+# Android 單元測試、Lint 與 APK（正式版裝對講機，除錯版查問題用；Gradle 專案在 client/，Android Studio 也開這個資料夾）
 cd client
 ./gradlew :humla:test :app:testFossDebugUnitTest :app:lintFossDebug
-./gradlew :app:assembleFossDebug
+./gradlew :app:assembleFossRelease :app:assembleFossDebug
 ```
 
 原生函式庫用 NDK 交叉編譯到 `aarch64-linux-android` 與 `armv7-linux-androideabi`，再放進 `client/app/src/main/jniLibs/`，步驟見 [`build-apk.yml`](.github/workflows/build-apk.yml)。
@@ -165,14 +166,14 @@ docker build -f server/rustptt-server/Dockerfile -t rustptt-server-rs .
 
 | 觸發 | Workflow | 結果 |
 | :--- | :--- | :--- |
-| push 到 `master`（只改伺服器或文件時不觸發） | [`build-apk.yml`](.github/workflows/build-apk.yml) | 測試、Lint、建 APK，發布到 [`dev-latest`](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)，並把 OTA 推到 `OTA_TARGETS`（NAS）；NAS 上的 [guard](server/rustptt-server/deploy/guard/README.md) 再自動轉送到各雲端伺服器，並發 Telegram 通知 |
+| push 到 `master`（只改伺服器或文件時不觸發） | [`build-apk.yml`](.github/workflows/build-apk.yml) | 測試、Lint、建 APK。正式版發布到 [`dev-latest`](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)，並用 OTA 直接推到 `OTA_TARGETS` 列出的雲端伺服器；除錯版只留在 CI 附件 `mumla-debug-apk` |
 | tag `v*` | `build-apk.yml` | App 正式版 Release |
 | 手動 | [`promote-ota.yml`](.github/workflows/promote-ota.yml) | 把指定的 build 直接推到 `OTA_PROD_TARGETS`（目前未設定，平常不需要） |
 | push 到 `master`（改到伺服器時） | [`rs-server.yml`](.github/workflows/rs-server.yml) | Linux／Windows 測試、VPS 安裝包模擬安裝、Docker 映像檔推到 GHCR |
-| tag `server-v<版本>` | [`rs-server-release.yml`](.github/workflows/rs-server-release.yml) | 伺服器 Release（Linux、Windows、Docker）；不會標成 Latest |
+| tag `server-v<版本>` | [`rs-server-release.yml`](.github/workflows/rs-server-release.yml) | 伺服器 Release（Linux、Windows、Docker）；不會標成 Latest。發布後不會自動更新雲端伺服器，要在 NAS 上下一個指令：[更新伺服器](server/rustptt-server/deploy/guard/README.md#45-更新伺服器) |
 | 改到 `deploy/guard` | [`guard.yml`](.github/workflows/guard.yml) | 看守程式測試與映像檔 |
 
-非 Pull Request 的 App build 需要 Repository Secret `DEBUG_KEYSTORE_BASE64`。雲端與本機共用同一把 debug 簽名，已安裝的 APK 才能直接覆蓋升級。OTA 相關的 secrets 見 [`deploy/vps/README.md`](server/rustptt-server/deploy/vps/README.md)。
+非 Pull Request 的 App build 需要 Repository Secret `DEBUG_KEYSTORE_BASE64`。雲端與本機共用同一把 debug 簽名，已安裝的 APK 才能直接覆蓋升級。正式版與除錯版的簽名、版本號也相同，可以互相覆蓋，設定和授權都會留著；正式版不能用 `run-as` 讀 App 的私有檔案，上機測試需要時先蓋回同一次 CI 的除錯版，步驟見 [`AGENTS.md`](AGENTS.md)。OTA 相關的 secrets 見 [`deploy/vps/README.md`](server/rustptt-server/deploy/vps/README.md)。
 
 ## 儲存庫結構
 
@@ -210,7 +211,7 @@ docs/                    技術文件、設計規格與計畫
 ## 參與開發
 
 * 改到雙方都要懂的東西（訊息格式、封包格式、訊息編號、時間常數）時，只改 [`shared/proto/Mumble.proto`](shared/proto/Mumble.proto) 或 [`shared/rustptt-wire`](shared/rustptt-wire)，不要在任何一邊另寫一份。Java 端的對應常數由 `java_abi.rs` 的測試把關。
-* 在分支上開發，兩台實機（一台 4G、一台 Wi-Fi）測過再合進 `master`。`master` 的每次 push 都會產生新的 APK，經 NAS 的 guard 送到雲端伺服器，對講機按「立即檢查更新」即可升級。
+* 在分支上開發，兩台實機（一台 4G、一台 Wi-Fi）測過再合進 `master`。`master` 的每次 push 都會產生新的正式版 APK，由 CI 直接送到雲端伺服器，對講機按「立即檢查更新」即可升級。
 * 開發階段不保留舊版相容：App 與伺服器一律一起更新到最新版。
 * Commit 訊息使用 `type(scope): 摘要` 格式，例如 `fix(ptt): …`、`refactor(server): …`。
 

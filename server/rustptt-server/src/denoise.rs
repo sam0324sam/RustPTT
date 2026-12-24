@@ -7,10 +7,11 @@
 //!   snowballs and the network tasks never block.
 //! - The model graph is loaded once (~0.1 s) and shared; a new speaker only allocates its own
 //!   Opus codecs and recurrent state.
+//! - Short upload gaps are filled just before the packet that reveals them, except while the queue
+//!   is backed up: rebuilding audio costs as much as denoising a received packet.
 //! - The duplicate/stale guard, 1.5 s utterance reset, model-state reset and the 100 ms CPU-debt
 //!   bypass live in rustptt-denoise.
 
-use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,6 +27,8 @@ use rustptt_wire::udp;
 use crate::voice_out::VoiceOut;
 
 const MAX_SHARD_QUEUE: usize = 64;
+/// With this many tasks waiting, upload gaps are left missing.
+const FILL_GAPS_BELOW: usize = MAX_SHARD_QUEUE / 2;
 
 enum Task {
     Voice { sender: u32, packet: Vec<u8>, last: bool, receivers: Vec<Arc<Client>> },
@@ -60,6 +63,9 @@ struct Counters {
     bypassed: AtomicU64,
     passthrough: AtomicU64,
     overload_dropped: AtomicU64,
+    filled_fec: AtomicU64,
+    filled_plc: AtomicU64,
+    gap_blank: AtomicU64,
 }
 
 pub struct DenoisePool {
@@ -117,6 +123,9 @@ impl DenoisePool {
             bypassed: c.bypassed.swap(0, Ordering::Relaxed),
             passthrough: c.passthrough.swap(0, Ordering::Relaxed),
             overload_dropped: c.overload_dropped.swap(0, Ordering::Relaxed),
+            filled_fec: c.filled_fec.swap(0, Ordering::Relaxed),
+            filled_plc: c.filled_plc.swap(0, Ordering::Relaxed),
+            gap_blank: c.gap_blank.swap(0, Ordering::Relaxed),
         }
     }
 
@@ -169,14 +178,14 @@ fn run(shard: &Shard, model: &Model, voice_out: &VoiceOut, counters: &Counters) 
     let mut speakers: HashMap<u32, Speaker> = HashMap::new();
     let mut out = vec![0u8; MAX_OPUS_PACKET];
     loop {
-        let task = {
+        let (task, waiting) = {
             let mut q = shard.queue.lock().unwrap();
             loop {
                 if q.stopping {
                     return;
                 }
                 if let Some(t) = q.tasks.pop_front() {
-                    break t;
+                    break (t, q.tasks.len());
                 }
                 q = shard.ready.wait(q).unwrap();
             }
@@ -191,16 +200,15 @@ fn run(shard: &Shard, model: &Model, voice_out: &VoiceOut, counters: &Counters) 
                 speakers.remove(&session);
             }
             Task::Voice { sender, packet, last, receivers } => {
-                let forward = denoise_packet(model, &mut speakers, counters, sender, &packet, &mut out);
-                if last {
-                    if let Some(s) = speakers.get_mut(&sender) {
-                        s.reset_utterance();
-                    }
-                }
-                if let Some(pkt) = forward {
-                    let relayed = udp::relay(&pkt, 0, sender);
+                denoise_packet(model, &mut speakers, counters, sender, &packet, waiting < FILL_GAPS_BELOW, &mut out, |pkt, last| {
+                    let relayed = udp::relay(pkt, 0, sender);
                     for r in receivers.iter().filter(|r| !r.cancel.is_cancelled()) {
                         voice_out.deliver(r, &relayed, last);
+                    }
+                });
+                if last {
+                    if let (Some(s), Some(p)) = (speakers.get_mut(&sender), udp::parse_opus(&packet)) {
+                        s.end_utterance(p.seq);
                     }
                 }
             }
@@ -208,30 +216,44 @@ fn run(shard: &Shard, model: &Model, voice_out: &VoiceOut, counters: &Counters) 
     }
 }
 
-/// What to forward for one client voice packet: the denoised packet; the original one (an empty
-/// final packet, undecodable audio, or no speaker state); or nothing (duplicate or stale).
-fn denoise_packet<'a>(
+/// Handles one client voice packet; `forward` gets each packet to relay, in order, and whether it
+/// is the utterance's final one. First come packets rebuilt for a short upload gap (if
+/// `fill_gaps`), then the denoised packet; or the original one (an empty final packet,
+/// undecodable audio, or no speaker state); or nothing for a duplicate or stale packet.
+#[allow(clippy::too_many_arguments)]
+fn denoise_packet(
     model: &Model,
     speakers: &mut HashMap<u32, Speaker>,
     counters: &Counters,
     sender: u32,
-    packet: &'a [u8],
+    packet: &[u8],
+    fill_gaps: bool,
     out: &mut [u8],
-) -> Option<Cow<'a, [u8]>> {
-    let Some(p) = udp::parse_opus(packet) else { return Some(Cow::Borrowed(packet)) };
-    if p.opus.is_empty() {
-        return Some(Cow::Borrowed(packet));
-    }
+    mut forward: impl FnMut(&[u8], bool),
+) {
+    let Some(p) = udp::parse_opus(packet) else { return forward(packet, false) };
     let speaker = match speakers.entry(sender) {
         Entry::Occupied(e) => e.into_mut(),
+        Entry::Vacant(_) if p.opus.is_empty() => return forward(packet, p.terminator),
         Entry::Vacant(e) => match model.speaker() {
             Ok(s) => e.insert(s),
             Err(err) => {
                 warn!(session = sender, "denoise: speaker init failed, relaying raw: {err}");
-                return Some(Cow::Borrowed(packet));
+                return forward(packet, p.terminator);
             }
         },
     };
+    if fill_gaps {
+        let fill = speaker.fill_gap(p.seq, p.opus, out, |seq, opus| {
+            forward(&udp::build_opus(p.target, seq, opus, false), false);
+        });
+        counters.filled_fec.fetch_add(fill.fec.into(), Ordering::Relaxed);
+        counters.filled_plc.fetch_add(fill.plc.into(), Ordering::Relaxed);
+        counters.gap_blank.fetch_add(fill.blank.into(), Ordering::Relaxed);
+    }
+    if p.opus.is_empty() {
+        return forward(packet, p.terminator);
+    }
     let bypassed_before = speaker.bypassed_packets();
     match speaker.process(p.seq, p.opus, out) {
         Outcome::Encoded(n) => {
@@ -240,12 +262,12 @@ fn denoise_packet<'a>(
             if speaker.bypassed_packets() > bypassed_before {
                 counters.bypassed.fetch_add(1, Ordering::Relaxed);
             }
-            Some(Cow::Owned(udp::replace_opus(&p, &out[..n])))
+            forward(&udp::replace_opus(&p, &out[..n]), p.terminator);
         }
-        Outcome::Drop => None,
+        Outcome::Drop => {}
         Outcome::Passthrough => {
             counters.passthrough.fetch_add(1, Ordering::Relaxed);
-            Some(Cow::Borrowed(packet))
+            forward(packet, p.terminator);
         }
     }
 }

@@ -123,6 +123,43 @@ public final class RxEngineNative {
         }
     }
 
+    /** {@link #replayOpen}: nobody has said anything yet. */
+    public static final long REPLAY_NOTHING = 0L;
+    /** {@link #replayOpen}: somebody is talking right now. */
+    public static final long REPLAY_LIVE = -1L;
+    /** {@link #replayRead}: all of it was read. */
+    public static final int REPLAY_DONE = 0;
+    /** {@link #replayRead}: somebody began to talk; the replay is over. */
+    public static final int REPLAY_INTERRUPTED = -1;
+    /** The most samples one {@link #replayRead} gives. */
+    public static final int REPLAY_MAX_SAMPLES = 5760;
+
+    /**
+     * Opens the last thing another user said for playing; it needs no mixer and no connection.
+     *
+     * @return a handle for {@link #replayRead} and {@link #replayClose}, {@link #REPLAY_NOTHING} or
+     *         {@link #REPLAY_LIVE}
+     */
+    public static long replayOpen() {
+        return NativeAudio.isAvailable() ? NativeAudio.nativeReplayOpen() : REPLAY_NOTHING;
+    }
+
+    /**
+     * Decodes the next piece as 48 kHz mono.
+     *
+     * @param outPcm holds {@link #REPLAY_MAX_SAMPLES}
+     * @return the number of samples, {@link #REPLAY_DONE} or {@link #REPLAY_INTERRUPTED}
+     */
+    public static int replayRead(long handle, short[] outPcm) {
+        return NativeAudio.isAvailable() ? NativeAudio.nativeReplayRead(handle, outPcm) : REPLAY_INTERRUPTED;
+    }
+
+    public static void replayClose(long handle) {
+        if (NativeAudio.isAvailable() && handle > 0L) {
+            NativeAudio.nativeReplayClose(handle);
+        }
+    }
+
     public static long aaudioOutputCreate(long rxHandle, int usage) {
         if (!NativeAudio.isAvailable() || rxHandle == 0L) {
             return 0L;

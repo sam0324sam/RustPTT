@@ -4,6 +4,8 @@ import android.content.Context;
 
 import androidx.annotation.Nullable;
 
+import java.util.function.Consumer;
+
 /**
  * The pocket lock as the service sees it: whether the lock screen is up, the hardware keys it
  * forwards to that screen, and how to show it. The lock screen attaches itself while it is up and
@@ -18,8 +20,13 @@ public final class PocketLockState {
 
         void onVolumeDownPress();
 
+        void onVolumeDownRelease();
+
         /** @param pressUptimeMs when it was pressed, on the {@code SystemClock.uptimeMillis} clock */
         void onDpadDownPress(long pressUptimeMs);
+
+        /** The release of the press at {@code pressUptimeMs}. */
+        void onDpadDownRelease(long pressUptimeMs, long releaseUptimeMs);
 
         void onOtherKeyPress(int keyCode);
     }
@@ -27,6 +34,9 @@ public final class PocketLockState {
     /** What the lock screen asks of the running service. */
     public interface Actions {
         void announceTime();
+
+        /** Plays the last thing somebody else said. */
+        void replayLastTalk();
 
         void adjustVolume(int delta);
 
@@ -110,31 +120,11 @@ public final class PocketLockState {
         return true;
     }
 
-    public static void notifyVolumeUpEvent(boolean isDown) {
+    /** Hands a hardware key to the lock screen, if it is up. */
+    static void toScreen(Consumer<Screen> key) {
         Screen screen = sScreen;
         if (screen != null) {
-            screen.onVolumeUpEvent(isDown);
-        }
-    }
-
-    public static void notifyVolumeDownPress() {
-        Screen screen = sScreen;
-        if (screen != null) {
-            screen.onVolumeDownPress();
-        }
-    }
-
-    public static void notifyDpadDownPress(long pressUptimeMs) {
-        Screen screen = sScreen;
-        if (screen != null) {
-            screen.onDpadDownPress(pressUptimeMs);
-        }
-    }
-
-    public static void notifyOtherKeyPress(int keyCode) {
-        Screen screen = sScreen;
-        if (screen != null) {
-            screen.onOtherKeyPress(keyCode);
+            key.accept(screen);
         }
     }
 }

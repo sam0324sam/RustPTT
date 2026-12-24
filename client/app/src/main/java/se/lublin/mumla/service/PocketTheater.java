@@ -19,13 +19,26 @@ final class PocketTheater {
         void checkReader();
 
         void turnScreenOff();
+
+        /** The system is awake, even if the backlight is not lit yet. */
+        boolean isScreenOn();
+
+        /** Calls {@link #onRetryDarken} after {@link #RETRY_MS}. */
+        void retryDarken();
+
+        void cancelRetry();
     }
+
+    static final long RETRY_MS = 20;
+    /** About a second, when the backlight comes on. After that it is up to the broadcast. */
+    private static final int MAX_RETRIES = 50;
 
     private final Host mHost;
     private boolean mLocked;
     private boolean mChecking;
     /** The screen lit up under the lock and is to go off. */
     private boolean mLitUp;
+    private int mRetriesLeft;
     private volatile boolean mOn;
 
     PocketTheater(Host host) {
@@ -53,6 +66,49 @@ final class PocketTheater {
         check();
     }
 
+    /**
+     * The key reader saw the power key with the screen off. Do not wait for {@link #onScreenOn}: a
+     * busy system sends it seconds late, and the backlight comes on after one. The line itself
+     * proves that the reader works.
+     */
+    void onPowerKey() {
+        if (mLocked && mOn) {
+            stopRetries();
+            mRetriesLeft = MAX_RETRIES;
+            darken();
+        }
+    }
+
+    void onRetryDarken() {
+        if (mRetriesLeft > 0) {
+            mRetriesLeft--;
+            darken();
+        }
+    }
+
+    /** The key line comes just before the system wakes up, and a sleeping system ignores this. */
+    private void darken() {
+        if (mHost.isScreenOn()) {
+            if (!setOn()) {
+                stopRetries();
+                return;
+            }
+            mHost.turnScreenOff();
+            if (!mHost.isScreenOn()) {
+                stopRetries();
+                return;
+            }
+        }
+        if (mRetriesLeft > 0) {
+            mHost.retryDarken();
+        }
+    }
+
+    private void stopRetries() {
+        mRetriesLeft = 0;
+        mHost.cancelRetry();
+    }
+
     /** The power key lights the screen and clears the setting: set it again when it goes dark. */
     void onScreenOff() {
         check();
@@ -66,10 +122,7 @@ final class PocketTheater {
     void onReaderAnswered() {
         mChecking = false;
         if (mLocked && mHost.isAllowed()) {
-            mOn = mHost.write(true);
-            if (!mOn) {
-                mHost.write(false);
-            } else if (mLitUp) {
+            if (setOn() && mLitUp) {
                 mHost.turnScreenOff();
             }
         }
@@ -102,7 +155,16 @@ final class PocketTheater {
         }
     }
 
+    private boolean setOn() {
+        mOn = mHost.write(true);
+        if (!mOn) {
+            mHost.write(false);
+        }
+        return mOn;
+    }
+
     private void turnOff() {
+        stopRetries();
         if (mOn) {
             mOn = false;
             mHost.write(false);

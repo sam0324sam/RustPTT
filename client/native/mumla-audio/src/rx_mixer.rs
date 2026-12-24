@@ -2,10 +2,12 @@
 //! fade-in/out + multi-speaker mixing completely in Rust.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rustptt_wire::udp;
 
+use crate::replay::ReplayStore;
 use crate::{
     JITTER_BUFFER_GET_AVAILABLE_COUNT, JITTER_BUFFER_MISSING, JITTER_BUFFER_OK,
     JITTER_BUFFER_SET_MARGIN, JitterBuffer, OpusDecoder, packet_get_nb_frames,
@@ -920,18 +922,18 @@ impl RxSession {
 /// peak limiter. No denoiser / EQ / AGC here: the server-side DeepFilterNet3-LL stage already owns
 /// denoising and loudness, and a client AGC would only pump the residual noise floor back up.
 /// Operates on the normalised float mix so multi-speaker sums are soft-limited, not hard-clipped.
-struct RxPostProcessor {
+pub(crate) struct RxPostProcessor {
     hpf_100hz: BiquadFilter,
 }
 
 impl RxPostProcessor {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             hpf_100hz: BiquadFilter::high_pass(SAMPLE_RATE as f32, 100.0),
         }
     }
 
-    fn process_to_i16(&mut self, mix: &[f32], out: &mut [i16]) {
+    pub(crate) fn process_to_i16(&mut self, mix: &[f32], out: &mut [i16]) {
         for (dst, &x) in out.iter_mut().zip(mix.iter()) {
             let y = soft_limit(self.hpf_100hz.process_sample(x));
             *dst = (y * 32_768.0)
@@ -1006,6 +1008,7 @@ pub struct RxMixerEngine {
     local_clip_pos: usize,
     jitter_missing_frames: u64,
     decode_avg_us: u64,
+    replay: Option<Arc<Mutex<ReplayStore>>>,
 }
 
 impl RxMixerEngine {
@@ -1023,7 +1026,13 @@ impl RxMixerEngine {
             local_clip_pos: 0,
             jitter_missing_frames: 0,
             decode_avg_us: 0,
+            replay: None,
         }
+    }
+
+    /// Keeps a copy of the received voice in `store`, which outlives this mixer.
+    pub fn set_replay_store(&mut self, store: Arc<Mutex<ReplayStore>>) {
+        self.replay = Some(store);
     }
 
     pub fn set_rx_tones_enabled(&mut self, enabled: bool) {
@@ -1193,12 +1202,18 @@ impl RxMixerEngine {
             if let Ok(mut sess) = RxSession::new(self.requested_samples) {
                 sess.suppress_start_tone = suppress_start_tone;
                 self.sessions.insert(session_id, sess);
+                if let Some(Ok(mut replay)) = self.replay.as_ref().map(|r| r.lock()) {
+                    replay.begin(session_id, suppress_start_tone);
+                }
             } else {
                 return;
             }
         }
         if let Some(sess) = self.sessions.get_mut(&session_id) {
             sess.push_packet(flags, seq, payload);
+            if let Some(Ok(mut replay)) = self.replay.as_ref().map(|r| r.lock()) {
+                replay.record(session_id, seq, payload);
+            }
         }
     }
 
@@ -1743,9 +1758,13 @@ mod tests {
     }
 
     /// Replays a 5 s utterance in 1 ms steps: 20 ms packets arrive in order with bounded Wi-Fi
-    /// jitter (no loss), and an AudioTrack-like consumer keeps an 80 ms FIFO topped up in 20 ms
-    /// chunks, draining it in `hal_period_ms` steps. Returns (jitter misses, PLC frames).
-    fn simulate_on_time_stream(max_jitter_ms: u64, hal_period_ms: u64) -> (u64, u32) {
+    /// jitter (no loss), and an AudioTrack-like consumer keeps a FIFO of `fifo_cap_ms` topped up in
+    /// 20 ms chunks, draining it in `hal_period_ms` steps. Returns (jitter misses, PLC frames).
+    fn simulate_on_time_stream(
+        max_jitter_ms: u64,
+        hal_period_ms: u64,
+        fifo_cap_ms: u64,
+    ) -> (u64, u32) {
         let mut enc = OpusEncoder::new(SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP).unwrap();
         let mut mixer = RxMixerEngine::new(960);
         mixer.set_rx_tones_enabled(false);
@@ -1785,7 +1804,7 @@ mod tests {
             if now % hal_period_ms == 0 {
                 fifo_ms = fifo_ms.saturating_sub(hal_period_ms);
             }
-            while fifo_ms + 20 <= 80 {
+            while fifo_ms + 20 <= fifo_cap_ms {
                 if let Some(sess) = mixer.sessions.get(&9) {
                     plc_frames = sess.diag.plc_frames;
                 }
@@ -1803,13 +1822,16 @@ mod tests {
         // Before the startup-prebuffer and insertion-feedback fixes this loss-free, on-time stream
         // still concealed 19-24 frames per 5 s utterance (AudioTrack pre-fill burst at spurt start
         // pushed the margin to 100 ms, then Speex filled the gap with PLC insertions).
-        for (jitter, period) in [(0, 20), (28, 20), (28, 40), (40, 20)] {
-            let (misses, plc) = simulate_on_time_stream(jitter, period);
-            assert!(
-                plc == 0,
-                "loss-free stream must not be concealed (jitter<= {jitter}ms, period {period}ms): \
-                 jb_miss={misses} plc={plc}"
-            );
+        // The start prebuffer must hold for the shorter trial buffers (60, 40 ms) as well.
+        for fifo in [80, 60, 40] {
+            for (jitter, period) in [(0, 20), (28, 20), (28, 40), (40, 20)] {
+                let (misses, plc) = simulate_on_time_stream(jitter, period, fifo);
+                assert!(
+                    plc == 0,
+                    "loss-free stream must not be concealed (jitter<= {jitter}ms, \
+                     period {period}ms, fifo {fifo}ms): jb_miss={misses} plc={plc}"
+                );
+            }
         }
     }
 

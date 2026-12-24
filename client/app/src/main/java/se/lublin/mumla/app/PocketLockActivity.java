@@ -95,9 +95,23 @@ public class PocketLockActivity extends Activity {
         }
 
         @Override
+        public void onVolumeDownRelease() {
+            if (accepting()) {
+                mKeyController.onVolumeDownRelease();
+            }
+        }
+
+        @Override
         public void onDpadDownPress(long pressUptimeMs) {
             if (accepting()) {
                 mKeyController.onDpadDownPress(0, pressUptimeMs);
+            }
+        }
+
+        @Override
+        public void onDpadDownRelease(long pressUptimeMs, long releaseUptimeMs) {
+            if (accepting()) {
+                mKeyController.onDpadDownRelease(pressUptimeMs, releaseUptimeMs);
             }
         }
 
@@ -172,6 +186,14 @@ public class PocketLockActivity extends Activity {
                 PocketLockState.Actions service = PocketLockState.actions();
                 if (service != null) {
                     service.adjustVolume(delta);
+                }
+            }
+
+            @Override
+            public void onReplay() {
+                PocketLockState.Actions service = PocketLockState.actions();
+                if (service != null) {
+                    service.replayLastTalk();
                 }
             }
 
@@ -344,7 +366,7 @@ public class PocketLockActivity extends Activity {
             return true;
         }
 
-        // 1. 實體「F4 / 音量下鍵」(134)：連點 2 下減音量
+        // 1. 實體「F4 / 音量下鍵」(134)：連點 2 下減音量、長按重播上一句
         if (keyCode == KeyEvent.KEYCODE_F4) {
             if (action == KeyEvent.ACTION_DOWN) {
                 mKeyController.onVolumeDownPress(event.getRepeatCount() > 0);

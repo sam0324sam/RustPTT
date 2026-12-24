@@ -58,6 +58,9 @@
     <!-- Wakes GPS ahead of the TCP heartbeat in Doze (falls back to an inexact alarm when not granted). -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Never granted on a stock Android. The G393 firmware is expected to act as if it were, which lets
+         SelfInstaller install an update without the system's screens. -->
+    <uses-permission android:name="android.permission.INSTALL_PACKAGES" tools:ignore="ProtectedPermissions" />
 
     <!-- Lets AppUpdaterManager find the package installer (Android 11+ package visibility) to grant it the APK. -->
     <queries>
@@ -153,6 +156,10 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".update.InstallResultReceiver"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

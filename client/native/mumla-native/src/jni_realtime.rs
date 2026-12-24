@@ -7,11 +7,20 @@ use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JIntArray, JLongArray, JShortArray};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong};
 
+use mumla_audio::replay::{MAX_REPLAY_SAMPLES, ReplayPlayer, ReplayStep};
+
 use crate::jni_support::{HandleTable, with_read_bytes, with_short_scratch};
 use crate::rx_mixer_registry;
 
 static AAUDIO_OUTPUTS: HandleTable<crate::aaudio_engine::AaudioOutputEngine> = HandleTable::new();
 static AAUDIO_INPUTS: HandleTable<crate::aaudio_engine::AaudioInputEngine> = HandleTable::new();
+static REPLAY_PLAYERS: HandleTable<ReplayPlayer> = HandleTable::new();
+
+// Mirrored by `RxEngineNative.REPLAY_*`; checked in `java_abi`.
+pub(crate) const REPLAY_NOTHING: jlong = 0;
+pub(crate) const REPLAY_LIVE: jlong = -1;
+pub(crate) const REPLAY_DONE: jint = 0;
+pub(crate) const REPLAY_INTERRUPTED: jint = -1;
 
 // SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeRxMixerCreate`; nothing else defines it.
 #[unsafe(no_mangle)]
@@ -337,6 +346,70 @@ pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeRxMixerDestr
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         rx_mixer_registry::destroy(handle);
+    }));
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeReplayOpen`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeReplayOpen<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jlong {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let serial = {
+            let Ok(store) = rx_mixer_registry::REPLAY.lock() else {
+                return REPLAY_NOTHING;
+            };
+            if store.is_live() {
+                return REPLAY_LIVE;
+            }
+            if store.is_empty() {
+                return REPLAY_NOTHING;
+            }
+            store.serial()
+        };
+        ReplayPlayer::new(serial).map_or(REPLAY_NOTHING, |p| REPLAY_PLAYERS.insert(p))
+    }))
+    .unwrap_or(REPLAY_NOTHING)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeReplayRead`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeReplayRead<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    out_pcm: JShortArray<'local>,
+) -> jint {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if out_pcm.is_null() {
+            return REPLAY_INTERRUPTED;
+        }
+        let mut pcm = [0i16; MAX_REPLAY_SAMPLES];
+        match REPLAY_PLAYERS.with(handle, |p| p.next(&rx_mixer_registry::REPLAY, &mut pcm)) {
+            Some(ReplayStep::Samples(n)) => {
+                if env.set_short_array_region(&out_pcm, 0, &pcm[..n]).is_err() {
+                    let _ = env.exception_clear();
+                    return REPLAY_INTERRUPTED;
+                }
+                jint::try_from(n).unwrap_or(REPLAY_INTERRUPTED)
+            }
+            Some(ReplayStep::Done) => REPLAY_DONE,
+            Some(ReplayStep::Interrupted) | None => REPLAY_INTERRUPTED,
+        }
+    }))
+    .unwrap_or(REPLAY_INTERRUPTED)
+}
+
+// SAFETY: JNI entry point for `se.lublin.humla.audio.NativeAudio.nativeReplayClose`; nothing else defines it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_se_lublin_humla_audio_NativeAudio_nativeReplayClose<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        REPLAY_PLAYERS.remove(handle);
     }));
 }
 

@@ -1,0 +1,5 @@
+# Screen on, not locked: Volume- (F4) held for 1.5 s. The radio locked, which turned the screen off.
+0 interceptKeyTq keycode=134 interactive=true keyguardActive=false policyFlags=22000000
+0 unipro.hotkey.p3.down
+1001 MSG_KEY_F4_LONG_PRESS_TIMEOUTmWakeUp =
+1518 interceptKeyTq keycode=134 interactive=false keyguardActive=false policyFlags=2000000

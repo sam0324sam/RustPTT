@@ -1,0 +1,6 @@
+# Screen off, locked: one press of the power key while the system is slow to say that the screen is on.
+# @wake: PowerManagerService "Waking up". @broadcast: ACTION_SCREEN_ON reached the app.
+0 interceptKeyTq keycode=26 interactive=false keyguardActive=false policyFlags=2000000
+4 @wake
+259 interceptKeyTq keycode=26 interactive=false keyguardActive=false policyFlags=2000000
+2466 @broadcast

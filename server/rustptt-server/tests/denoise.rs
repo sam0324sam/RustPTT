@@ -185,3 +185,73 @@ async fn status_line_counts_denoised_packets() {
     assert!(n >= 1, "denoise_processed={n} in: {}", lines[0]);
     srv.shutdown.cancel();
 }
+
+/// The next `n` voice packets `to` hears, as (sender, sequence number, empty, final).
+async fn heard(to: &mut TestClient, n: usize) -> Vec<(u32, u64, bool, bool)> {
+    let mut got = Vec::new();
+    for _ in 0..n {
+        let (session, seq, opus, terminator) = parse_relayed(&to.expect(MsgType::UdpTunnel).await);
+        got.push((session, seq, opus.is_empty(), terminator));
+    }
+    got
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn short_upload_gaps_are_filled_long_ones_are_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = denoise_server(dir.path()).await;
+    let mut alice = client(srv.addr, "Alice").await;
+    let mut bob = client(srv.addr, "Bob").await;
+    alice.expect(MsgType::UserState).await;
+
+    let f = noise_frames(16);
+    alice.take_floor().await;
+    // Packet 2 is lost; 4 and 5 are lost but 4 arrives late; 8 to 11 (80 ms) are lost; 14 is lost
+    // just before the empty final packet, and arrives after it.
+    for i in [0, 1, 3, 6, 4, 7, 12, 13] {
+        alice.tunnel(&udp::build_opus(0, 2 * i as u64, &f[i], false)).await;
+    }
+    alice.tunnel(&udp::build_opus(0, 30, &[], true)).await;
+    alice.tunnel(&udp::build_opus(0, 28, &f[14], false)).await;
+
+    let a = alice.session;
+    let mut want: Vec<_> = [0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14].map(|i| (a, 2 * i, false, false)).into();
+    want.push((a, 30, true, true));
+    assert_eq!(heard(&mut bob, want.len()).await, want);
+    bob.expect_none(MsgType::UdpTunnel, Duration::from_millis(300)).await;
+
+    let lines = srv.server.status_lines();
+    // Filled: 2, 4, 5 and 14; the test encoder sends no backup copies.
+    assert!(lines[0].ends_with(" denoise_filled_fec=0 denoise_filled_plc=4 denoise_gap_blank=4"), "{}", lines[0]);
+    srv.shutdown.cancel();
+}
+
+/// Each speaker's gaps are judged on that speaker's own packets, also when the floor changes
+/// hands in the middle of a hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn gaps_are_filled_per_speaker_across_a_floor_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = denoise_server(dir.path()).await;
+    let mut alice = client(srv.addr, "Alice").await;
+    let mut bob = client(srv.addr, "Bob").await;
+    let mut carol = client(srv.addr, "Carol").await;
+
+    let f = noise_frames(8);
+    alice.take_floor().await;
+    for i in [0, 1, 3] {
+        alice.tunnel(&udp::build_opus(0, 100 + 2 * i as u64, &f[i], false)).await;
+    }
+    alice.tunnel(&udp::build_opus(0, 108, &f[4], true)).await;
+    let (a, b) = (alice.session, bob.session);
+    let want: Vec<_> = (0..5).map(|i| (a, 100 + 2 * i, false, i == 4)).collect();
+    assert_eq!(heard(&mut carol, 5).await, want);
+
+    bob.take_floor().await;
+    bob.tunnel(&udp::build_opus(0, 6, &f[0], false)).await;
+    alice.tunnel(&udp::build_opus(0, 110, &f[5], false)).await; // not the holder: dropped
+    bob.tunnel(&udp::build_opus(0, 10, &f[2], true)).await;
+    let want = [(b, 6, false, false), (b, 8, false, false), (b, 10, false, true)];
+    assert_eq!(heard(&mut carol, 3).await, want);
+    carol.expect_none(MsgType::UdpTunnel, Duration::from_millis(300)).await;
+    srv.shutdown.cancel();
+}

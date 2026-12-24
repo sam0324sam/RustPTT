@@ -159,6 +159,7 @@ RustPTT 在行動網路下改走 TCP 待機，並依電信自動學習心跳間�
 ```
 發話手機 ──Opus──▶ RustPTT-Server ──Opus──▶ 收聽手機
                      ├─ Opus 解碼（16 kHz）
+                     ├─ 補上傳缺口（最長 60 ms）
                      ├─ DPDFNet baseline（每 10 ms 一個處理單位，演算法延遲 20 ms）
                      ├─ 音量平衡（只在有人聲時調整，目標約 -18 dBFS）＋柔性限幅
                      └─ Opus 重新編碼（16 kHz、預設 32 kbps VBR、內建 FEC、5% 掉包預估）
@@ -167,7 +168,8 @@ RustPTT 在行動網路下改走 TCP 待機，並依電信自動學習心跳間�
 * UDP 與 TCP（UDPTunnel）的語音都會處理；頻道裡沒人在聽時跳過降噪。
 * 依發話者分到固定的工作執行緒（預設 = CPU 核心數，限 2–16），同一人的封包依序處理；每個佇列最多 64 包，滿了丟最舊的非結尾包。
 * 處理時間累積落後超過 100 ms 時，該段話剩下的部分改為不降噪（仍用同一個編碼器，聲音不中斷），下一段話恢復。
-* 重複或過期的封包丟棄；每段話結束或間隔超過 1.5 秒就重置模型狀態。
+* 上傳掉包造成的缺口在 60 ms 以內時，等下一包到就補好，再以連續編號送出：先用那一包附的備援資料（FEC），沒有就用 Opus 補音。更長的缺口留白；佇列積壓一半以上時不補。關閉降噪時封包原樣轉發，也不補。
+* 重複、過期或補好後才到的封包丟棄；每段話結束或間隔超過 1.5 秒就重置模型狀態。
 * 模型 `dpdfnet_baseline.onnx` 編進執行檔，以 [tract](https://github.com/sonos/tract) 執行，啟動時載入一次（約 0.1 秒）。
 * 每段話結束會印一行 `[rustptt-denoise] utterance: packets=… proc_avg=… debt_max=… bypassed=…`；`bypassed` 不是 0 代表 CPU 跟不上。
 
@@ -253,13 +255,14 @@ journalctl -u rustptt-server | grep 'UDP address learned'                    # �
 範例：
 
 ```
-status: users=2 udp=1 tcp=1 voice_dropped=0 resyncs=0 path_switches=2 denoise_processed=1480 denoise_bypassed=0 denoise_overload_dropped=0
+status: users=2 udp=1 tcp=1 voice_dropped=0 resyncs=0 path_switches=2 denoise_processed=1480 denoise_bypassed=0 denoise_overload_dropped=0 denoise_filled_fec=12 denoise_filled_plc=3 denoise_gap_blank=0
 ```
 
 * `users`：已登入人數；`udp`／`tcp`：目前語音走 UDP 或 TCP 通道的人數。
 * `voice_dropped`：因佇列滿、語音額度用盡或封包過舊而丟掉的語音封包數（對已斷線連線送出的不算）。有人掉包時，下面會多一行 `voice drops: name=… session=… dropped=…` 指出是誰。
 * `resyncs`：加密序號重新同步次數；`path_switches`：語音在 UDP 與 TCP 之間切換的次數。兩者持續偏高通常代表該用戶的網路不穩。
 * `denoise_processed`／`denoise_bypassed`／`denoise_overload_dropped`：降噪處理的封包數、因 CPU 來不及而略過模型的封包數、分片佇列過載而丟棄的封包數；未啟用降噪時為 0。`denoise_bypassed` 是近似值，語句開頭重置的那一包可能漏算。`bypassed` 或 `overload_dropped` 持續不為 0 代表主機算力不足。
+* `denoise_filled_fec`／`denoise_filled_plc`／`denoise_gap_blank`：發話者上傳途中掉的封包，用下一包的備援資料補回、用 Opus 補音補回、缺口太長而留白的包數。持續偏高代表有發話者的上傳線路不穩。
 
 單一連線的語音路徑切換與加密重新同步各自每 60 秒最多記一行（附被省略的次數），斷線的那行 log 會帶上該連線的 `voice_dropped`、`resyncs`、`path_switches` 總數。
 
@@ -274,6 +277,7 @@ status: users=2 udp=1 tcp=1 voice_dropped=0 resyncs=0 path_switches=2 denoise_pr
 [`server/rustptt-server/deploy/vps/README.md`](../server/rustptt-server/deploy/vps/README.md)。
 
 搶佔式 VPS 被回收時由 NAS 上的看守自動重建，見 [`server/rustptt-server/deploy/guard/README.md`](../server/rustptt-server/deploy/guard/README.md)。
+這種主機的更新與退版也由看守用一個指令完成（`upgrade`、`rollback`），見同一份文件的〈更新伺服器〉。
 
 ### Windows
 

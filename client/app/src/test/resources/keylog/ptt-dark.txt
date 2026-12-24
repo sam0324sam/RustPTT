@@ -1,0 +1,4 @@
+# Screen off: the PTT held for 2.2 s. The firmware does not say "ptt.up".
+0 interceptKeyTq keycode=131 interactive=false keyguardActive=false policyFlags=2000000
+8 unipro.hotkey.ptt.down
+2228 interceptKeyTq keycode=131 interactive=false keyguardActive=false policyFlags=2000000
