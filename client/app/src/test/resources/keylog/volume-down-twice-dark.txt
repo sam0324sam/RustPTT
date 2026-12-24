@@ -1,0 +1,9 @@
+# Screen off, locked: Volume- (F4) twice. One step down.
+0 interceptKeyTq keycode=134 interactive=false keyguardActive=false policyFlags=2000000
+0 unipro.hotkey.p3.down
+210 interceptKeyTq keycode=134 interactive=false keyguardActive=false policyFlags=2000000
+519 interceptKeyTq keycode=134 interactive=false keyguardActive=false policyFlags=2000000
+519 unipro.hotkey.p3.down
+735 interceptKeyTq keycode=134 interactive=false keyguardActive=false policyFlags=2000000
+1002 MSG_KEY_F4_LONG_PRESS_TIMEOUTmWakeUp =
+1520 MSG_KEY_F4_LONG_PRESS_TIMEOUTmWakeUp =

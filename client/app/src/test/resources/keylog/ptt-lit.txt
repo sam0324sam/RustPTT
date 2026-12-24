@@ -1,0 +1,5 @@
+# Screen on: the PTT held for 0.85 s.
+0 interceptKeyTq keycode=131 interactive=true keyguardActive=false policyFlags=22000000
+34 unipro.hotkey.ptt.down
+850 interceptKeyTq keycode=131 interactive=true keyguardActive=false policyFlags=22000000
+867 unipro.hotkey.ptt.up

@@ -1,0 +1,9 @@
+# Screen off, locked: 4 presses of the unlock key. The radio stayed locked.
+0 interceptKeyTq keycode=20 interactive=false keyguardActive=false policyFlags=2000000
+87 interceptKeyTq keycode=20 interactive=false keyguardActive=false policyFlags=2000000
+388 interceptKeyTq keycode=20 interactive=false keyguardActive=false policyFlags=2000000
+506 interceptKeyTq keycode=20 interactive=false keyguardActive=false policyFlags=2000000
+745 interceptKeyTq keycode=20 interactive=false keyguardActive=false policyFlags=2000000
+850 interceptKeyTq keycode=20 interactive=false keyguardActive=false policyFlags=2000000
+1105 interceptKeyTq keycode=20 interactive=false keyguardActive=false policyFlags=2000000
+1196 interceptKeyTq keycode=20 interactive=false keyguardActive=false policyFlags=2000000
