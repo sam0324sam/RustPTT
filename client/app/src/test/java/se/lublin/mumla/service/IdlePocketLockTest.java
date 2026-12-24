@@ -20,6 +20,7 @@ public class IdlePocketLockTest {
         @Override public boolean isActive() { return screenActive; }
         @Override public void onVolumeUpEvent(boolean isDown) { }
         @Override public void onVolumeDownPress() { }
+        @Override public void onVolumeDownRelease() { }
         @Override public void onDpadDownPress(long pressUptimeMs) { }
         @Override public void onOtherKeyPress(int keyCode) { }
     };
@@ -39,6 +40,7 @@ public class IdlePocketLockTest {
         }, () -> now);
         PocketLockState.setActions(new PocketLockState.Actions() {
             @Override public void announceTime() { }
+            @Override public void replayLastTalk() { }
             @Override public void adjustVolume(int delta) { }
             @Override public void playUnlockAck() { }
             @Override public void playUnlockProgress() { }

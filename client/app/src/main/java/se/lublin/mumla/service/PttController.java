@@ -312,6 +312,7 @@ final class PttController {
     }
 
     private void talkKeyDown(long pressNanos) {
+        s.stopReplay();
         if (s.mUiHandler != null) {
             s.mUiHandler.post(s::notifyUserActivity);
         }
@@ -756,6 +757,7 @@ final class PttController {
      */
     private int grantTalkPermit(long pttStartMs, long pressNanos) {
         TelemetryStore telemetry = TelemetryStore.getInstance(s);
+        s.stopReplay(); // one that began just as the key went down
         if (s.mVoiceAnnouncementPlayer != null) {
             s.mVoiceAnnouncementPlayer.stop();
         }

@@ -37,16 +37,42 @@ public class SleepKeyTrackerTest {
 
     @Test
     public void aLostReleaseDoesNotTurnTheNextPressIntoOne() {
-        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 1000);
-        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 4001);
+        expect(SleepKeyTracker.Edge.DOWN, VOL_UP, 1000);
+        expect(SleepKeyTracker.Edge.DOWN, VOL_UP, 4001);
+        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 10_000);
+        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 20_001);
         expect(SleepKeyTracker.Edge.DOWN, DPAD_DOWN, 5000);
         expect(SleepKeyTracker.Edge.DOWN, DPAD_DOWN, 6501);
     }
 
     @Test
     public void withTheScreenOnTheKeyEventsCountAndTheLogStartsAfresh() {
+        expect(SleepKeyTracker.Edge.DOWN, VOL_UP, 1000);
+        assertEquals(SleepKeyTracker.Edge.NONE, t.onKeyLine(VOL_UP, true, 1100));
+        expect(SleepKeyTracker.Edge.DOWN, VOL_UP, 1200);
+    }
+
+    /** Taken for a press, the release would start a hold that nothing ends: a replay by itself. */
+    @Test
+    public void volumeDownHeldForSecondsIsStillReleased() {
         expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 1000);
-        assertEquals(SleepKeyTracker.Edge.NONE, t.onKeyLine(VOL_DOWN, true, 1100));
-        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 1200);
+        expect(SleepKeyTracker.Edge.UP, VOL_DOWN, 9000);
+    }
+
+    /** Where nothing keeps the screen dark, the press itself lights it before the release. */
+    @Test
+    public void volumeDownReleasedAfterTheScreenLitUpIsReleased() {
+        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 1000);
+        assertEquals(SleepKeyTracker.Edge.UP, t.onKeyLine(VOL_DOWN, true, 1100));
+        assertEquals(SleepKeyTracker.Edge.NONE, t.onKeyLine(VOL_DOWN, true, 1300));
+    }
+
+    /** Held to lock with the screen on; the lock turns the screen off before the release. */
+    @Test
+    public void theReleaseOfTheLockingPressIsNoPress() {
+        assertEquals(SleepKeyTracker.Edge.NONE, t.onKeyLine(VOL_DOWN, true, 1000));
+        t.onHeld(VOL_DOWN, 2000);
+        expect(SleepKeyTracker.Edge.UP, VOL_DOWN, 5500);
+        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 7000);
     }
 }

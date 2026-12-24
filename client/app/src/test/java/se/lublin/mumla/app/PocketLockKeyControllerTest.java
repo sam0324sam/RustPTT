@@ -17,10 +17,13 @@ public class PocketLockKeyControllerTest {
     private int mUnlocks;
     private int mTicks;
     private int mBroken;
+    private int mReplays;
+    private int mVolume;
     private final PocketLockKeyController mController = new PocketLockKeyController(
             new PocketLockKeyController.Callback() {
                 @Override public void onAnnounceTime() { }
-                @Override public void onVolumeStep(int delta) { }
+                @Override public void onVolumeStep(int delta) { mVolume += delta; }
+                @Override public void onReplay() { mReplays++; }
                 @Override public void onUnlock() { mUnlocks++; }
                 @Override public void onUnlockProgress() { mTicks++; }
                 @Override public void onUnlockBroken() { mBroken++; }
@@ -170,6 +173,84 @@ public class PocketLockKeyControllerTest {
             mController.onOtherKeyPress(ptt);
         }
         assertEquals("the talk-permit tone follows", 1, mBroken);
+    }
+
+    /** Volume- goes down at {@code at}; {@link PocketLockKeyController#onVolumeDownHeld} is the timer. */
+    private void volumeDown(long at) {
+        mNow = START + at;
+        mController.onVolumeDownPress(false);
+    }
+
+    @Test
+    public void holdingVolumeDownReplaysOnce() {
+        volumeDown(1_000);
+        assertEquals("not before it is held", 0, mReplays);
+        mController.onVolumeDownHeld();
+        for (int i = 0; i < 5; i++) mController.onVolumeDownPress(true);
+        mController.onVolumeDownHeld();
+        mController.onVolumeDownRelease();
+        assertEquals(1, mReplays);
+        assertEquals(0, mVolume);
+        // The hold is no first click.
+        volumeDown(1_700);
+        mController.onVolumeDownRelease();
+        assertEquals(0, mVolume);
+    }
+
+    @Test
+    public void aShortPressOfVolumeDownDoesNothing() {
+        volumeDown(1_000);
+        mController.onVolumeDownRelease();
+        mController.onVolumeDownHeld();
+        assertEquals(0, mReplays);
+        assertEquals(0, mVolume);
+    }
+
+    @Test
+    public void aDoubleClickTurnsDownAndNeverReplays() {
+        volumeDown(1_000);
+        mController.onVolumeDownRelease();
+        volumeDown(1_300);
+        assertEquals(-1, mVolume);
+        mController.onVolumeDownHeld(); // the second click is held
+        mController.onVolumeDownRelease();
+        assertEquals(0, mReplays);
+    }
+
+    /** The key that locked is still down: its repeats, and its late release, are no new press. */
+    @Test
+    public void thePressThatLockedDoesNotReplay() {
+        volumeDown(100);
+        mController.onVolumeDownHeld();
+        for (long at = 200; at < 3_000; at += 50) {
+            mNow = START + at;
+            mController.onVolumeDownPress(true);
+            mController.onVolumeDownHeld();
+        }
+        mController.onVolumeDownRelease();
+        mController.onVolumeDownHeld();
+        assertEquals(0, mReplays);
+        volumeDown(4_000);
+        mController.onVolumeDownHeld();
+        assertEquals("the next one does", 1, mReplays);
+    }
+
+    @Test
+    public void anotherKeyEndsTheHold() {
+        Runnable[] others = {
+                () -> mController.onOtherKeyPress(131), // PTT
+                () -> mController.onVolumeUpEvent(true, 0),
+                () -> mController.onDpadDownPress(0, mNow),
+        };
+        long at = 1_000;
+        for (Runnable other : others) {
+            volumeDown(at);
+            other.run();
+            mController.onVolumeDownHeld();
+            mController.onVolumeDownRelease();
+            at += 2_000;
+        }
+        assertEquals(0, mReplays);
     }
 
     @Test

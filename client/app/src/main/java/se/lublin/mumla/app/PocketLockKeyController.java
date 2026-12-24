@@ -18,6 +18,7 @@ import java.util.function.LongSupplier;
  * WindowManager logcat monitor in {@link se.lublin.mumla.service.MumlaService} (screen asleep):
  * - Long-press Volume+ (>= 600ms): announce current time
  * - Double-click Volume+ (<= 550ms): volume +1
+ * - Long-press Volume- (>= 600ms): replay the last thing somebody else said
  * - Double-click Volume- (<= 550ms): volume -1
  * - Clean rapid 5x DPAD_DOWN (each gap <= 800ms, reset immediately if any other key is pressed): unlock
  */
@@ -25,6 +26,7 @@ public class PocketLockKeyController {
     private static final String TAG = "PocketLockKeyController";
 
     private static final long VOL_UP_LONG_PRESS_MS = 600L;
+    private static final long VOL_DOWN_LONG_PRESS_MS = 600L;
     private static final long DOUBLE_CLICK_WINDOW_MS = 550L;
     private static final long UNLOCK_CLICK_WINDOW_MS = 800L;
     private static final int UNLOCK_REQUIRED_CLICKS = 5;
@@ -39,6 +41,9 @@ public class PocketLockKeyController {
         void onAnnounceTime();
         void onVolumeStep(int delta);
         void onUnlock();
+
+        /** Play the last thing somebody else said. */
+        void onReplay();
 
         /** A press that counts towards unlocking, from the second on. */
         void onUnlockProgress();
@@ -59,12 +64,15 @@ public class PocketLockKeyController {
     private int mVolUpClickCount = 0;
     private long mLastVolUpClickElapsedMs = 0L;
 
+    /** Volume- is down and may become a long press: a first click, not the end of a double-click. */
+    private boolean mVolDownMayHold = false;
     private int mVolDownClickCount = 0;
     private long mLastVolDownClickElapsedMs = 0L;
 
     private int mUnlockClicks = 0;
     private long mLastUnlockPressUptimeMs = 0L;
 
+    private final Runnable mVolDownHeldRunnable = this::onVolumeDownHeld;
     private final Runnable mUnlockTimeoutRunnable = this::onUnlockTimeout;
     private final Runnable mVolUpLongPressRunnable = new Runnable() {
         @Override
@@ -90,7 +98,7 @@ public class PocketLockKeyController {
 
     public synchronized void onVolumeUpEvent(boolean isDown, int repeatCount) {
         resetUnlockStreak("Volume+", true);
-        mVolDownClickCount = 0;
+        cancelVolumeDown();
 
         if (isDown) {
             if (repeatCount > 0 || mVolUpPressed) {
@@ -153,11 +161,37 @@ public class PocketLockKeyController {
         } else {
             mVolDownClickCount = 1;
             mLastVolDownClickElapsedMs = now;
+            mVolDownMayHold = true;
+            mHandler.removeCallbacks(mVolDownHeldRunnable);
+            mHandler.postDelayed(mVolDownHeldRunnable, VOL_DOWN_LONG_PRESS_MS);
         }
     }
 
     public synchronized void onVolumeDownRelease() {
         mInitialVolDownReleaseSeen = true;
+        endVolumeDownHold();
+    }
+
+    /** Runs when Volume- was not released in time. */
+    @VisibleForTesting
+    synchronized void onVolumeDownHeld() {
+        if (!mVolDownMayHold) {
+            return;
+        }
+        cancelVolumeDown();
+        Log.i(TAG, "Volume- long-press -> replay");
+        mCallback.onReplay();
+    }
+
+    private void endVolumeDownHold() {
+        mVolDownMayHold = false;
+        mHandler.removeCallbacks(mVolDownHeldRunnable);
+    }
+
+    /** Neither a double-click nor a long press can follow from the presses so far. */
+    private void cancelVolumeDown() {
+        endVolumeDownHold();
+        mVolDownClickCount = 0;
     }
 
     /**
@@ -172,7 +206,7 @@ public class PocketLockKeyController {
             return;
         }
         mVolUpClickCount = 0;
-        mVolDownClickCount = 0;
+        cancelVolumeDown();
 
         // Negative when the log and the key events deliver out of order.
         long gap = pressUptimeMs - mLastUnlockPressUptimeMs;
@@ -208,7 +242,7 @@ public class PocketLockKeyController {
         // Silent for the PTT: its own tone follows.
         resetUnlockStreak("keyCode=" + keyCode, keyCode != KeyEvent.KEYCODE_F1 && keyCode != KeyEvent.KEYCODE_F2);
         mVolUpClickCount = 0;
-        mVolDownClickCount = 0;
+        cancelVolumeDown();
     }
 
     /** Runs once no press can continue the count any more. */
@@ -222,7 +256,7 @@ public class PocketLockKeyController {
         mVolUpPressed = false;
         mVolUpLongPressFired = false;
         mVolUpClickCount = 0;
-        mVolDownClickCount = 0;
+        cancelVolumeDown();
         mUnlockClicks = 0;
     }
 
