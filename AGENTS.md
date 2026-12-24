@@ -58,6 +58,8 @@ gh run download "$RUN_ID" --name rustptt-release-apk --dir /tmp/mumla-apk
 
 Staging vs production OTA: every push to `master` pushes the APK only to the staging servers (`OTA_TARGETS` secret). Production targets live in the separate `OTA_PROD_TARGETS` secret and are only reached by the manual `.github/workflows/promote-ota.yml` ("Promote OTA to production", `workflow_dispatch`). Leave `run_id` empty to promote the latest successful master build, or pass a specific build-apk run id (must be a successful `push` run on `master`). Artifacts expire after 30 days; rebuild for older versions. Non-PR builds fail without `DEBUG_KEYSTORE_BASE64`.
 
+Server version (separate from the APK): the owner updates it on the NAS with `docker compose run --rm rustptt-guard upgrade <site> [version]`, and undoes it with `rollback <site>`. It needs a published `server-v*` release. Agents never run it: hand the owner the command. If the new server needs a newer App, update the radios first. Details: `server/rustptt-server/deploy/guard/README.md` (4.5).
+
 ### 4. Install onto the Walkie-Talkie & Verify
 1. Install over the existing app (preserving user data and server config):
    ```bash

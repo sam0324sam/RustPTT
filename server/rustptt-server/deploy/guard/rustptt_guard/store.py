@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import time
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
 log = logging.getLogger("rustptt_guard")
@@ -26,6 +26,19 @@ class SiteState:
     create_nonce: str = ""  # identifies one rebuild attempt: the ClientToken of CreateInstance derives from it
     rebuild_started: float = 0.0  # when the guard began rebuilding a lost instance (for the elapsed time in the notice)
     image_id: str = ""  # the system image resolved once from image_name_pattern; every later create reuses it
+    server_version: str = ""  # set by `upgrade` / `rollback`: installed instead of the config's, see versioned()
+    conf_version: str = ""  # what the config said at that moment
+    previous_version: str = ""  # what `rollback` goes back to
+
+
+def upgraded(cfg, st: SiteState) -> bool:
+    """Whether the version `upgrade` or `rollback` recorded still counts: until server_version in the config is edited."""
+    return bool(st.server_version) and st.conf_version == cfg.server_version
+
+
+def versioned(cfg, st: SiteState):
+    """`cfg` with the server version to install (the config is mounted read-only, so an upgrade is kept in the state)."""
+    return replace(cfg, server_version=st.server_version) if upgraded(cfg, st) else cfg
 
 
 def load(data_dir, name) -> SiteState:

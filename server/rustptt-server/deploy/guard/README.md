@@ -99,8 +99,8 @@ OSS 沒開通或拿不到時同樣退回 ssh 續傳。
 **不用快取的站點（香港）。** 快取只是為了繞過到大陸的慢線路。香港機器從 NAS 直連就很快，
 站點設定寫 `cache = off`：不建儲存桶、不收 OSS 費用，安裝包和 APK 都直接從 NAS 用 ssh 傳過去。
 
-舊檔不會累積：每次部署、重建或送出新 APK 之後，儲存桶只留「設定的伺服器版本」和「目前的 APK」兩個檔案，其餘刪掉；
-NAS 的 `data/<站點>/bundles/` 只留設定的版本；機器上的 `~/rustptt-guard-cache/` 裝完就清掉 APK、只留目前的安裝包。
+舊檔不會累積：每次部署、重建或送出新 APK 之後，儲存桶只留「目前的伺服器版本」和「目前的 APK」兩個檔案，其餘刪掉；
+NAS 的 `data/<站點>/bundles/` 只留最近裝的版本；機器上的 `~/rustptt-guard-cache/` 裝完就清掉 APK，只留目前的安裝包（`upgrade` 之後多留上一版，退版時不用重傳）。
 
 **APK 跟著家裡的伺服器走（`ota_source`）。** CI 推 APK 到大陸機器一樣要跨境（7 MB 約 7 分鐘），所以讓 CI 只推家裡的伺服器，
 大陸站點設定：
@@ -149,7 +149,9 @@ docker compose run --rm rustptt-guard up japan       # 第一次建置：開機�
 docker compose up -d                                 # 開始看守（每 30 秒一輪）
 docker compose logs -f                               # 看日誌
 docker compose run --rm rustptt-guard status         # 每個站點一行狀態
-docker compose run --rm rustptt-guard redeploy japan # 把 server_version 指定的版本裝到現有機器上
+docker compose run --rm rustptt-guard upgrade japan 0.1.9  # 更新伺服器到指定版本；不寫版本就用最新的正式版
+docker compose run --rm rustptt-guard rollback japan # 退回上一次更新之前的版本
+docker compose run --rm rustptt-guard redeploy japan # 把目前的版本重新裝一次（會重啟伺服器）
 docker compose run --rm rustptt-guard pause japan   # 暫停：看守不再對該站點動作
 docker compose run --rm rustptt-guard resume japan  # 恢復看守
 ```
@@ -157,17 +159,46 @@ docker compose run --rm rustptt-guard resume japan  # 恢復看守
 注意：
 
 - `watch` 只負責「重建」；必須先成功 `up` 過一次（記錄了已部署的實例），否則回報 `not-set-up` 而不動作。
-- 改 `server_version` 只影響下一次重建，不會重啟或更換運作中的伺服器；要立刻換版請用 `redeploy`。伺服器 0.1.9 起不接受沒送裝置識別碼的舊 App。
+- 換伺服器版本用 `upgrade`，不必改設定檔，見〈[更新伺服器](#45-更新伺服器)〉。伺服器 0.1.9 起不接受沒送裝置識別碼的舊 App。
 - 站點所用雲端的金鑰沒有設定時，該站點的指令會以 1 結束（`status` 會把它列為設定錯誤）。
 - `up` 缺少 `data/japan/state-seed.json` 會直接停下來；站點已 `pause` 時 `up` 也會拒絕執行（先 `resume`）。
 - 對已在運作的站點再跑一次 `up`，會重新匯入身分種子並重啟伺服器：之後新增的頻道、註冊會遺失。
-- `up`、`redeploy` 與看守不會同時處理同一個站點：看守正在處理時，指令會等它這一輪結束（最多 10 分鐘，逾時以 1 結束）。
-  看守剛建好新實例、還沒部署完時，`redeploy` 會拒絕執行，等看守部署完再試。
+- `up`、`upgrade`、`rollback`、`redeploy` 與看守不會同時處理同一個站點：看守正在處理時，指令會等它這一輪結束（最多 10 分鐘，逾時以 1 結束）。
+  看守剛建好新實例、還沒部署完時，`upgrade`、`rollback`、`redeploy` 會拒絕執行，等看守部署完再試。
 - 第一次 `up` 會把當時符合 `image_name_pattern` 的映像記在 `data/japan/state.json`，之後每次重建都用同一個映像
   （該映像下架時才重新查一次）。
 - 容器有 healthcheck：`data/heartbeat` 3 分鐘內沒更新就是 unhealthy（啟動後 5 分鐘內不算，因為第一輪可能卡在長時間部署）。單輪超過 3 分鐘（重建或 `redeploy`）也可能短暫顯示 unhealthy，不影響運作，也不會觸發重啟。
 - 雲端 API 暫時出錯、被限流時，那一輪不做任何動作（只有「明確回報沒有實例」才算實例不見）。
 - OTA 的 APK 會自動備份：伺服器正常時，看守每 10 分鐘看一次 VPS 上的 `latest.json`，版本變了就把 APK 存到 `data/japan/ota/`（核對 sha256）。重建或 `up` 裝完伺服器後，若 VPS 上還沒有 APK，就把這份放回去，通知會寫「APK 已補回 …」。已經有 APK 的伺服器（例如 CI 剛推過）不會被覆蓋。
+
+## 4.5 更新伺服器
+
+```sh
+docker compose run --rm rustptt-guard upgrade japan 0.1.9   # 更新
+docker compose run --rm rustptt-guard rollback japan        # 不滿意就退回
+```
+
+`upgrade` 依序：查出機器上實際在跑的版本 → 下載並核對安裝包 → 傳到機器 → 換版重啟 → 確認跑的是新版，而且從 NAS 收得到回應。
+開始、完成、失敗都發 Telegram；失敗時指令以 1 結束。頻道、註冊與設定都保留。
+
+**會中斷多久**（在本機模擬機上量的，沒有對講機連線；真實主機要再加上對講機重連的時間）：
+
+| 情況 | 伺服器沒有回應的時間 |
+|---|---|
+| 下載、傳安裝包 | 不中斷，照常通話（香港幾秒；沒有快取的大陸線路可能十幾分鐘） |
+| 換版成功、退版 | 約 1 秒，對講機接著自己連回來，整體抓幾秒到十幾秒 |
+| 新版起不來 | 約 25 秒，機器上的 `install.sh` 等 20 秒後自己換回舊版 |
+| 新版起得來，但從外面連不到 | 約 1 分鐘，guard 確認後把舊版裝回去 |
+
+- 失敗的通知會寫清楚現在是哪種情況：「伺服器沒有更動」、「已退回 0.1.8」，或「需要人工處理」。
+- 安裝途中 ssh 斷線不要緊：guard 會等機器上的安裝跑完，再看實際跑的版本來判斷。指令本身被中斷時，再下一次同樣的指令即可。
+- 更新後的版本記在 `data/japan/state.json`，之後主機被回收重建也裝這個版本，`sites/japan.conf` 不用改。
+  之後若又手動改了設定檔的 `server_version`，就以設定檔為準，下一次重建或 `redeploy` 時生效；這時 `rollback` 會拒絕，請改用 `upgrade japan <版本>`。
+- `status` 會顯示目前的版本（`version=`）和可以退回的版本（`rollback=`）。`rollback` 再下一次就換回來。
+- `rollback` 會重裝上一版，所以機器在更新之後重建過也能退；它需要連得到 GitHub。連不到時，可以 ssh 到機器上用
+  `install.sh --rollback`（見 [`deploy/vps`](../vps/README.md)），但 guard 不會知道，之後重建仍裝原本記錄的版本。
+- **第一次使用前，看守容器也要換成有這個指令的新映像**：`docker compose pull && docker compose up -d`。
+  舊的看守不認得新欄位，會在下一輪把版本記錄蓋掉。
 
 ## 5. 旅程結束：先 `pause` 再釋放資源
 
