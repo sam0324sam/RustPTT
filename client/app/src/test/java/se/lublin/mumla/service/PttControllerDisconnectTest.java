@@ -4,6 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.os.Handler;
+
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -216,6 +218,44 @@ public class PttControllerDisconnectTest {
         assertEquals(1, service.reconnectRequests);
     }
 
+    /** Starting the mic cuts the speaker: while somebody is heard, it waits for the server's yes. */
+    @Test
+    public void aPressWhileSomebodyTalksArmsTheMicOnlyOnceGranted() {
+        ptt.mPttHandler = new Handler(); // a stub: runs nothing, but lets a press start
+        service.mActiveRemoteSpeakers.onTalkState(9, true, true);
+        ptt.onTalkKeyDown();
+        assertEquals(0, service.arms);
+        answer(Mumble.RustpttFloor.Kind.DENIED, 1);
+        assertEquals(0, service.arms);
+        assertEquals(List.of(RxEngineNative.RX_LOCAL_TONE_BUSY), service.tones);
+        ptt.onTalkKeyUp();
+
+        ptt.onTalkKeyDown(); // the other one just finished: GRANTED
+        answer(Mumble.RustpttFloor.Kind.GRANTED, 2);
+        assertEquals(1, service.arms);
+        assertTrue(ptt.mFloorPress.permitPlayed());
+        ptt.onTalkKeyUp();
+
+        ptt.onTalkKeyDown(); // released before the answer
+        ptt.onTalkKeyUp();
+        answer(Mumble.RustpttFloor.Kind.GRANTED, 3);
+        assertEquals(1, service.arms);
+    }
+
+    @Test
+    public void aPressInSilenceArmsTheMicAtOnce() {
+        ptt.mPttHandler = new Handler();
+        ptt.onTalkKeyDown();
+        assertEquals(1, service.arms);
+        answer(Mumble.RustpttFloor.Kind.GRANTED, 1);
+        assertEquals(1, service.arms);
+        assertTrue(ptt.mFloorPress.permitPlayed());
+    }
+
+    private void answer(Mumble.RustpttFloor.Kind kind, int requestId) {
+        ptt.onFloorMessage(Mumble.RustpttFloor.newBuilder().setKind(kind).setRequestId(requestId).build());
+    }
+
     /** Pressed and released, not answered yet. */
     private FloorPress tap() {
         FloorPress press = new FloorPress(1, 0L, ptt.mFloorActions);
@@ -239,6 +279,7 @@ public class PttControllerDisconnectTest {
         boolean synced = true;
         boolean talking;
         boolean remoteFloorTaken;
+        int arms;
 
         FakeService() {
             mPttSoundManager = new PttSoundManager(this::playNativePttTone);
@@ -261,6 +302,7 @@ public class PttControllerDisconnectTest {
         @Override public IHumlaSession HumlaSession() { return this; }
         @Override public boolean isSynchronized() { return synced; }
         @Override public boolean isConnectionEstablished() { return synced; }
+        @Override public int armPttCapture(long pressNanos) { arms++; return 0; }
         @Override public void disarmPttCapture() { }
         @Override public void dropQueuedVoice() { }
         @Override public boolean sendRustpttFloor(Mumble.RustpttFloor msg) { return synced; }
