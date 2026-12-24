@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Process;
+import android.os.SystemClock;
 import android.util.Log;
 import android.widget.Toast;
 
@@ -13,6 +14,7 @@ import androidx.annotation.NonNull;
 import androidx.core.content.FileProvider;
 
 import java.io.File;
+import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -21,6 +23,7 @@ import java.util.concurrent.Executors;
 
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.mumla.BuildConfig;
+import se.lublin.mumla.service.PocketLockState;
 import se.lublin.mumla.update.OtaClient;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
@@ -29,7 +32,8 @@ import se.lublin.mumla.util.AppExecutors;
 
 /**
  * Checks for and downloads APK updates over the Mumble connection ({@link OtaClient}), then
- * launches the standard Android package installer. Only the user starts a check, from settings.
+ * installs them ({@link SelfInstaller}), falling back to the standard Android package installer.
+ * Only the user starts a check, from settings.
  *
  * <p>All OTA work (the client's state, file writes, hashing and cleanup) runs on one serial
  * background thread; UI listeners are called on the main thread.
@@ -40,13 +44,18 @@ public final class AppUpdaterManager {
     private static final String EXTRA_ORIGINATING_UID = "android.intent.extra.ORIGINATING_UID";
     private static final long PROGRESS_NOTIFY_INTERVAL_MS = 350L;
     private static final long STALE_UPDATE_FILE_MS = 24 * 3600 * 1000L;
+    private static final long INSTALL_POLL_MS = 1_000L;
+    /** No answer from the system by then: open its installer. Installing took about 5 s on a G393. */
+    private static final long INSTALL_TIMEOUT_MS = 120_000L;
     private static final long STALE_PART_FILE_MS = 7 * 24 * 3600 * 1000L;
 
     public enum State {
         IDLE,
         CHECKING,
         DOWNLOADING,
-        VERIFYING
+        VERIFYING,
+        /** Waiting for a quiet moment, or being installed. */
+        INSTALLING
     }
 
     public interface UpdateListener {
@@ -75,6 +84,7 @@ public final class AppUpdaterManager {
     private static volatile Context sAppContext;
     private static volatile String sDownloadName = "";
     private static long sLastProgressMs;
+    private static final SelfInstaller.Settled sSettled = new SelfInstaller.Settled();
 
     private AppUpdaterManager() {
     }
@@ -134,7 +144,7 @@ public final class AppUpdaterManager {
     /** Asks the server what it offers. The caller has checked that the service is in a channel. */
     public static void checkForUpdate(@NonNull Context context) {
         final Context appCtx = context.getApplicationContext();
-        if (sState == State.VERIFYING) {
+        if (sState == State.VERIFYING || sState == State.INSTALLING) {
             showSingleToast(appCtx, sCurrentStatus.isEmpty()
                             ? appCtx.getString(R.string.update_verifying) : sCurrentStatus,
                     Toast.LENGTH_SHORT);
@@ -149,8 +159,11 @@ public final class AppUpdaterManager {
         OTA_EXECUTOR.execute(() -> client(appCtx).check());
     }
 
-    /** Downloads (or resumes) the offered version, then opens the installer. */
+    /** Downloads (or resumes) the offered version, then installs it. */
     public static void download(@NonNull Context context, @NonNull OtaClient.Info info) {
+        if (sState == State.INSTALLING) {
+            return;
+        }
         final Context appCtx = context.getApplicationContext();
         sDownloadName = info.versionName();
         updateState(State.DOWNLOADING, formatDownloadProgress(appCtx, info.versionName(), 0, info.size()));
@@ -199,6 +212,20 @@ public final class AppUpdaterManager {
     }
 
     private static volatile OtaSender sSender;
+
+    /** What the connected service knows about the channel; installed next to {@link OtaSender}. */
+    public interface VoiceActivity {
+        boolean isSelfTalking();
+
+        boolean isSomebodyTalking();
+    }
+
+    private static volatile VoiceActivity sVoice;
+
+    /** Null when disconnected: then nobody is talking. */
+    public static void setVoiceActivity(@Nullable VoiceActivity voice) {
+        sVoice = voice;
+    }
 
     /** The service sets this on connect and clears it (null) on disconnect, like MapState.setSender. */
     public static void setSender(@Nullable OtaSender sender) {
@@ -250,10 +277,25 @@ public final class AppUpdaterManager {
         }
 
         @Override
-        public void onReady(File apk) {
+        public void onReady(File apk, String sha256) {
             Log.i(TAG, "Update verified: " + apk.getName());
-            updateState(State.IDLE, "");
-            AppExecutors.mainHandler().post(() -> launchInstaller(sAppContext, apk));
+            switch (SelfInstaller.checkArchive(sAppContext, apk, BuildConfig.VERSION_CODE)) {
+                case OK:
+                    updateState(State.INSTALLING, sAppContext.getString(R.string.update_waiting));
+                    AppExecutors.mainHandler().post(() -> installWhenQuiet(
+                            new InstallGate(SystemClock.elapsedRealtime()), apk, sha256));
+                    break;
+                case REFUSED:
+                    Log.w(TAG, "The APK is not a newer version of this app");
+                    updateState(State.IDLE, "");
+                    toast(sAppContext.getString(R.string.update_failed_refused));
+                    break;
+                default:
+                    Log.w(TAG, "Cannot read the APK, leaving it to the system installer");
+                    updateState(State.IDLE, "");
+                    AppExecutors.mainHandler().post(() -> launchInstaller(sAppContext, apk));
+                    break;
+            }
         }
 
         @Override
@@ -302,6 +344,57 @@ public final class AppUpdaterManager {
                     label, percent, downloadedMb, totalMb);
         }
         return String.format(Locale.US, "%s %.1f MB…", label, downloadedMb);
+    }
+
+    /** Main thread only. */
+    private static void installWhenQuiet(@NonNull InstallGate gate, @NonNull File apk,
+                                         @NonNull String sha256) {
+        VoiceActivity voice = sVoice;
+        boolean selfBusy = PocketLockState.isLocked() || (voice != null && voice.isSelfTalking());
+        boolean remoteBusy = voice != null && voice.isSomebodyTalking();
+        if (!gate.mayStart(SystemClock.elapsedRealtime(), selfBusy, remoteBusy)) {
+            AppExecutors.mainHandler().postDelayed(
+                    () -> installWhenQuiet(gate, apk, sha256), INSTALL_POLL_MS);
+            return;
+        }
+        String installing = sAppContext.getString(R.string.update_installing);
+        updateState(State.INSTALLING, installing);
+        showSingleToast(sAppContext, installing, Toast.LENGTH_LONG);
+        OTA_EXECUTOR.execute(() -> selfInstall(apk, sha256));
+    }
+
+    /** Called on OTA_EXECUTOR. */
+    private static void selfInstall(@NonNull File apk, @NonNull String sha256) {
+        final Context context = sAppContext;
+        try {
+            int sessionId = SelfInstaller.install(context, apk, sha256);
+            AppExecutors.mainHandler().postDelayed(
+                    () -> onSelfInstallFailed(context, sessionId, apk), INSTALL_TIMEOUT_MS);
+        } catch (SelfInstaller.HashMismatchException e) {
+            Log.w(TAG, "The APK changed after it was verified", e);
+            //noinspection ResultOfMethodCallIgnored
+            apk.delete();
+            updateState(State.IDLE, "");
+            toast(context.getString(R.string.update_failed_bad_sha));
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Cannot install by ourselves, opening the system installer", e);
+            updateState(State.IDLE, "");
+            AppExecutors.mainHandler().post(() -> launchInstaller(context, apk));
+        }
+    }
+
+    /**
+     * The system wants the user to confirm, refused, or did not answer: its own installer takes over,
+     * as it did before the app installed updates itself. Main thread only.
+     */
+    static void onSelfInstallFailed(@NonNull Context context, int sessionId, @NonNull File apk) {
+        if (!sSettled.settle(sessionId)) {
+            return;
+        }
+        Log.w(TAG, "Session " + sessionId + " did not install, opening the system installer");
+        SelfInstaller.abandon(context, sessionId);
+        updateState(State.IDLE, "");
+        launchInstaller(context, apk);
     }
 
     private static void launchInstaller(@NonNull Context context, @NonNull File apkFile) {
