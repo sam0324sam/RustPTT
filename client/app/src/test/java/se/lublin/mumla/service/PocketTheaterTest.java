@@ -12,6 +12,7 @@ public class PocketTheaterTest {
     private boolean allowed = true;
     private boolean writable = true;
     private int checks;
+    private int screenOffs;
 
     private final PocketTheater t = new PocketTheater(new PocketTheater.Host() {
         @Override public boolean isAllowed() { return allowed; }
@@ -20,6 +21,7 @@ public class PocketTheaterTest {
             return setting == on;
         }
         @Override public void checkReader() { checks++; }
+        @Override public void turnScreenOff() { screenOffs++; }
     });
 
     private void lockAndAnswer() {
@@ -107,5 +109,69 @@ public class PocketTheaterTest {
         writable = false;
         lockAndAnswer();
         assertFalse(t.isOn());
+    }
+
+    /** What the power key does: the system lights the screen and clears the setting. */
+    private void powerKey() {
+        setting = false;
+        t.onScreenOn();
+    }
+
+    @Test
+    public void thePowerKeyDoesNotKeepTheLockedScreenLit() {
+        lockAndAnswer();
+        assertEquals("locking itself leaves the screen alone", 0, screenOffs);
+        powerKey();
+        assertEquals("not before the key reader answered", 0, screenOffs);
+        t.onReaderAnswered();
+        assertEquals(1, screenOffs);
+        assertTrue(setting);
+        t.onScreenOff();
+        t.onReaderAnswered();
+        assertEquals("once for each time it lit up", 1, screenOffs);
+        powerKey();
+        t.onReaderAnswered();
+        assertEquals("every time", 2, screenOffs);
+    }
+
+    @Test
+    public void withoutTheKeyReaderThePowerKeyIsTheWayOut() {
+        lockAndAnswer();
+        powerKey();
+        t.onReaderSilent();
+        assertFalse(setting);
+        t.onReaderAnswered();
+        assertEquals("it works again, but the screen is in use", 0, screenOffs);
+
+        powerKey();
+        t.onReaderLost();
+        t.onReaderAnswered();
+        assertEquals(0, screenOffs);
+    }
+
+    @Test
+    public void theScreenStaysLitWhenNotLockedOrNotAllowed() {
+        t.onScreenOn();
+        t.onReaderAnswered();
+        lockAndAnswer();
+        powerKey();
+        t.onUnlocked();
+        t.onReaderAnswered();
+        assertEquals("unlocked", 0, screenOffs);
+
+        allowed = false;
+        t.onLocked();
+        t.onScreenOn();
+        t.onReaderAnswered();
+        assertEquals("the keys light the screen on this device", 0, screenOffs);
+    }
+
+    @Test
+    public void theScreenStaysLitWhenTheSettingDoesNotStick() {
+        lockAndAnswer();
+        powerKey();
+        writable = false;
+        t.onReaderAnswered();
+        assertEquals(0, screenOffs);
     }
 }

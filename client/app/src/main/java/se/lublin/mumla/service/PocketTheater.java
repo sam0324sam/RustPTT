@@ -17,11 +17,15 @@ final class PocketTheater {
 
         /** Tests the key log; answered by {@link #onReaderAnswered} or {@link #onReaderSilent}. */
         void checkReader();
+
+        void turnScreenOff();
     }
 
     private final Host mHost;
     private boolean mLocked;
     private boolean mChecking;
+    /** The screen lit up under the lock and is to go off. */
+    private boolean mLitUp;
     private volatile boolean mOn;
 
     PocketTheater(Host host) {
@@ -36,7 +40,17 @@ final class PocketTheater {
     void onUnlocked() {
         mLocked = false;
         mChecking = false;
+        mLitUp = false;
         turnOff();
+    }
+
+    /**
+     * The power key, or the charger, lights the locked screen: turn it off again. But only once the
+     * key reader has answered; without it the lit screen is the way out.
+     */
+    void onScreenOn() {
+        mLitUp = mLocked;
+        check();
     }
 
     /** The power key lights the screen and clears the setting: set it again when it goes dark. */
@@ -55,19 +69,24 @@ final class PocketTheater {
             mOn = mHost.write(true);
             if (!mOn) {
                 mHost.write(false);
+            } else if (mLitUp) {
+                mHost.turnScreenOff();
             }
         }
+        mLitUp = false;
     }
 
     /** No answer in time. */
     void onReaderSilent() {
         if (mChecking) {
+            mLitUp = false;
             mChecking = false;
             turnOff();
         }
     }
 
     void onReaderLost() {
+        mLitUp = false;
         turnOff();
     }
 

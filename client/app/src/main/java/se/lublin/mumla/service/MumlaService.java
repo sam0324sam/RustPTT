@@ -196,6 +196,11 @@ public class MumlaService extends HumlaService implements
             mUiHandler.postDelayed(mReaderSilent, READER_CHECK_MS);
             mHardwareKeyBridge.checkReader();
         }
+
+        @Override
+        public void turnScreenOff() {
+            ScreenOff.now(MumlaService.this);
+        }
     });
     private final Runnable mReaderSilent = mTheater::onReaderSilent;
 
@@ -1278,8 +1283,11 @@ public class MumlaService extends HumlaService implements
             public void onReceive(Context context, Intent intent) {
                 if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
                     mTheater.onScreenOff();
-                } else if (mIdlePocketLock != null) {
-                    mIdlePocketLock.onScreenOn();
+                } else {
+                    mTheater.onScreenOn();
+                    if (mIdlePocketLock != null) {
+                        mIdlePocketLock.onScreenOn();
+                    }
                 }
             }
         };
