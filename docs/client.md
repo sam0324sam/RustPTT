@@ -47,7 +47,7 @@
   * **閒置自動上鎖（對講機）**：在頻道裡 3 分鐘沒有按鍵或觸控就自動上鎖；手機版上鎖時不接受 PTT。
   * 進入鎖定後攔截正面按鍵（OK、返回、方向鍵、選單鍵）與誤觸，10 秒沒有操作就熄屏。
   * **上鎖後按鍵不亮屏（每台要授權一次）**：`adb shell pm grant se.lublin.mumla android.permission.WRITE_SECURE_SETTINGS`。授權後，上鎖期間 App 會開啟系統的 `theater_mode_on`，按鍵只在暗處作用，解鎖才亮屏；沒授權的機器按鍵會亮屏，10 秒後熄滅。移除 App 再重裝要重新授權。
-  * **畫面全黑時的退路**：按電源鍵會亮屏並由系統解除設定；重開機或重新啟動 App 也會解除。這款韌體不能用 `adb shell settings put` 解除，接電腦時改用 `adb shell am start -n se.lublin.mumla/.app.MumlaActivity`。
+  * **畫面全黑時的退路**：按電源鍵會亮屏並由系統解除設定；重開機或重新啟動 App 也會解除。這款韌體不能用 `adb shell settings put` 解除，接電腦時先 `adb shell am force-stop se.lublin.mumla`，再 `adb shell am start -n se.lublin.mumla/.app.MumlaActivity`。
   * **解鎖連按有聲音**：第 2 下起每下一聲短音，中斷時一聲低音，成功時是解鎖音。
   * **解鎖方式**：連續乾淨點擊 **方向鍵下 5 次** 即刻解鎖並播放確認音（以按下的時間計算，使用單調時鐘 `uptimeMillis`，不受牆鐘漂移與處理延遲影響）；按到其他鍵會重新計數。
 * **盲操 16kHz 記憶體語音助理（`VoiceAnnouncementPlayer`）**：
