@@ -386,6 +386,12 @@ pub struct DenoiseCounts {
     pub passthrough: u64,
     /// Packets dropped because a shard queue was overloaded.
     pub overload_dropped: u64,
+    /// Lost upload packets rebuilt from the backup copy in the next packet.
+    pub filled_fec: u64,
+    /// Lost upload packets rebuilt by Opus concealment.
+    pub filled_plc: u64,
+    /// Lost upload packets left missing (gap too long to fill).
+    pub gap_blank: u64,
 }
 
 /// Counters of disconnected clients and what the last `status:` line already reported, so the
@@ -723,7 +729,7 @@ impl Server {
         let udp = rows.iter().filter(|r| r.udp).count();
         let dropped: u64 = rows.iter().map(|r| r.dropped).sum::<u64>() + retired_drops;
         let mut lines = vec![format!(
-            "status: users={} udp={} tcp={} voice_dropped={} resyncs={} path_switches={} denoise_processed={} denoise_bypassed={} denoise_overload_dropped={}",
+            "status: users={} udp={} tcp={} voice_dropped={} resyncs={} path_switches={} denoise_processed={} denoise_bypassed={} denoise_overload_dropped={} denoise_filled_fec={} denoise_filled_plc={} denoise_gap_blank={}",
             rows.len(),
             udp,
             rows.len() - udp,
@@ -732,7 +738,10 @@ impl Server {
             path_switches,
             d.processed,
             d.bypassed,
-            d.overload_dropped
+            d.overload_dropped,
+            d.filled_fec,
+            d.filled_plc,
+            d.gap_blank
         )];
         lines.extend(
             rows.iter()

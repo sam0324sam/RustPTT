@@ -4,6 +4,10 @@
 //! see [`dpdfnet`]) -> leveler -> encode_float -> Opus (wideband). Opus decodes any stream at any
 //! rate, so clients keep sending and receiving their usual 48 kHz Opus.
 //!
+//! Upload gaps of up to 60 ms are filled before the packet that follows them ([`Speaker::fill_gap`]):
+//! from the backup copy (in-band FEC) inside that packet when it has one, otherwise by Opus
+//! concealment. Rebuilt audio takes the same path as received audio.
+//!
 //! Real-time guard: if a speaker's worker accumulates more than `PROCESSING_DEBT_BYPASS_US` of
 //! processing debt (processing time beyond the audio duration, i.e. CPU starved), DPDFNet is
 //! skipped for the rest of that utterance (still decoded/re-encoded through the same Opus
@@ -43,6 +47,15 @@ const RESULT_PASSTHROUGH: isize = -1;
 /// utterance to DPDFNet-less decode/encode. Network jitter cannot contribute to this debt.
 const PROCESSING_DEBT_BYPASS_US: u64 = 100_000;
 const FRAME_MS: u64 = 10;
+/// Longest upload gap that is filled, in 10 ms frames; longer concealment sounds robotic.
+const FILL_MAX_FRAMES: u64 = 6;
+/// A packet this close below the final one (in 10 ms frames) and this soon after it is that
+/// utterance's own, late; it must not start a new one.
+const LATE_AFTER_END_FRAMES: u64 = 12;
+const LATE_AFTER_END: Duration = Duration::from_millis(500);
+/// Longest time since the previous packet for which a gap is still filled. A lost final packet
+/// followed by the next press also looks like a small gap; the pause tells them apart.
+const FILL_MAX_PAUSE: Duration = Duration::from_millis(200);
 
 #[repr(C)]
 struct OpusDecoderRaw {
@@ -71,6 +84,15 @@ extern "C" {
         decode_fec: c_int,
     ) -> c_int;
 
+    fn opus_packet_parse(
+        data: *const u8,
+        len: c_int,
+        out_toc: *mut u8,
+        frames: *mut *const u8,
+        size: *mut i16,
+        payload_offset: *mut c_int,
+    ) -> c_int;
+
     fn opus_encoder_create(
         fs: c_int,
         channels: c_int,
@@ -86,6 +108,39 @@ extern "C" {
         max_data_bytes: c_int,
     ) -> c_int;
     fn opus_encoder_ctl(st: *mut OpusEncoderRaw, request: c_int, ...) -> c_int;
+}
+
+/// True if the packet carries a backup copy (in-band FEC, "LBRR") of the audio just before it.
+/// `opus_packet_has_lbrr` does this, but only newer libopus versions have it.
+fn has_backup(opus: &[u8]) -> bool {
+    const MAX_FRAMES: usize = 48;
+    let mut toc = 0u8;
+    let mut frames = [std::ptr::null::<u8>(); MAX_FRAMES];
+    let mut sizes = [0i16; MAX_FRAMES];
+    // SAFETY: the pointers and length describe `opus`; the output arrays have the 48 entries
+    // the API requires, and a null payload offset is allowed.
+    let count = unsafe {
+        opus_packet_parse(
+            opus.as_ptr(),
+            opus.len() as c_int,
+            &mut toc,
+            frames.as_mut_ptr(),
+            sizes.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    };
+    let celt_only = toc & 0x80 != 0;
+    if count <= 0 || celt_only || sizes[0] <= 0 {
+        return false;
+    }
+    // The first byte starts with one voice-activity bit per 20 ms, then the backup flag.
+    let silk_frames = match toc >> 3 {
+        config @ 0..=11 => (config & 3).max(1),
+        _ => 1, // hybrid: 10 or 20 ms
+    };
+    // SAFETY: opus_packet_parse returned at least one frame of sizes[0] > 0 bytes inside `opus`.
+    let first = unsafe { *frames[0] };
+    (first >> (7 - silk_frames)) & 1 == 1
 }
 
 /// Settings, read from `RUSTPTT_DENOISE_*` environment variables.
@@ -169,6 +224,10 @@ struct SpeakerDenoiseState {
     leveler: PostDenoiseLeveler,
     last_frame_number: Option<u64>,
     last_packet_at: Option<Instant>,
+    /// Length of the last decoded packet in 10 ms frames; 0 before the first.
+    last_packet_frames: u64,
+    /// Number and time of the previous utterance's final packet.
+    ended: Option<(u64, Instant)>,
     /// Earliest-seen real-time schedule anchor for this utterance: (time of frame `.1`, frame).
     /// Diagnostics only: it includes network jitter, so it must not drive the bypass decision.
     schedule_anchor: Option<(Instant, u64)>,
@@ -245,6 +304,8 @@ impl SpeakerDenoiseState {
             leveler: PostDenoiseLeveler::new(),
             last_frame_number: None,
             last_packet_at: None,
+            last_packet_frames: 0,
+            ended: None,
             schedule_anchor: None,
             debt_us: 0,
             bypass: false,
@@ -274,6 +335,8 @@ impl SpeakerDenoiseState {
         self.leveler.reset();
         self.last_frame_number = None;
         self.last_packet_at = None;
+        self.last_packet_frames = 0;
+        self.ended = None;
         self.schedule_anchor = None;
         self.debt_us = 0;
         self.bypass = false;
@@ -293,6 +356,13 @@ impl SpeakerDenoiseState {
         }
         if let Some(prev) = self.last_frame_number {
             if frame_number <= prev && prev.saturating_sub(frame_number) < DUPLICATE_SEQ_WINDOW {
+                return true;
+            }
+        } else if let Some((end, at)) = self.ended {
+            if frame_number <= end
+                && end - frame_number <= LATE_AFTER_END_FRAMES
+                && now.duration_since(at) < LATE_AFTER_END
+            {
                 return true;
             }
         }
@@ -323,25 +393,12 @@ impl SpeakerDenoiseState {
         let started = Instant::now();
         let lag_ms = self.schedule_lag(frame_number, started).as_millis() as u64;
         self.stats.arrival_lag_max_ms = self.stats.arrival_lag_max_ms.max(lag_ms);
-        let result = self.decode_enhance_encode(in_opus, out_opus);
+        let result = self
+            .decode(Some(in_opus), MAX_FRAME_SAMPLES, false)
+            .and_then(|n_samples| Ok((self.enhance_encode(n_samples, out_opus)?, n_samples)));
         if let Ok((_, n_samples)) = result {
-            let proc_us = started.elapsed().as_micros() as u64;
-            let audio_us = n_samples as u64 * 1_000_000 / SAMPLE_RATE as u64;
-            self.debt_us = (self.debt_us + proc_us).saturating_sub(audio_us);
-            self.stats.packets += 1;
-            self.stats.proc_sum_us += proc_us;
-            self.stats.proc_max_us = self.stats.proc_max_us.max(proc_us);
-            self.stats.debt_max_us = self.stats.debt_max_us.max(self.debt_us);
-            if self.bypass {
-                self.stats.bypassed_packets += 1;
-            } else if self.debt_us > PROCESSING_DEBT_BYPASS_US {
-                self.bypass = true;
-                eprintln!(
-                    "[rustptt-denoise] Worker {} ms behind real time (CPU starved); skipping \
-                     DPDFNet for the rest of this utterance",
-                    self.debt_us / 1000
-                );
-            }
+            self.last_packet_frames = (n_samples / HOP_SIZE) as u64;
+            self.account(started, n_samples);
         }
         match result {
             Ok((encoded, _)) => encoded,
@@ -349,28 +406,96 @@ impl SpeakerDenoiseState {
         }
     }
 
-    /// Opus decode -> DPDFNet (skipped while `bypass`) -> leveler -> Opus encode.
-    /// Bypass keeps the same decoder/encoder so the forwarded stream never switches encoders.
-    /// Returns (encoded bytes, decoded samples).
-    fn decode_enhance_encode(&mut self, in_opus: &[u8], out_opus: &mut [u8]) -> Result<(isize, usize), ()> {
+    /// Counts one finished packet and switches the rest of the utterance to `bypass` when this
+    /// worker has fallen too far behind.
+    fn account(&mut self, started: Instant, n_samples: usize) {
+        let proc_us = started.elapsed().as_micros() as u64;
+        let audio_us = n_samples as u64 * 1_000_000 / SAMPLE_RATE as u64;
+        self.debt_us = (self.debt_us + proc_us).saturating_sub(audio_us);
+        self.stats.packets += 1;
+        self.stats.proc_sum_us += proc_us;
+        self.stats.proc_max_us = self.stats.proc_max_us.max(proc_us);
+        self.stats.debt_max_us = self.stats.debt_max_us.max(self.debt_us);
+        if self.bypass {
+            self.stats.bypassed_packets += 1;
+        } else if self.debt_us > PROCESSING_DEBT_BYPASS_US {
+            self.bypass = true;
+            eprintln!(
+                "[rustptt-denoise] Worker {} ms behind real time (CPU starved); skipping \
+                 DPDFNet for the rest of this utterance",
+                self.debt_us / 1000
+            );
+        }
+    }
+
+    /// See [`Speaker::fill_gap`].
+    fn fill_gap(
+        &mut self,
+        frame_number: u64,
+        in_opus: &[u8],
+        out_opus: &mut [u8],
+        mut emit: impl FnMut(u64, &[u8]),
+    ) -> GapFill {
+        let mut fill = GapFill::default();
+        let (Some(last), Some(last_at)) = (self.last_frame_number, self.last_packet_at) else { return fill };
+        let step = self.last_packet_frames;
+        let gap = frame_number.saturating_sub(last + step);
+        if step == 0 || gap == 0 || last_at.elapsed() > FILL_MAX_PAUSE {
+            return fill;
+        }
+        if gap > FILL_MAX_FRAMES || !gap.is_multiple_of(step) {
+            fill.blank = u32::try_from(gap.div_ceil(step)).unwrap_or(u32::MAX);
+            return fill;
+        }
+        let n_samples = step as usize * HOP_SIZE;
+        for missing in (last + step..frame_number).step_by(step as usize) {
+            let started = Instant::now();
+            // The backup covers only the audio directly before the packet that carries it.
+            let backup = (missing + step == frame_number && has_backup(in_opus)).then_some(in_opus);
+            let rebuilt = self
+                .decode(backup, n_samples, true)
+                .and_then(|n| Ok((self.enhance_encode(n, out_opus)?, n)));
+            let Ok((encoded, n)) = rebuilt else {
+                fill.blank += 1;
+                continue;
+            };
+            self.account(started, n);
+            if backup.is_some() {
+                fill.fec += 1;
+            } else {
+                fill.plc += 1;
+            }
+            emit(missing, &out_opus[..encoded as usize]);
+        }
+        fill
+    }
+
+    /// Decodes into `in_pcm` and returns the number of samples. `lost` rebuilds `max_samples` of
+    /// missing audio instead: from the backup copy in `opus` (the next packet), or concealed
+    /// when that is `None`.
+    fn decode(&mut self, opus: Option<&[u8]>, max_samples: usize, lost: bool) -> Result<usize, ()> {
+        let (data, len) = opus.map_or((std::ptr::null(), 0), |o| (o.as_ptr(), o.len() as c_int));
         let decoded = unsafe {
             opus_decode_float(
                 self.dec,
-                in_opus.as_ptr(),
-                in_opus.len() as c_int,
+                data,
+                len,
                 self.in_pcm.as_mut_ptr(),
-                MAX_FRAME_SAMPLES as c_int,
-                0,
+                max_samples.min(MAX_FRAME_SAMPLES) as c_int,
+                c_int::from(lost && opus.is_some()),
             )
         };
-        if decoded <= 0 {
+        let n_samples = usize::try_from(decoded).map_err(|_| ())?;
+        if n_samples == 0 || n_samples > MAX_FRAME_SAMPLES || !n_samples.is_multiple_of(HOP_SIZE) {
             return Err(());
         }
-        let n_samples = decoded as usize;
-        if n_samples > MAX_FRAME_SAMPLES || !n_samples.is_multiple_of(HOP_SIZE) {
-            return Err(());
-        }
+        Ok(n_samples)
+    }
 
+    /// `in_pcm` -> DPDFNet (skipped while `bypass`) -> leveler -> Opus encode.
+    /// Bypass keeps the same decoder/encoder so the forwarded stream never switches encoders.
+    /// Returns the encoded bytes.
+    fn enhance_encode(&mut self, n_samples: usize, out_opus: &mut [u8]) -> Result<isize, ()> {
         if self.bypass {
             self.out_pcm[..n_samples].copy_from_slice(&self.in_pcm[..n_samples]);
         } else {
@@ -399,7 +524,7 @@ impl SpeakerDenoiseState {
             )
         };
         if encoded > 0 {
-            Ok((encoded as isize, n_samples))
+            Ok(encoded as isize)
         } else {
             Err(())
         }
@@ -556,6 +681,17 @@ pub enum Outcome {
     Passthrough,
 }
 
+/// What [`Speaker::fill_gap`] did, in packets.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GapFill {
+    /// Rebuilt from the backup copy (in-band FEC) inside the packet after the gap.
+    pub fec: u32,
+    /// Rebuilt by Opus packet loss concealment.
+    pub plc: u32,
+    /// Left missing: the gap was too long to fill.
+    pub blank: u32,
+}
+
 /// One speaker's denoising state: Opus decode -> DPDFNet -> leveler -> Opus encode, with
 /// the duplicate guard, 1.5 s utterance reset and CPU-debt bypass of the C++ integration.
 /// Feed one speaker's packets in order from a single thread.
@@ -570,7 +706,27 @@ impl Speaker {
         }
     }
 
-    /// Call after the utterance's last packet (PTT released) so the next one starts clean.
+    /// Fills an upload gap of up to 60 ms just before packet `frame_number`; call it before that
+    /// packet's `process`. `emit` gets each rebuilt packet in order: its frame number and Opus
+    /// payload. `opus` is empty for an empty final packet. A longer gap stays missing.
+    pub fn fill_gap(
+        &mut self,
+        frame_number: u64,
+        opus: &[u8],
+        out: &mut [u8],
+        emit: impl FnMut(u64, &[u8]),
+    ) -> GapFill {
+        self.0.fill_gap(frame_number, opus, out, emit)
+    }
+
+    /// Call after the utterance's last packet, `frame_number`: the next one starts clean, and
+    /// this one's packets that are still on their way are dropped.
+    pub fn end_utterance(&mut self, frame_number: u64) {
+        self.0.reset_utterance();
+        self.0.ended = Some((frame_number, Instant::now()));
+    }
+
+    /// Starts the next utterance clean when the last packet's number is not known.
     pub fn reset_utterance(&mut self) {
         self.0.reset_utterance();
     }
@@ -727,5 +883,208 @@ mod tests {
             .collect();
         let level = dbfs(&silent_out);
         assert!(level < -50.0, "silent utterance after resets leaked {level:.1} dBFS of old speech");
+    }
+
+    // ---- upload gaps ----
+
+    const APP_RATE: usize = 48_000;
+    const APP_FRAME: usize = APP_RATE / 50; // the app's default packet: 20 ms, two frame numbers
+
+    /// `n` packets of voiced speech, encoded with the app's settings.
+    fn app_packets(n: usize, fec: bool) -> Vec<Vec<u8>> {
+        let mut err = 0;
+        let enc = unsafe { opus_encoder_create(APP_RATE as c_int, 1, OPUS_APPLICATION_VOIP, &mut err) };
+        assert!(!enc.is_null() && err == 0);
+        for (request, value) in [
+            (OPUS_SET_BITRATE_REQUEST, 40_000),
+            (OPUS_SET_COMPLEXITY_REQUEST, 6),
+            (OPUS_SET_SIGNAL_REQUEST, OPUS_SIGNAL_VOICE),
+            (OPUS_SET_INBAND_FEC_REQUEST, c_int::from(fec)),
+            (OPUS_SET_PACKET_LOSS_PERC_REQUEST, 5),
+        ] {
+            assert_eq!(unsafe { opus_encoder_ctl(enc, request, value as c_int) }, 0);
+        }
+        let packets = (0..n)
+            .map(|p| {
+                let pcm: Vec<f32> = (0..APP_FRAME)
+                    .map(|i| {
+                        let t = (p * APP_FRAME + i) as f32 / APP_RATE as f32;
+                        let env = 0.6 + 0.4 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+                        (1..=20)
+                            .map(|k| (2.0 * std::f32::consts::PI * 140.0 * k as f32 * t).sin() / k as f32)
+                            .sum::<f32>()
+                            * 0.15
+                            * env
+                    })
+                    .collect();
+                let mut out = vec![0u8; 1500];
+                let len = unsafe {
+                    opus_encode_float(enc, pcm.as_ptr(), APP_FRAME as c_int, out.as_mut_ptr(), out.len() as c_int)
+                };
+                assert!(len > 0);
+                out.truncate(len as usize);
+                out
+            })
+            .collect();
+        unsafe { opus_encoder_destroy(enc) };
+        packets
+    }
+
+    fn speaker() -> Speaker {
+        Model::new(DenoiseConfig { enabled: true, bitrate: 32_000 }).unwrap().speaker().unwrap()
+    }
+
+    /// Skips the model, which takes the synthetic voice for noise, so its level can be checked.
+    fn speaker_without_model() -> Speaker {
+        let mut s = speaker();
+        s.0.bypass = true;
+        s
+    }
+
+    /// Feeds packet `index` as the server does; appends what is forwarded as (frame number, Opus).
+    fn feed(s: &mut Speaker, packets: &[Vec<u8>], index: usize, sent: &mut Vec<(u64, Vec<u8>)>) -> GapFill {
+        let mut out = vec![0u8; MAX_OPUS_PACKET];
+        let seq = 2 * index as u64;
+        let fill = s.fill_gap(seq, &packets[index], &mut out, |n, opus| sent.push((n, opus.to_vec())));
+        if let Outcome::Encoded(len) = s.process(seq, &packets[index], &mut out) {
+            sent.push((seq, out[..len].to_vec()));
+        }
+        fill
+    }
+
+    fn seqs(sent: &[(u64, Vec<u8>)]) -> Vec<u64> {
+        sent.iter().map(|(n, _)| *n).collect()
+    }
+
+    /// Decodes every forwarded packet as a listener would; each must be 20 ms.
+    fn listen(sent: &[(u64, Vec<u8>)]) -> Vec<Vec<f32>> {
+        let mut err = 0;
+        let dec = unsafe { opus_decoder_create(SAMPLE_RATE, 1, &mut err) };
+        let frames = sent
+            .iter()
+            .map(|(_, opus)| {
+                let mut pcm = vec![0f32; MAX_FRAME_SAMPLES];
+                let n = unsafe {
+                    opus_decode_float(dec, opus.as_ptr(), opus.len() as c_int, pcm.as_mut_ptr(), pcm.len() as c_int, 0)
+                };
+                assert_eq!(n as usize, 2 * HOP_SIZE);
+                pcm.truncate(n as usize);
+                pcm
+            })
+            .collect();
+        unsafe { opus_decoder_destroy(dec) };
+        frames
+    }
+
+    #[test]
+    fn one_lost_packet_is_rebuilt_from_the_backup_in_the_next() {
+        let packets = app_packets(30, true);
+        let (mut s, mut sent) = (speaker_without_model(), Vec::new());
+        let mut fills = GapFill::default();
+        for i in (0..30).filter(|&i| i != 12) {
+            let f = feed(&mut s, &packets, i, &mut sent);
+            fills = GapFill { fec: fills.fec + f.fec, plc: fills.plc + f.plc, blank: fills.blank + f.blank };
+        }
+        assert_eq!(fills, GapFill { fec: 1, plc: 0, blank: 0 });
+        assert_eq!(seqs(&sent), (0..30).map(|i| 2 * i).collect::<Vec<u64>>());
+        let heard = listen(&sent);
+        let (rebuilt, before) = (dbfs(&heard[12]), dbfs(&heard[11]));
+        assert!((rebuilt - before).abs() < 6.0, "rebuilt packet {rebuilt:.1} dBFS after {before:.1} dBFS");
+    }
+
+    #[test]
+    fn a_lost_packet_without_backup_is_concealed() {
+        let packets = app_packets(30, false);
+        let (mut s, mut sent) = (speaker_without_model(), Vec::new());
+        for i in 0..20 {
+            feed(&mut s, &packets, i, &mut sent);
+        }
+        assert_eq!(feed(&mut s, &packets, 21, &mut sent), GapFill { fec: 0, plc: 1, blank: 0 });
+        assert_eq!(seqs(&sent[19..]), [38, 40, 42]);
+        let level = dbfs(&listen(&sent)[20]);
+        assert!(level > -40.0, "concealed packet is silent: {level:.1} dBFS");
+    }
+
+    #[test]
+    fn gaps_up_to_60_ms_are_filled_and_longer_ones_left_blank() {
+        let packets = app_packets(30, true);
+        for (lost, want) in [
+            (2, GapFill { fec: 1, plc: 1, blank: 0 }),
+            (3, GapFill { fec: 1, plc: 2, blank: 0 }),
+            (4, GapFill { fec: 0, plc: 0, blank: 4 }),
+        ] {
+            let (mut s, mut sent) = (speaker(), Vec::new());
+            for i in 0..10 {
+                feed(&mut s, &packets, i, &mut sent);
+            }
+            assert_eq!(feed(&mut s, &packets, 10 + lost, &mut sent), want, "{lost} lost");
+            let mut expected: Vec<u64> = (0..10).map(|i| 2 * i).collect();
+            if want.blank == 0 {
+                expected.extend((10..10 + lost as u64).map(|i| 2 * i));
+            }
+            expected.push(2 * (10 + lost as u64));
+            assert_eq!(seqs(&sent), expected, "{lost} lost");
+        }
+    }
+
+    #[test]
+    fn a_rebuilt_packet_that_arrives_late_is_dropped() {
+        let packets = app_packets(12, true);
+        let (mut s, mut sent) = (speaker(), Vec::new());
+        for i in [0, 1, 2, 4, 3, 5] {
+            feed(&mut s, &packets, i, &mut sent);
+        }
+        assert_eq!(seqs(&sent), [0, 2, 4, 6, 8, 10]);
+    }
+
+    /// The app's frame numbers keep counting across presses.
+    #[test]
+    fn a_packet_arriving_after_the_final_one_is_dropped_and_the_next_press_is_not() {
+        let packets = app_packets(12, true);
+        let (mut s, mut sent) = (speaker(), Vec::new());
+        for i in [0, 1, 3] {
+            feed(&mut s, &packets, i, &mut sent);
+        }
+        s.end_utterance(6);
+        feed(&mut s, &packets, 2, &mut sent);
+        assert_eq!(seqs(&sent), [0, 2, 4, 6], "late packet after the end");
+        feed(&mut s, &packets, 4, &mut sent);
+        assert_eq!(seqs(&sent), [0, 2, 4, 6, 8], "next press");
+    }
+
+    #[test]
+    fn a_gap_before_an_empty_final_packet_is_concealed() {
+        let packets = app_packets(12, true);
+        let (mut s, mut sent) = (speaker(), Vec::new());
+        for i in 0..10 {
+            feed(&mut s, &packets, i, &mut sent);
+        }
+        let mut out = vec![0u8; MAX_OPUS_PACKET];
+        let fill = s.fill_gap(22, &[], &mut out, |n, _| sent.push((n, Vec::new())));
+        assert_eq!(fill, GapFill { fec: 0, plc: 1, blank: 0 });
+        assert_eq!(sent.last().unwrap().0, 20);
+    }
+
+    /// A lost final packet must not put invented sound at the start of the next press.
+    #[test]
+    fn nothing_is_filled_at_a_start_or_after_a_pause() {
+        let packets = app_packets(12, true);
+        let (mut s, mut sent) = (speaker(), Vec::new());
+        assert_eq!(feed(&mut s, &packets, 1, &mut sent), GapFill::default());
+        std::thread::sleep(FILL_MAX_PAUSE + Duration::from_millis(20));
+        assert_eq!(feed(&mut s, &packets, 3, &mut sent), GapFill::default());
+        assert_eq!(seqs(&sent), [2, 6]);
+    }
+
+    #[test]
+    fn a_stream_without_loss_is_untouched() {
+        let packets = app_packets(20, true);
+        let (mut plain, mut filled, mut sent) = (speaker(), speaker(), Vec::new());
+        let mut out = vec![0u8; MAX_OPUS_PACKET];
+        for (i, p) in packets.iter().enumerate() {
+            assert_eq!(feed(&mut filled, &packets, i, &mut sent), GapFill::default());
+            let Outcome::Encoded(n) = plain.process(2 * i as u64, p, &mut out) else { panic!("packet {i}") };
+            assert_eq!(sent[i], (2 * i as u64, out[..n].to_vec()));
+        }
     }
 }
