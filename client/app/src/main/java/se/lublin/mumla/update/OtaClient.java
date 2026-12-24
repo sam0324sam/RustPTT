@@ -48,7 +48,8 @@ public final class OtaClient {
 
         void onProgress(long have, long size);
 
-        void onReady(File apk);
+        /** @param sha256 of {@code apk}, checked just now */
+        void onReady(File apk, String sha256);
 
         void onFailed(String reason);
     }
@@ -197,7 +198,7 @@ public final class OtaClient {
         }
         Log.i(TAG, "Reusing verified " + apk.getName());
         mListener.onProgress(info.size(), info.size());
-        mListener.onReady(apk);
+        mListener.onReady(apk, sha);
         return true;
     }
 
@@ -328,7 +329,7 @@ public final class OtaClient {
             mListener.onFailed(FAIL_IO);
             return;
         }
-        mListener.onReady(apk);
+        mListener.onReady(apk, expected);
     }
 
     /** Forgets the running download and closes its file; the .part itself stays. */
@@ -360,8 +361,12 @@ public final class OtaClient {
                 digest.update(buf, 0, n);
             }
         }
-        StringBuilder sb = new StringBuilder(64);
-        for (byte b : digest.digest()) {
+        return hex(digest.digest());
+    }
+
+    static String hex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
             sb.append(Character.forDigit((b >> 4) & 0xf, 16)).append(Character.forDigit(b & 0xf, 16));
         }
         return sb.toString();

@@ -47,6 +47,7 @@ public class OtaClientTest {
         final List<Boolean> newer = new ArrayList<>();
         final List<String> failures = new ArrayList<>();
         File ready;
+        String readySha;
         long lastHave = -1;
         long lastSize = -1;
 
@@ -63,8 +64,9 @@ public class OtaClientTest {
         }
 
         @Override
-        public void onReady(File apk) {
+        public void onReady(File apk, String sha256) {
             ready = apk;
+            readySha = sha256;
         }
 
         @Override
@@ -150,6 +152,7 @@ public class OtaClientTest {
     private void assertReadyAndComplete() throws Exception {
         assertTrue(listener.failures.toString(), listener.failures.isEmpty());
         assertNotNull(listener.ready);
+        assertEquals(sha, listener.readySha);
         byte[] got = Files.readAllBytes(listener.ready.toPath());
         assertArrayEquals(apk, got);
         assertEquals(sha, sha256Hex(got));
@@ -300,6 +303,7 @@ public class OtaClientTest {
 
         assertTrue(sent.isEmpty());
         assertEquals(existing, listener.ready);
+        assertEquals(sha, listener.readySha);
         assertTrue(listener.failures.isEmpty());
         assertArrayEquals(apk, Files.readAllBytes(existing.toPath()));
     }

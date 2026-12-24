@@ -935,6 +935,17 @@ public class MumlaService extends HumlaService implements
         MapState.get().setSender(this::sendRustpttLocation);
         MapState.get().subscription().onConnected();
         AppUpdaterManager.setSender(this::sendRustpttOta);
+        AppUpdaterManager.setVoiceActivity(new AppUpdaterManager.VoiceActivity() {
+            @Override
+            public boolean isSelfTalking() {
+                return isTalking() || mPtt.isPendingPermitTx();
+            }
+
+            @Override
+            public boolean isSomebodyTalking() {
+                return !mActiveRemoteSpeakers.isEmpty();
+            }
+        });
     }
 
     @Override
@@ -1117,6 +1128,7 @@ public class MumlaService extends HumlaService implements
         MapState.get().subscription().onDisconnected();
         MapState.get().setSender(null);
         AppUpdaterManager.setSender(null);
+        AppUpdaterManager.setVoiceActivity(null);
     }
 
     /** Sends a floor message (REQUEST, RELEASE) to the server; false when not synchronized. */

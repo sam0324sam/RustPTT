@@ -307,6 +307,9 @@
     <string name="update_none_offered">The server offers no update right now</string>
     <string name="update_up_to_date">Already up to date (%1$s)</string>
     <string name="update_offered_toast">New version %1$s: open Settings and tap “Check for updates” to download</string>
+    <string name="update_waiting">Downloaded; installs once nobody is talking and the radio is unlocked</string>
+    <string name="update_installing">Installing; the app restarts by itself</string>
+    <string name="update_failed_refused">Not installed: the file is not a newer version of this app</string>
     <string name="update_failed_unavailable">The server cannot provide the update right now; try again later</string>
     <string name="update_failed_changed">The version on the server changed; check for updates again</string>
     <string name="update_failed_bad_sha">The update failed verification; check for updates again</string>
