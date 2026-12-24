@@ -13,7 +13,7 @@
 | **語音降噪與強風防護** | 傳統頻譜減法（Speex / 系統硬體 NS），在手機上執行 | **AI 降噪移到 [RustPTT-Server](server.md)（DPDFNet 16 kHz＋音量平衡）**；手機 TX 只做 `80 Hz HPF + AdaptiveWindGuard 強風保護 + -1 dBFS 柔性限幅 + Opus VBR/FEC`，RX 只做 `100 Hz 小喇叭保護 HPF + 柔性限幅` | **降噪更乾淨、手機更省電，所有收聽者聽到的聲音一致** |
 | **TX/RX 提示音與信令機制** | Java `AudioTrack` + 180 ms 麥克風回錄尾音（易破音） | **全 Rust `RxToneGenerator` 降噪後合成 48 kHz（`900→1200 Hz` 開始／`650 Hz` 結束）＋`20 ms` 靜音間隔＋`100 ms` FIFO 排空＋`300 ms` 尾包過濾** | **零破音、零尾音洩漏、收發端一致** |
 | **接收抖動延遲與待機功耗** | 固定 `70 ms` Jitter + 每 `250 ms` 空轉喚醒 + 長駐 `WakeLock` | **自適應 Jitter（`20 ms` 起跳、上限 `100 ms`、每段話開頭預緩衝 2 包）＋ Opus PLC（`0–40 ms` 補幀、`40–80 ms` 淡出）＋ `1.5 s` 斷話判定 ＋ 純 `Condvar` 待機（`0 次/小時`）＋ 按需 `WakeLock`** | **延遲降 `50ms+`、開頭不斷字、弱網不誤斷、深層休眠** |
-| **硬體狀態燈號（G393）** | 原廠固定綠閃 1s/6s（斷線／接收無提示） | **Rust `hardware_led` 國際 DMR/PoC 標準（TX 恆紅、RX 恆綠、待機綠短閃 200/4500ms、斷線紅閃、低電量橘閃、佔線紅快閃）** | **無需 root、直覺辨識收發與連線狀態** |
+| **硬體狀態燈號（G393）** | 原廠固定綠閃 1s/6s（斷線／接收無提示） | **Rust `hardware_led` 國際 DMR/PoC 標準（TX 恆紅、等待與快到時限紅燈 300/300ms、RX 恆綠、待機綠短閃 200/4500ms、斷線紅閃、低電量橘閃、佔線紅快閃）** | **無需 root、直覺辨識收發與連線狀態** |
 | **語音熱路徑 GC 分配** | JavaCPP `Pointer`＋每包 `DatagramPacket`/`ByteBuffer`/`Result` | **TX 融合管線＋UDP 緩衝池＋原地 Varint/混音** | **通話期間核心熱路徑零 GC 分配** |
 | **實機 Native Heap（Anysecu G393）** | `38,284 KB`（熱機連線） | **`31,444 KB`**（`Java Heap 6,624 KB`） | **省下約 `6.8 MB` 原生記憶體** |
 | **APK 總體積（含雙 ABI `.so`）** | `10.06 MiB`（`10,544,310 B`） | **`6.59 MiB`（`6,909,369 B`）** | **縮減 `34.5%`（`-3.47 MiB`）** |

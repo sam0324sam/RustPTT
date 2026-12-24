@@ -70,6 +70,8 @@ final class PttController {
 
     // Time-Out Timer (TOT 60s)
     private static final long TOT_TIMEOUT_MS = 60000;
+    /** The LED starts to flash this long before the cut-off (no tone: the open mic would send it). */
+    private static final long TOT_NOTICE_MS = 10_000;
     // Guard so the transmitter's own 50 ms 900->1200 Hz permit tone finishes cleanly before TX
     // starts (tone + the same 45 ms margin the old 100 ms tone had); used when the tone cannot
     // report its end (Java fallback tone, AAudio TX path).
@@ -130,6 +132,12 @@ final class PttController {
     private static final long LINK_CHECK_MS = 5_000L;
     /** Covers the audio shutdown (up to 3.5 s if both its threads hang) and the 460 ms tone. */
     private static final long CUT_OFF_TONE_WAKE_MS = 4_000L;
+    /** This transmission is in its last {@link #TOT_NOTICE_MS}; read by the LED logic on any thread. */
+    private volatile boolean mNearTimeLimit = false;
+    private final Runnable mTotNoticeRunnable = () -> {
+        mNearTimeLimit = true;
+        s.updateHardwareLed(true);
+    };
     private final Runnable mTotRunnable = new Runnable() {
         @Override
         public void run() {
@@ -177,12 +185,16 @@ final class PttController {
                 + " ms after the grant (" + source
                 + ", talk-on " + (nowNanos - mPermitGrantNanos) / 1_000_000L + " ms after the grant)");
         s.openTxGate(gateNanos, source);
+        s.updateHardwareLed(true);
+        s.scheduleHardwareLedResync(HardwareLedController.LED_KEY_RESYNC_MS);
         if (!mPttWatchdogHeld) {
             mPttWatchdogHeld = true;
             TelemetryStore.getInstance(s).startMainLooperWatchdog();
         }
         mPttHandler.removeCallbacks(mTotRunnable);
         mPttHandler.postDelayed(mTotRunnable, TOT_TIMEOUT_MS);
+        mPttHandler.removeCallbacks(mTotNoticeRunnable);
+        mPttHandler.postDelayed(mTotNoticeRunnable, TOT_TIMEOUT_MS - TOT_NOTICE_MS);
     };
 
     PttController(MumlaService service) {
@@ -210,6 +222,10 @@ final class PttController {
 
     boolean isPendingPermitTx() {
         return mPendingPermitTx;
+    }
+
+    boolean isNearTimeLimit() {
+        return mNearTimeLimit;
     }
 
     /**
@@ -896,12 +912,14 @@ final class PttController {
     void stopTalkingAndCleanup() {
         endFloorPress();
         mPendingPermitTx = false;
+        mNearTimeLimit = false;
         mPermitGateNanos = 0L;
         mPermitToneQueuedNanos = 0L;
         mPermitToneOrdinal = -1L;
         s.disarmPttCapture();
         if (mPttHandler != null) {
             mPttHandler.removeCallbacks(mTotRunnable);
+            mPttHandler.removeCallbacks(mTotNoticeRunnable);
             mPttHandler.removeCallbacks(mDelayedPermitTxRunnable);
         }
         if (s.mPttDebouncer != null) {

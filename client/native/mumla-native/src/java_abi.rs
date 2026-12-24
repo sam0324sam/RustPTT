@@ -225,11 +225,11 @@ mod tests {
 
     #[test]
     fn led_from_i32_round_trips() {
-        for raw in 0..=6 {
+        for raw in 0..=7 {
             let state = LedState::from_i32(raw).expect("valid LED state");
             assert_eq!(state as i32, raw);
         }
-        assert!(LedState::from_i32(7).is_none());
+        assert!(LedState::from_i32(8).is_none());
     }
 
     /// Method names after `prefix` in `src`, up to the next non-identifier character.

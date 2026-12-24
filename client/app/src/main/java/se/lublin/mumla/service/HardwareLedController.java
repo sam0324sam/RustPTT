@@ -50,7 +50,9 @@ final class HardwareLedController {
         int state;
         if (now < mLedBusyUntilMs) {
             state = se.lublin.humla.audio.HardwareLedNative.LED_BUSY_ERROR;
-        } else if (s.isTalking() || s.mPtt.isPendingPermitTx()) {
+        } else if (s.mPtt.isPendingPermitTx() || s.mPtt.isNearTimeLimit()) {
+            state = se.lublin.humla.audio.HardwareLedNative.LED_TX_NOTICE;
+        } else if (s.isTalking()) {
             state = se.lublin.humla.audio.HardwareLedNative.LED_TX_TALKING;
         } else if (!s.mActiveRemoteSpeakers.isEmpty()) {
             state = se.lublin.humla.audio.HardwareLedNative.LED_RX_RECEIVING;

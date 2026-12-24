@@ -8,6 +8,7 @@
 //! - `4` (`RX_RECEIVING`): Solid green
 //! - `5` (`LOW_BATTERY_IDLE`): Short amber (red + green) heartbeat blink (200 ms on / 3500 ms off)
 //! - `6` (`BUSY_ERROR`): Fast red flash (100 ms on / 100 ms off)
+//! - `7` (`TX_NOTICE`): Slower red flash (300 ms on / 300 ms off): not heard yet, or soon cut off
 //!
 //! On standard Android phones without writable `/sys/class/leds/{red,green}` nodes,
 //! availability is cached as `false` on first probe and subsequent calls are zero-cost no-ops.
@@ -29,6 +30,7 @@ pub enum LedState {
     RxReceiving = 4,
     LowBatteryIdle = 5,
     BusyError = 6,
+    TxNotice = 7,
 }
 
 impl LedState {
@@ -41,6 +43,7 @@ impl LedState {
             4 => Some(Self::RxReceiving),
             5 => Some(Self::LowBatteryIdle),
             6 => Some(Self::BusyError),
+            7 => Some(Self::TxNotice),
             _ => None,
         }
     }
@@ -100,6 +103,7 @@ pub fn apply_state_in_dir(base: &Path, state: LedState) -> bool {
             set_channel_blink(&red, 200, 3500) & set_channel_blink(&green, 200, 3500)
         }
         LedState::BusyError => set_channel_off(&green) & set_channel_blink(&red, 100, 100),
+        LedState::TxNotice => set_channel_off(&green) & set_channel_blink(&red, 300, 300),
     }
 }
 
@@ -178,6 +182,12 @@ mod tests {
         assert_eq!(read("red", "blink"), "255");
         assert_eq!(read("red", "blink_onms"), "100");
         assert_eq!(read("red", "blink_offms"), "100");
+        assert_eq!(read("green", "brightness"), "0");
+
+        assert!(apply_state_in_dir(&dir, LedState::TxNotice));
+        assert_eq!(read("red", "blink"), "255");
+        assert_eq!(read("red", "blink_onms"), "300");
+        assert_eq!(read("red", "blink_offms"), "300");
         assert_eq!(read("green", "brightness"), "0");
 
         assert!(apply_state_in_dir(&dir, LedState::Off));
