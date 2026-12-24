@@ -39,16 +39,4 @@ public final class LoginName {
     static boolean isAdmin(@Nullable String name) {
         return name != null && ADMIN.equalsIgnoreCase(name.trim());
     }
-
-    /** The user chose a name and the server gave another one because it is taken. */
-    public static boolean renamed(@Nullable String requested, @Nullable String given) {
-        String asked = clean(requested);
-        return !asked.isEmpty() && !asked.equals(DEFAULT) && given != null && !isAdmin(given) && !asked.equalsIgnoreCase(given.trim());
-    }
-
-    /** What to remember so the same rename is told only once; empty when there is none. */
-    @NonNull
-    static String noticeKey(@Nullable String requested, @Nullable String given) {
-        return renamed(requested, given) ? given : "";
-    }
 }

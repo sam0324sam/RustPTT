@@ -82,8 +82,6 @@
     <string name="server_password">Password</string>
     <string name="server_username">Username</string>
     <string name="server_username_hint">Optional; User if empty</string>
-    <string name="renamed_title">You are %1$s here</string>
-    <string name="renamed_by_server">%1$s is already used by another device. Your name on this server is %2$s.</string>
     <string name="server_port">Port</string>
     <string name="server_host">Address</string>
     <string name="server_label">Label</string>
@@ -123,6 +121,7 @@
     <string name="offline">Offline</string>
     <string name="clearChat">Clear Chat</string>
     <string name="connected">Connected</string>
+    <string name="connected_as">Connected (%s)</string>
     <string name="mumlaConnected">RustPTT connected</string>
     <string name="mumlaConnecting">RustPTT connecting…</string>
     <string name="mumlaDisconnected">RustPTT disconnected</string>
