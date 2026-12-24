@@ -34,4 +34,9 @@ final class SleepKeyTracker {
         mPressedAtMs.put(keyCode, nowMs);
         return Edge.DOWN;
     }
+
+    /** Pressed with the screen off and not released since. */
+    boolean isHeld(int keyCode) {
+        return mPressedAtMs.containsKey(keyCode);
+    }
 }

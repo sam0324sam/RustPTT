@@ -51,6 +51,8 @@ public final class HardwareKeyBridge {
         void onPocketVolUpEvent(boolean isDown);
         /** @param pressUptimeMs when the line was read, on the clock of {@code KeyEvent.getEventTime} */
         void onPocketDpadDownPress(long pressUptimeMs);
+        /** @param pressUptimeMs as given to {@link #onPocketDpadDownPress} for this press */
+        void onPocketDpadDownRelease(long pressUptimeMs, long releaseUptimeMs);
         /** The system wakes up for it, and only later broadcasts that the screen is on. */
         void onPocketPowerKeyPress();
         void onPocketOtherKeyPress(int keyCode);
@@ -234,6 +236,8 @@ public final class HardwareKeyBridge {
 
     /** Hands each key to the thread that acts on it. */
     private final class KeyOutput implements KeyLogInterpreter.Output {
+        private long mDpadPressUptimeMs; // reader thread only
+
         @Override
         public void onReaderAnswered() {
             mCallback.onReaderAnswered();
@@ -287,7 +291,15 @@ public final class HardwareKeyBridge {
         @Override
         public void onDpadDownPress() {
             long pressUptimeMs = SystemClock.uptimeMillis();
+            mDpadPressUptimeMs = pressUptimeMs;
             mUiHandler.post(() -> mCallback.onPocketDpadDownPress(pressUptimeMs));
+        }
+
+        @Override
+        public void onDpadDownRelease() {
+            long pressUptimeMs = mDpadPressUptimeMs;
+            long releaseUptimeMs = SystemClock.uptimeMillis();
+            mUiHandler.post(() -> mCallback.onPocketDpadDownRelease(pressUptimeMs, releaseUptimeMs));
         }
 
         @Override

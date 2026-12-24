@@ -38,6 +38,7 @@ final class KeyLogReplay {
     private long mNow = START_MS;
     private long mOrder;
     private long mMainBusyUntil;
+    private long mDpadPressedAt;
     private boolean mLogdHoldsRepeats;
     private boolean mOwnLinesReachLogd = true;
     private final Map<String, String> mLastLine = new HashMap<>();
@@ -96,7 +97,13 @@ final class KeyLogReplay {
         @Override public void onVolumeUpEvent(boolean isDown) { onLockScreen(s -> s.onVolumeUpEvent(isDown, 0)); }
         @Override public void onDpadDownPress() {
             long pressedAt = mNow;
+            mDpadPressedAt = pressedAt;
             onLockScreen(s -> s.onDpadDownPress(0, pressedAt));
+        }
+        @Override public void onDpadDownRelease() {
+            long pressedAt = mDpadPressedAt;
+            long releasedAt = mNow;
+            onLockScreen(s -> s.onDpadDownRelease(pressedAt, releasedAt));
         }
         @Override public void onPowerKeyPress() { onMain(mTheater::onPowerKey); }
         @Override public void onOtherKeyPress(int keyCode) { onLockScreen(s -> s.onOtherKeyPress(keyCode)); }

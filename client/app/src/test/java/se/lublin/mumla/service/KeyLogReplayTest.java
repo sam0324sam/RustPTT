@@ -3,7 +3,6 @@ package se.lublin.mumla.service;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
-import org.junit.Ignore;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -47,14 +46,88 @@ public class KeyLogReplayTest {
                 lockedRadio().logdHoldsRepeats().withoutOwnLines().play("unlock-5-dark").thenNothing().actions);
     }
 
-    /**
-     * The one recorded failure. Waking up, the radio logs the first press late, so the second seems to
-     * come after 78 ms and counts as a bounce of the first (under 120 ms).
-     */
-    @Ignore("Known gap: a first press that is logged late swallows the second")
+    /** Waking up, the radio logs the first press late, so the second seems to come after 78 ms. */
     @Test
     public void fiveQuickPressesUnlockThoughTheFirstIsLoggedLate() {
         assertEquals(List.of("638 unlock"), lockedRadio().play("unlock-5-waking").thenNothing().actions);
+    }
+
+    /** Not recorded: the same presses if the radio had stayed dark, as it does now. */
+    @Test
+    public void fiveQuickPressesUnlockInTheDarkThoughTheFirstIsLoggedLate() {
+        assertEquals(List.of("638 unlock"), lockedRadio().play(wakingInTheDark()).thenNothing().actions);
+        assertEquals(List.of("638 unlock"),
+                lockedRadio().logdHoldsRepeats().play(wakingInTheDark()).thenNothing().actions);
+    }
+
+    /** Not recorded: the last press of the two above left out. */
+    @Test
+    public void fourPressesDoNotThoughTheFirstIsLoggedLate() {
+        List<String> lit = KeyLogReplay.read("unlock-5-waking");
+        assertEquals(List.of(), lockedRadio().play(lit.subList(0, lit.size() - 3)).thenNothing().actions);
+        List<String> dark = wakingInTheDark();
+        assertEquals(List.of(), lockedRadio().play(dark.subList(0, dark.size() - 2)).thenNothing().actions);
+    }
+
+    /** Not recorded: with the screen on all along, a second press after 78 ms is a bounce as before. */
+    @Test
+    public void withTheScreenOnOnlyTheTimeBetweenPressesCounts() {
+        List<String> lit = new ArrayList<>();
+        for (String line : KeyLogReplay.read("unlock-5-waking")) {
+            lit.add(line.replace("interactive=false", "interactive=true"));
+        }
+        lit.add(1, "0 @key 20 down");
+        assertEquals(List.of(), lockedRadio().play(lit).thenNothing().actions);
+        lit.add("838 @key 20 down");
+        assertEquals(List.of("838 unlock"), lockedRadio().play(lit).thenNothing().actions);
+    }
+
+    /** Not recorded: the contact of every press opens again for a moment. */
+    @Test
+    public void bouncesAreNoPresses() {
+        for (int bounceMs : new int[]{1, 5, 14}) {
+            for (String recording : List.of("unlock-4-dark", "unlock-5-dark")) {
+                List<String> lines = new ArrayList<>();
+                List<String> recorded = KeyLogReplay.read(recording);
+                for (int i = 0; i < recorded.size(); i++) {
+                    lines.add(recorded.get(i));
+                    if (i % 2 == 0) {
+                        lines.add(moved(recorded.get(i), bounceMs));
+                        lines.add(moved(recorded.get(i), 2 * bounceMs));
+                    }
+                }
+                assertEquals(recording + ", " + bounceMs + " ms",
+                        recording.equals("unlock-4-dark") ? List.of() : List.of("unlock"),
+                        lockedRadio().play(lines).thenNothing().what());
+            }
+        }
+    }
+
+    /** Not recorded: one press now and then, each logged late as the radio wakes up for it. */
+    @Test
+    public void pressesNowAndThenDoNotAddUp() {
+        List<String> lines = new ArrayList<>();
+        String press = KeyLogReplay.read("unlock-4-dark").get(0);
+        for (int i = 0; i < 20; i++) {
+            lines.add(moved(press, i * 900));
+            lines.add(moved(press, i * 900 + 10));
+        }
+        assertEquals(List.of(), lockedRadio().play(lines).thenNothing().actions);
+    }
+
+    private static List<String> wakingInTheDark() {
+        List<String> lines = new ArrayList<>();
+        for (String line : KeyLogReplay.read("unlock-5-waking")) {
+            if (line.contains("@key")) continue;
+            lines.add(line.replace("interactive=true", "interactive=false"));
+        }
+        lines.add(3, moved(lines.get(0), 188)); // the line that logd dropped
+        return lines;
+    }
+
+    private static String moved(String line, int ms) {
+        int space = line.indexOf(' ');
+        return Integer.parseInt(line.substring(0, space)) + ms + line.substring(space);
     }
 
     // Volume

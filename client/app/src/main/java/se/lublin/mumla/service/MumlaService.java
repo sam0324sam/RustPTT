@@ -665,6 +665,11 @@ public class MumlaService extends HumlaService implements
             }
 
             @Override
+            public void onPocketDpadDownRelease(long pressUptimeMs, long releaseUptimeMs) {
+                PocketLockState.notifyDpadDownRelease(pressUptimeMs, releaseUptimeMs);
+            }
+
+            @Override
             public void onPocketPowerKeyPress() {
                 mTheater.onPowerKey();
             }

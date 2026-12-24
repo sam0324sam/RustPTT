@@ -33,6 +33,9 @@ public class PocketLockKeyController {
     /** A press inside the window may be handled this much later. */
     private static final long LATE_PRESS_MARGIN_MS = 200L;
     private static final long KEY_BOUNCE_DEBOUNCE_MS = 120L;
+    /** Let go this long, the key is not bouncing. In recordings the next press takes 59 ms or more. */
+    private static final long MIN_RELEASED_MS = 30L;
+    private static final long NOT_RELEASED = Long.MAX_VALUE;
     private static final long LOCK_RESIDUE_GUARD_MS = 600L;
 
     public interface Callback {
@@ -64,6 +67,8 @@ public class PocketLockKeyController {
 
     private int mUnlockClicks = 0;
     private long mLastUnlockPressUptimeMs = 0L;
+    /** When that press was let go, if the key log showed it. */
+    private long mUnlockReleaseUptimeMs = NOT_RELEASED;
 
     private final Runnable mUnlockTimeoutRunnable = this::onUnlockTimeout;
     private final Runnable mVolUpLongPressRunnable = new Runnable() {
@@ -176,12 +181,19 @@ public class PocketLockKeyController {
 
         // Negative when the log and the key events deliver out of order.
         long gap = pressUptimeMs - mLastUnlockPressUptimeMs;
-        if (Math.abs(gap) < KEY_BOUNCE_DEBOUNCE_MS) {
+        // A first press that wakes the radio is logged late, so the next one can follow in no time.
+        boolean wasReleased = mUnlockReleaseUptimeMs != NOT_RELEASED
+                && pressUptimeMs - mUnlockReleaseUptimeMs >= MIN_RELEASED_MS;
+        if (Math.abs(gap) < KEY_BOUNCE_DEBOUNCE_MS && !wasReleased) {
+            if (pressUptimeMs >= mUnlockReleaseUptimeMs) {
+                mUnlockReleaseUptimeMs = NOT_RELEASED; // down again
+            }
             // The same press. Its earliest time is the true one: the next gap counts from there.
             mLastUnlockPressUptimeMs = Math.min(mLastUnlockPressUptimeMs, pressUptimeMs);
             return;
         }
 
+        mUnlockReleaseUptimeMs = NOT_RELEASED;
         if (mUnlockClicks > 0 && Math.abs(gap) <= UNLOCK_CLICK_WINDOW_MS) {
             mUnlockClicks++;
             mLastUnlockPressUptimeMs = Math.max(mLastUnlockPressUptimeMs, pressUptimeMs);
@@ -201,6 +213,18 @@ public class PocketLockKeyController {
             if (mUnlockClicks >= AUDIBLE_FROM_CLICKS) {
                 mCallback.onUnlockProgress();
             }
+        }
+    }
+
+    /**
+     * The key log showed the release of the unlock key.
+     *
+     * @param pressUptimeMs the press it ends, as given to {@link #onDpadDownPress}
+     */
+    public synchronized void onDpadDownRelease(long pressUptimeMs, long releaseUptimeMs) {
+        // Not if the lock screen has got a newer press meanwhile: the log is behind then.
+        if (Math.abs(pressUptimeMs - mLastUnlockPressUptimeMs) < KEY_BOUNCE_DEBOUNCE_MS) {
+            mUnlockReleaseUptimeMs = releaseUptimeMs;
         }
     }
 

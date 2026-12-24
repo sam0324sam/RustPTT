@@ -102,6 +102,13 @@ public class PocketLockActivity extends Activity {
         }
 
         @Override
+        public void onDpadDownRelease(long pressUptimeMs, long releaseUptimeMs) {
+            if (accepting()) {
+                mKeyController.onDpadDownRelease(pressUptimeMs, releaseUptimeMs);
+            }
+        }
+
+        @Override
         public void onOtherKeyPress(int keyCode) {
             if (accepting()) {
                 mKeyController.onOtherKeyPress(keyCode);

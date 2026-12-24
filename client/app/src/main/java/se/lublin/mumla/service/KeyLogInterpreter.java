@@ -45,6 +45,9 @@ final class KeyLogInterpreter {
 
         void onDpadDownPress();
 
+        /** Follows each {@link #onDpadDownPress}, also if the screen came on in between. */
+        void onDpadDownRelease();
+
         void onPowerKeyPress();
 
         void onOtherKeyPress(int keyCode);
@@ -95,6 +98,10 @@ final class KeyLogInterpreter {
             // is the same for every press, so logd held the second back until after
             // the double-click window.
             boolean interactive = !line.contains("interactive=false");
+            if (interactive && keyCode == KeyEvent.KEYCODE_DPAD_DOWN && mSleepKeys.isHeld(keyCode)
+                    && mOutput.isPocketLocked()) {
+                mOutput.onDpadDownRelease();
+            }
             SleepKeyTracker.Edge edge = mSleepKeys.onKeyLine(keyCode, interactive, nowMs);
             if (keyCode == KeyEvent.KEYCODE_F4) {
                 mLockKeyHold.onKeyLine(edge, interactive);
@@ -129,6 +136,8 @@ final class KeyLogInterpreter {
             case KeyEvent.KEYCODE_DPAD_DOWN:
                 if (isDown) {
                     mOutput.onDpadDownPress();
+                } else {
+                    mOutput.onDpadDownRelease();
                 }
                 break;
             case KeyEvent.KEYCODE_POWER:

@@ -72,6 +72,65 @@ public class PocketLockKeyControllerTest {
         assertEquals(1, mUnlocks);
     }
 
+    private void release(long pressedAt, long at) {
+        mNow = Math.max(mNow, START + at);
+        mController.onDpadDownRelease(START + pressedAt, START + at);
+    }
+
+    /** The first press was logged late, but its release was seen: the next one is no bounce. */
+    @Test
+    public void aPressSoonAfterTheReleaseCounts() {
+        press(0);
+        release(0, 10);
+        press(78);
+        press(268);
+        press(448);
+        assertEquals(0, mUnlocks);
+        press(638);
+        assertEquals(1, mUnlocks);
+    }
+
+    @Test
+    public void aBounceIsNoPressThoughItsReleaseWasSeen() {
+        for (int i = 0; i < 4; i++) {
+            long at = i * 200L;
+            press(at);
+            release(at, at + 3);
+            press(at + 6); // on pressing
+            release(at + 6, at + 85);
+            press(at + 114); // on letting go
+            release(at + 114, at + 118);
+        }
+        assertEquals(0, mUnlocks);
+        press(800);
+        assertEquals(1, mUnlocks);
+    }
+
+    /** The lock screen gets the logged press again, with its true and earlier time. */
+    @Test
+    public void theSamePressFromBothSourcesCountsOnceThoughItsReleaseWasSeen() {
+        for (int i = 0; i < 4; i++) {
+            long at = i * 200L;
+            press(at);
+            release(at, at + 40);
+            press(at - 50, 100);
+            press(at + 30, 30);
+        }
+        assertEquals(0, mUnlocks);
+    }
+
+    /** The log is behind: this is the release of the press before the last one. */
+    @Test
+    public void anOlderReleaseSaysNothingAboutTheLastPress() {
+        for (int i = 0; i < 4; i++) {
+            long at = i * 200L;
+            press(at);
+            release(at - 200, at + 5);
+            press(at + 45); // the same press, from the log
+        }
+        assertEquals(0, mUnlocks);
+    }
+
     /** A bounce handled late looks like a press of its own by the time it is handled. */
     @Test
     public void aBounceHandledLateIsNoPress() {
