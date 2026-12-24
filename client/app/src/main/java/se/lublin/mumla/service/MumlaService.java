@@ -142,16 +142,54 @@ public class MumlaService extends HumlaService implements
         }
 
         @Override
+        public void onLocked() {
+            mTheater.onLocked();
+        }
+
+        @Override
+        public void onUnlocking() {
+            mTheater.onUnlocked();
+        }
+
+        @Override
+        public boolean isScreenKeptDark() {
+            return mTheater.isOn();
+        }
+
+        @Override
         public void onUnlocked() {
+            mTheater.onUnlocked();
             notifyUserActivity(); // here, not in MumlaActivity: that one is not bound yet
         }
     };
+
+    private static final long READER_CHECK_MS = 2_000L;
+    /** Keeps the pocket-locked screen dark, whatever key is pressed. */
+    private final PocketTheater mTheater = new PocketTheater(new PocketTheater.Host() {
+        @Override
+        public boolean isAllowed() {
+            return mHardwareKeyBridge != null && TheaterSetting.isAllowed(MumlaService.this);
+        }
+
+        @Override
+        public boolean write(boolean on) {
+            return TheaterSetting.write(MumlaService.this, on);
+        }
+
+        @Override
+        public void checkReader() {
+            mUiHandler.removeCallbacks(mReaderSilent);
+            mUiHandler.postDelayed(mReaderSilent, READER_CHECK_MS);
+            mHardwareKeyBridge.checkReader();
+        }
+    });
+    private final Runnable mReaderSilent = mTheater::onReaderSilent;
 
     private BroadcastReceiver mTalkReceiver;
     PttSoundManager mPttSoundManager;
     Handler mUiHandler;
     private IdlePocketLock mIdlePocketLock;
-    private BroadcastReceiver mScreenOnReceiver;
+    private BroadcastReceiver mScreenOnReceiver; // on and off
     private volatile long mLastBusyToastTime = 0;
     private final SessionGateway mSessionGateway = new SessionGateway(this);
     /** The PTT state machine and its MumlaPtt thread (see {@link PttController}). */
@@ -595,8 +633,30 @@ public class MumlaService extends HumlaService implements
             public void onPocketOtherKeyPress(int keyCode) {
                 PocketLockState.notifyOtherKeyPress(keyCode);
             }
+
+            @Override
+            public void onReaderStarted() {
+                mUiHandler.post(mTheater::onReaderStarted);
+            }
+
+            @Override
+            public void onReaderAnswered() {
+                mUiHandler.post(mTheater::onReaderAnswered);
+            }
+
+            @Override
+            public void onReaderLost() {
+                if (mTheater.isOn()) {
+                    // Nobody would see the release of a press now, whoever reported it.
+                    onPttUpFromSource(PttEventDebouncer.Source.LOGCAT);
+                }
+                mUiHandler.post(mTheater::onReaderLost);
+            }
         });
         mHardwareKeyBridge.start();
+        if (PocketLockState.isLocked()) {
+            mTheater.onLocked(); // locked under an earlier instance of this service
+        }
 
         // Register auxiliary broadcast commands (ANNOUNCE_TIME, POCKET_LOCK)
         mAuxCommandReceiver = new BroadcastReceiver() {
@@ -671,6 +731,8 @@ public class MumlaService extends HumlaService implements
         GpsBeaconManager.getInstance(this).stop();
         SessionIdentity.setSource(null);
         TimezoneGuardianManager.getInstance(this).stop();
+        mTheater.onUnlocked(); // no key gets through without the service
+        mUiHandler.removeCallbacks(mReaderSilent);
         if (mHardwareKeyBridge != null) {
             mHardwareKeyBridge.stop();
             mHardwareKeyBridge = null;
@@ -1200,13 +1262,17 @@ public class MumlaService extends HumlaService implements
         mScreenOnReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                if (mIdlePocketLock != null) {
+                if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                    mTheater.onScreenOff();
+                } else if (mIdlePocketLock != null) {
                     mIdlePocketLock.onScreenOn();
                 }
             }
         };
         // A system broadcast: registering it needs no export flag on any API level.
-        registerReceiver(mScreenOnReceiver, new IntentFilter(Intent.ACTION_SCREEN_ON));
+        IntentFilter screen = new IntentFilter(Intent.ACTION_SCREEN_ON);
+        screen.addAction(Intent.ACTION_SCREEN_OFF);
+        registerReceiver(mScreenOnReceiver, screen);
     }
 
     private void stopIdlePocketLock() {

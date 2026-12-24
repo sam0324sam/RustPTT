@@ -35,6 +35,8 @@ public class PocketLockActivity extends Activity {
     private static final String TAG = "PocketLockActivity";
     private static final long UNLOCK_GRACE_WINDOW_MS = 900L;
     private static final long CLOSE_DIALOGS_THROTTLE_MS = 400L;
+    /** The shortest the G393 firmware accepts. */
+    private static final long SCREEN_TIMEOUT_MS = 10_000L;
     private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
 
     private static volatile PocketLockActivity sInstance;
@@ -82,7 +84,10 @@ public class PocketLockActivity extends Activity {
         public void onVolumeDownPress() {
             if (accepting()) {
                 // 短暫喚醒視窗搶回焦點，吃掉 ROM 放開時注入的合成音量下鍵 (25) 不外洩給系統 AudioService
-                acquireWakeFocus(2500L);
+                // 劇院模式下韌體不會點亮，也就不會注入，所以不點亮
+                if (!isScreenKeptDark()) {
+                    acquireWakeFocus(2500L);
+                }
                 mKeyController.onVolumeDownPress(false);
             }
         }
@@ -90,7 +95,6 @@ public class PocketLockActivity extends Activity {
         @Override
         public void onDpadDownPress(long pressUptimeMs) {
             if (accepting()) {
-                acquireWakeFocus(3500L);
                 mKeyController.onDpadDownPress(0, pressUptimeMs);
             }
         }
@@ -103,14 +107,10 @@ public class PocketLockActivity extends Activity {
         }
     };
 
-    private final Runnable mEnsureWakeFocusRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (!isFinishing() && !mIsUnlocking) {
-                acquireWakeFocus(2000L);
-            }
-        }
-    };
+    private static boolean isScreenKeptDark() {
+        PocketLockState.Actions service = PocketLockState.actions();
+        return service != null && service.isScreenKeptDark();
+    }
 
     public static boolean isLocked() {
         PocketLockActivity instance = sInstance;
@@ -187,16 +187,15 @@ public class PocketLockActivity extends Activity {
         Window win = getWindow();
         win.addFlags(
                 WindowManager.LayoutParams.FLAG_FULLSCREEN |
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
-                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
         );
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true);
-            setTurnScreenOn(true);
         }
 
         WindowManager.LayoutParams lp = win.getAttributes();
         lp.screenBrightness = 0.01f;
+        shortenScreenTimeout(lp);
         win.setAttributes(lp);
 
         View blackView = new View(this);
@@ -212,11 +211,19 @@ public class PocketLockActivity extends Activity {
         setContentView(blackView);
         blackView.requestFocus();
 
-        // 短暫持喚醒鎖 (2 秒) 反制 ROM 在 F4 長按時觸發的 Going to sleep，之後自動釋放讓螢幕自然滅屏進入省電休眠
-        acquireWakeFocus(2000L);
-        mHandler.postDelayed(mEnsureWakeFocusRunnable, 220);
-
         Log.i(TAG, "PocketLockActivity active (Display Blackout, Sleep Power-Save Enabled & Decoupled KeyController)");
+    }
+
+    /**
+     * The screen goes off after 10 s here, not after the system's 30 s. There is no public API for
+     * a single window; where the field is missing or blocked, the system timeout stays.
+     */
+    private static void shortenScreenTimeout(WindowManager.LayoutParams lp) {
+        try {
+            WindowManager.LayoutParams.class.getField("userActivityTimeout").setLong(lp, SCREEN_TIMEOUT_MS);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Log.i(TAG, "No screen timeout of its own: " + e);
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -352,8 +359,10 @@ public class PocketLockActivity extends Activity {
         Log.i(TAG, "Unlocked by 5 clean DPAD_DOWN clicks! Playing ACK and buffering release event.");
 
         if (service != null) {
+            service.onUnlocking();
             service.playUnlockAck();
         }
+        acquireWakeFocus(2000L); // 解鎖才點亮螢幕
 
         mHandler.removeCallbacks(mFinishRunnable);
         mHandler.postDelayed(mFinishRunnable, 500);

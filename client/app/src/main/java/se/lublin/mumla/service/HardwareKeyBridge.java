@@ -35,6 +35,8 @@ public final class HardwareKeyBridge {
     private static final String TAG = "HardwareKeyBridge";
     private static final long[] BACKOFF_DELAYS_MS = { 1000L, 2000L, 5000L, 30_000L };
     private static final int MAX_CONSECUTIVE_FAILURES = 8;
+    /** Our own line under the tag we read: seeing it proves that the key lines come through too. */
+    private static final String CHECK_LINE = "Mumla key reader check";
     private static final long HEALTHY_RUN_RESET_MS = 30_000L;
     /** Keeps the CPU up to handle a key, and the ones that follow it, while the screen stays off. */
     private static final long KEY_WAKE_LOCK_MS = 3_000L;
@@ -51,6 +53,15 @@ public final class HardwareKeyBridge {
         /** @param pressUptimeMs when the line was read, on the clock of {@code KeyEvent.getEventTime} */
         void onPocketDpadDownPress(long pressUptimeMs);
         void onPocketOtherKeyPress(int keyCode);
+
+        /** The log is being read. Reader thread, as the next two. */
+        void onReaderStarted();
+
+        /** The line of {@link #checkReader} came through. */
+        void onReaderAnswered();
+
+        /** The log cannot be read any more; {@link #onReaderStarted} follows if it can again. */
+        void onReaderLost();
 
         /**
          * WindowManager logged the PTT key ({@link PttKeyPrewarm#PTT_KEYCODE}) before the vendor's
@@ -146,6 +157,7 @@ public final class HardwareKeyBridge {
                         "logcat", "-b", "system", "-b", "main", "-T", "1", "-v", "raw", "-s", "WindowManager:D"
                 });
                 mLogcatProcess = proc;
+                mCallback.onReaderStarted();
 
                 boolean sleepVolUpDown = false;
                 long sleepVolUpDownMs = 0L;
@@ -156,6 +168,10 @@ public final class HardwareKeyBridge {
                         new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
                     while (mRunning && (line = reader.readLine()) != null) {
+                        if (line.contains(CHECK_LINE)) {
+                            mCallback.onReaderAnswered();
+                            continue;
+                        }
                         if (PttKeyPrewarm.isPttKeyLine(line)) {
                             // Not exclusive: the same line still feeds the checks below.
                             mPttHandler.postAtFrontOfQueue(mPttKeyLineRunnable);
@@ -217,6 +233,7 @@ public final class HardwareKeyBridge {
                     Log.w(TAG, "Key log lost during a PTT press: ending it");
                     mPttHandler.post(mTalkUpRunnable);
                 }
+                mCallback.onReaderLost();
                 destroyProcessQuietly(proc);
                 if (mLogcatProcess == proc) {
                     mLogcatProcess = null;
@@ -254,6 +271,12 @@ public final class HardwareKeyBridge {
                 break;
             }
         }
+    }
+
+    /** Writes a line for the reader to find; see {@link Callback#onReaderAnswered}. */
+    void checkReader() {
+        mKeyWakeLock.acquire(KEY_WAKE_LOCK_MS);
+        Log.d("WindowManager", CHECK_LINE);
     }
 
     /** Ends the press at its release line: with the screen off no "ptt.up" follows. */

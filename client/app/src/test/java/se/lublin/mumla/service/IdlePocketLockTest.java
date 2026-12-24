@@ -41,6 +41,9 @@ public class IdlePocketLockTest {
             @Override public void announceTime() { }
             @Override public void adjustVolume(int delta) { }
             @Override public void playUnlockAck() { }
+            @Override public void onLocked() { }
+            @Override public void onUnlocking() { }
+            @Override public boolean isScreenKeptDark() { return false; }
             @Override public void onUnlocked() { lock.onUserActivity(); }
         });
         lock.onUserActivity();

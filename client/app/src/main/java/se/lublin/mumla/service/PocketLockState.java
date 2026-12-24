@@ -32,6 +32,15 @@ public final class PocketLockState {
 
         void playUnlockAck();
 
+        /** The lock screen is up. */
+        void onLocked();
+
+        /** Unlocking begins; the lock screen goes away shortly after. */
+        void onUnlocking();
+
+        /** Whether the locked screen stays dark whatever key is pressed. */
+        boolean isScreenKeptDark();
+
         /** The lock screen is gone (unlocked or dismissed). */
         void onUnlocked();
     }
@@ -50,6 +59,10 @@ public final class PocketLockState {
 
     public static void attach(Screen screen) {
         sScreen = screen;
+        Actions actions = sActions;
+        if (actions != null) {
+            actions.onLocked();
+        }
     }
 
     public static void detach(Screen screen) {
