@@ -47,7 +47,7 @@
   * **閒置自動上鎖（對講機）**：在頻道裡 3 分鐘沒有按鍵或觸控就自動上鎖；手機版上鎖時不接受 PTT。
   * **手動上鎖（對講機）**：長按音量下鍵約 1 秒，亮屏或熄屏都可以。熄屏時韌體會把短按也報成長按，所以由 App 依按下與放開的時間判斷。
   * 進入鎖定後攔截正面按鍵（OK、返回、方向鍵、選單鍵）與誤觸，10 秒沒有操作就熄屏。
-  * **上鎖後按鍵不亮屏（每台要授權一次）**：`adb shell pm grant se.lublin.mumla android.permission.WRITE_SECURE_SETTINGS`。授權後，上鎖期間 App 會開啟系統的 `theater_mode_on`，按鍵只在暗處作用，解鎖才亮屏；沒授權的機器按鍵會亮屏，10 秒後熄滅。移除 App 再重裝要重新授權。
+  * **上鎖後按鍵不亮屏（每台要授權一次）**：需要 `WRITE_SECURE_SETTINGS`，用 [`install-radio.sh`](../client/tools/install-radio.sh) 安裝時會一併授權（指令見 [README](../README.md#快速開始)）。授權後，上鎖期間 App 會開啟系統的 `theater_mode_on`，按鍵只在暗處作用，解鎖才亮屏；沒授權的機器按鍵會亮屏，10 秒後熄滅。移除 App 再重裝要重新授權。
   * **上鎖時按電源鍵也不亮**：App 確認讀得到按鍵後立刻熄屏，背光來不及亮。關機選單要先解鎖，再長按電源鍵。
   * **畫面全黑時的退路**：App 當掉、卡住或讀不到按鍵時，按電源鍵會亮屏並由系統解除設定；重開機或重新啟動 App 也會解除。這款韌體不能用 `adb shell settings put` 解除，接電腦時先 `adb shell am force-stop se.lublin.mumla`，再 `adb shell am start -n se.lublin.mumla/.app.MumlaActivity`。
   * **解鎖連按有聲音**：第 2 下起每下一聲短音，中斷時一聲低音，成功時是解鎖音。
