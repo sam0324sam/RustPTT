@@ -18,8 +18,8 @@ public class SleepKeyTrackerTest {
     }
 
     @Test
-    public void aDoubleClickIsTwoPressesForEveryKey() {
-        for (int key : new int[]{VOL_DOWN, VOL_UP, DPAD_DOWN}) {
+    public void aDoubleClickIsTwoPresses() {
+        for (int key : new int[]{VOL_UP, DPAD_DOWN}) {
             expect(SleepKeyTracker.Edge.DOWN, key, 1000);
             expect(SleepKeyTracker.Edge.UP, key, 1080);
             expect(SleepKeyTracker.Edge.DOWN, key, 1230);
@@ -30,7 +30,7 @@ public class SleepKeyTrackerTest {
     @Test
     public void keysPressedTogetherAreKeptApart() {
         expect(SleepKeyTracker.Edge.DOWN, VOL_UP, 1000);
-        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 1050);
+        t.onHeld(VOL_DOWN, 1050);
         expect(SleepKeyTracker.Edge.UP, VOL_UP, 1100);
         expect(SleepKeyTracker.Edge.UP, VOL_DOWN, 1150);
     }
@@ -39,8 +39,6 @@ public class SleepKeyTrackerTest {
     public void aLostReleaseDoesNotTurnTheNextPressIntoOne() {
         expect(SleepKeyTracker.Edge.DOWN, VOL_UP, 1000);
         expect(SleepKeyTracker.Edge.DOWN, VOL_UP, 4001);
-        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 10_000);
-        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 20_001);
         expect(SleepKeyTracker.Edge.DOWN, DPAD_DOWN, 5000);
         expect(SleepKeyTracker.Edge.DOWN, DPAD_DOWN, 6501);
     }
@@ -52,17 +50,19 @@ public class SleepKeyTrackerTest {
         expect(SleepKeyTracker.Edge.DOWN, VOL_UP, 1200);
     }
 
-    /** Taken for a press, the release would start a hold that nothing ends: a replay by itself. */
+    /** Its press has a line of its own: a release is never taken for one, however late or alone. */
     @Test
-    public void volumeDownHeldForSecondsIsStillReleased() {
-        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 1000);
-        expect(SleepKeyTracker.Edge.UP, VOL_DOWN, 9000);
+    public void theKeyLineOfVolumeDownIsNeverAPress() {
+        expect(SleepKeyTracker.Edge.NONE, VOL_DOWN, 1000);
+        t.onHeld(VOL_DOWN, 1000);
+        expect(SleepKeyTracker.Edge.UP, VOL_DOWN, 61_000);
+        expect(SleepKeyTracker.Edge.NONE, VOL_DOWN, 61_100);
     }
 
     /** Where nothing keeps the screen dark, the press itself lights it before the release. */
     @Test
     public void volumeDownReleasedAfterTheScreenLitUpIsReleased() {
-        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 1000);
+        t.onHeld(VOL_DOWN, 1000);
         assertEquals(SleepKeyTracker.Edge.UP, t.onKeyLine(VOL_DOWN, true, 1100));
         assertEquals(SleepKeyTracker.Edge.NONE, t.onKeyLine(VOL_DOWN, true, 1300));
     }
@@ -73,6 +73,6 @@ public class SleepKeyTrackerTest {
         assertEquals(SleepKeyTracker.Edge.NONE, t.onKeyLine(VOL_DOWN, true, 1000));
         t.onHeld(VOL_DOWN, 2000);
         expect(SleepKeyTracker.Edge.UP, VOL_DOWN, 5500);
-        expect(SleepKeyTracker.Edge.DOWN, VOL_DOWN, 7000);
+        expect(SleepKeyTracker.Edge.NONE, VOL_DOWN, 7000);
     }
 }

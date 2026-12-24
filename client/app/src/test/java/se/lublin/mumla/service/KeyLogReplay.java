@@ -93,7 +93,11 @@ final class KeyLogReplay {
         @Override public void onPocketLock() { onMain(KeyLogReplay.this::lock); }
         @Override public boolean isPocketLocked() { return locked; }
         @Override public void keepAwake() { }
-        @Override public void writeLogLine(String line) { if (mOwnLinesReachLogd) logd("main", "own " + line); }
+        @Override public void writeLogLine(String line) {
+            if (!mOwnLinesReachLogd) return;
+            logd("main", "own " + line);
+            logd("system", "own " + line);
+        }
         @Override public void onVolumeDownPress() { onLockScreen(KeyLogReplay.this::volumeDown); }
         @Override public void onVolumeDownRelease() { onLockScreen(PocketLockKeyController::onVolumeDownRelease); }
         @Override public void onVolumeUpEvent(boolean isDown) { onLockScreen(s -> s.onVolumeUpEvent(isDown, 0)); }

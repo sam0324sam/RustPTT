@@ -1,6 +1,7 @@
 package se.lublin.mumla.service;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -279,6 +280,7 @@ public final class HardwareKeyBridge {
         @Override
         public void writeLogLine(String line) {
             Log.d(TAG, line);
+            writeSystemLogLine(line);
         }
 
         @Override
@@ -352,6 +354,17 @@ public final class HardwareKeyBridge {
             return Integer.parseInt(line.substring(start, end));
         } catch (NumberFormatException e) {
             return -1;
+        }
+    }
+
+    /** The firmware's own key lines go to the system log. {@link Log} has no public way to write there. */
+    @SuppressLint({"PrivateApi", "DiscouragedPrivateApi", "BlockedPrivateApi", "SoonBlockedPrivateApi"})
+    private static void writeSystemLogLine(String line) {
+        try {
+            Log.class.getDeclaredMethod("println_native", int.class, int.class, String.class, String.class)
+                    .invoke(null, 3 /* LOG_ID_SYSTEM */, Log.DEBUG, TAG, line);
+        } catch (ReflectiveOperationException e) {
+            Log.w(TAG, "Cannot write to the system log", e);
         }
     }
 

@@ -209,6 +209,27 @@ public class KeyLogReplayTest {
         assertEquals(List.of("replay", "volume -1", "unlock"), radio.what());
     }
 
+    /** As in a radio's log: a line that logd had held back came between, and the press never arrived. */
+    @Test
+    public void aVolumeDownPressCountsThoughItsKeyLineIsLost() {
+        assertEquals(List.of("600 replay"), lockedRadio().logdHoldsRepeats()
+                .play(withoutPressLines(releasedAt("volume-down-tap-dark", 900))).thenNothing().actions);
+        assertEquals(List.of("1000 lock"), radio().logdHoldsRepeats()
+                .play(withoutPressLines(releasedAt("volume-down-tap-dark", 1_500))).thenNothing().actions);
+        assertEquals(List.of("519 volume -1"), lockedRadio().logdHoldsRepeats()
+                .play(withoutPressLines(KeyLogReplay.read("volume-down-twice-dark"))).thenNothing().actions);
+        assertEquals(List.of(), lockedRadio().logdHoldsRepeats()
+                .play(withoutPressLines(KeyLogReplay.read("volume-down-tap-dark"))).thenNothing().actions);
+    }
+
+    private static List<String> withoutPressLines(List<String> recording) {
+        List<String> lines = new ArrayList<>(recording);
+        for (int i = lines.size() - 1; i > 0; i--) {
+            if (lines.get(i).contains("p3.down")) lines.remove(--i);
+        }
+        return lines;
+    }
+
     /** The recording with its last Volume- line, the release, moved to {@code ms}. */
     private static List<String> releasedAt(String recording, int ms) {
         List<String> lines = new ArrayList<>(KeyLogReplay.read(recording));

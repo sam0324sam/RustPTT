@@ -34,7 +34,7 @@ final class KeyLogInterpreter {
         /** Another key may follow while the screen stays off. */
         void keepAwake();
 
-        /** Writes a line to the log, between two that would otherwise be the same. */
+        /** Writes a line to the main and system logs, between two that would otherwise be the same. */
         void writeLogLine(String line);
 
         // Keys of the locked radio while the screen is off.
@@ -60,6 +60,7 @@ final class KeyLogInterpreter {
     private final SleepPttTracker mPttTracker = new SleepPttTracker();
     private SleepKeyTracker mSleepKeys = new SleepKeyTracker();
     private int mSleepKeyLines;
+    private boolean mLastKeyLit;
     private volatile long mSleepReleaseMs = -LATE_BROADCAST_MS;
 
     KeyLogInterpreter(@NonNull Output output, @NonNull LockKeyHold.Timer lockTimer) {
@@ -97,10 +98,8 @@ final class KeyLogInterpreter {
             }
         } else if (line.contains("interceptKeyTq keycode=")) {
             int keyCode = HardwareKeyBridge.parseInterceptKeyCode(line);
-            // Volume- too is read here, not from its "unipro.hotkey.p3.down": that line
-            // is the same for every press, so logd held the second back until after
-            // the double-click window.
             boolean interactive = !line.contains("interactive=false");
+            mLastKeyLit = interactive;
             if (interactive && keyCode == KeyEvent.KEYCODE_DPAD_DOWN && mSleepKeys.isHeld(keyCode)
                     && mOutput.isPocketLocked()) {
                 mOutput.onDpadDownRelease();
@@ -109,10 +108,21 @@ final class KeyLogInterpreter {
             if (keyCode == KeyEvent.KEYCODE_F4) {
                 mLockKeyHold.onKeyLine(edge, interactive);
             }
-            if (edge != SleepKeyTracker.Edge.NONE && mOutput.isPocketLocked()) {
-                mOutput.keepAwake();
-                onPocketSleepKey(keyCode, edge == SleepKeyTracker.Edge.DOWN);
-            }
+            onSleepKeyEdge(keyCode, edge);
+        } else if (line.contains("unipro.hotkey.p3.down") && !mLastKeyLit) {
+            // Volume- is pressed. Its key line comes just before, but a reader may never get that
+            // one: when this line makes logd write out an older one it held back, logd starts
+            // reading after the old line, past the key line.
+            mSleepKeys.onHeld(KeyEvent.KEYCODE_F4, nowMs);
+            mLockKeyHold.onKeyLine(SleepKeyTracker.Edge.DOWN, false);
+            onSleepKeyEdge(KeyEvent.KEYCODE_F4, SleepKeyTracker.Edge.DOWN);
+        }
+    }
+
+    private void onSleepKeyEdge(int keyCode, SleepKeyTracker.Edge edge) {
+        if (edge != SleepKeyTracker.Edge.NONE && mOutput.isPocketLocked()) {
+            mOutput.keepAwake();
+            onPocketSleepKey(keyCode, edge == SleepKeyTracker.Edge.DOWN);
         }
     }
 
