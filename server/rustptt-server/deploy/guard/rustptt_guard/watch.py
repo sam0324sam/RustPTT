@@ -14,7 +14,7 @@ log = logging.getLogger("rustptt_guard")
 def step(cloud, cfg, st, secrets, notifier, data_dir, *, clock=time.time, sleep=time.sleep,
          run=subprocess.run, http_get=deploy.http_get, ping=deploy.udp_ping) -> str:
     """One round for one site. Returns what it did: skip-paused, not-set-up, busy, api-error, wait, missing-1,
-    created, started, deployed, ok or failed."""
+    created, started, deployed, ok, silent or failed."""
     name = cfg.name
 
     def paused():
@@ -85,7 +85,7 @@ def _reconcile(cloud, cfg, st, notifier, data_dir, clock, sleep, run, http_get, 
                                   f"對講機可按「立即檢查更新」", dedupe_s=0)
                     deploy.prune_cache(get_cache(), cfg, data_dir, st, run)
             ota_mirror.mirror_quietly(cfg, st, data_dir, run=run, clock=clock)
-            return "ok"
+            return _check_answer(cfg, st, notifier, ping, save)
         if not st.eip_id or not st.eip_ip:  # state lost: the tags find everything again
             provision.ensure_base(cloud, cfg, st, sleep=sleep)
             save()
@@ -103,6 +103,25 @@ def _reconcile(cloud, cfg, st, notifier, data_dir, clock, sleep, run, http_get, 
         log.warning("%s: step failed: %s: %s", name, type(e).__name__, e)
         notifier.send(f"failed-{name}", f"RustPTT {name} 重建失敗: {type(e).__name__}: {str(e)[:200]}")
         return "failed"
+
+
+def _check_answer(cfg, st, notifier, ping, save):
+    """The machine runs, but does the server on it answer? Only tells the user: a rebuild would not cure a blocked
+    port, and it would throw away the names, tracks and logs on the machine."""
+    where = f"{st.eip_ip}:{cfg.port}"
+    if ping(st.eip_ip, cfg.port):
+        if st.silent_streak >= SILENT_ROUNDS:
+            notifier.send(f"answers-{cfg.name}", f"RustPTT {cfg.name} 伺服器恢復回應 ✅ {where}", dedupe_s=0)
+        if st.silent_streak:
+            st.silent_streak = 0
+            save()
+        return "ok"
+    st.silent_streak += 1
+    save()
+    if st.silent_streak >= SILENT_ROUNDS:
+        notifier.send(f"silent-{cfg.name}", f"⚠️ RustPTT {cfg.name} 主機開著，但伺服器沒有回應（{where}）。"
+                      f"看守不會自動重建，請人工檢查；重裝伺服器：redeploy {cfg.name}")
+    return "silent"
 
 
 def _create(cloud, cfg, st, notifier, data_dir, clock, sleep, paused, save):
@@ -152,6 +171,7 @@ def _deploy(cloud, cfg, st, secrets, notifier, data_dir, clock, sleep, run, http
 
 INTERVAL = 30  # seconds between rounds: how long a dead server can go unnoticed
 FAST_INTERVAL = 10  # ...and while a rebuild is under way (confirming a miss, a new machine booting)
+SILENT_ROUNDS = 4  # rounds in a row without an answer before the user is told: about 2 minutes, not one lost packet
 FAST = ("missing-1", "created", "wait")
 
 

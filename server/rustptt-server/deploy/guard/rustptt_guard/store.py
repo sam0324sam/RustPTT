@@ -23,6 +23,7 @@ class SiteState:
     billing: str = ""
     deployed_instance_id: str = ""
     missing_streak: int = 0
+    silent_streak: int = 0  # rounds in a row in which the machine ran but the server did not answer
     create_nonce: str = ""  # identifies one rebuild attempt: the ClientToken of CreateInstance derives from it
     rebuild_started: float = 0.0  # when the guard began rebuilding a lost instance (for the elapsed time in the notice)
     image_id: str = ""  # the system image resolved once from image_name_pattern; every later create reuses it
