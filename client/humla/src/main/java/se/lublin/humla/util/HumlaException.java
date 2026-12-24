@@ -132,6 +132,8 @@ public class HumlaException extends Exception implements Parcelable {
         PING_TIMEOUT,
         SOCKET_EOF,
         SOCKET_IO_ERROR,
-        NETWORK_LOST
+        NETWORK_LOST,
+        /** The mic or the speaker did not start: ended by us, and retried like a lost connection. */
+        AUDIO_FAILED
     }
 }

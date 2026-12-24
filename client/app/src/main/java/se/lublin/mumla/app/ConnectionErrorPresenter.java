@@ -36,10 +36,10 @@ public final class ConnectionErrorPresenter {
         @StringRes public final int title;
         /** The server's message (may be null). */
         @Nullable public final String message;
-        /** Show {@link R.string#unknown} instead of {@link #message} (there is no error at all). */
-        public final boolean messageUnknown;
-        /** Non-null: append "attempting to reconnect (detail)" ({@link R.string#attempting_reconnect}). */
-        @Nullable public final String reconnectDetail;
+        /** Shown instead of {@link #message}, unless 0. */
+        @StringRes public final int messageRes;
+        /** Put the message into {@link R.string#attempting_reconnect}. */
+        public final boolean reconnecting;
         /** Show a password field. */
         public final boolean passwordField;
         @StringRes public final int positiveLabel;
@@ -48,21 +48,21 @@ public final class ConnectionErrorPresenter {
         @Nullable public final Action negative;
         @StringRes public final int negativeLabel;
 
-        DialogSpec(@StringRes int title, @Nullable String message, boolean messageUnknown,
-                   @Nullable String reconnectDetail, boolean passwordField,
+        DialogSpec(@StringRes int title, @Nullable String message, @StringRes int messageRes,
+                   boolean reconnecting, boolean passwordField,
                    @StringRes int positiveLabel, @NonNull Action positive, @Nullable Action negative) {
-            this(title, message, messageUnknown, reconnectDetail, passwordField, positiveLabel, positive,
+            this(title, message, messageRes, reconnecting, passwordField, positiveLabel, positive,
                     negative, android.R.string.cancel);
         }
 
-        DialogSpec(@StringRes int title, @Nullable String message, boolean messageUnknown,
-                   @Nullable String reconnectDetail, boolean passwordField,
+        DialogSpec(@StringRes int title, @Nullable String message, @StringRes int messageRes,
+                   boolean reconnecting, boolean passwordField,
                    @StringRes int positiveLabel, @NonNull Action positive, @Nullable Action negative,
                    @StringRes int negativeLabel) {
             this.title = title;
             this.message = message;
-            this.messageUnknown = messageUnknown;
-            this.reconnectDetail = reconnectDetail;
+            this.messageRes = messageRes;
+            this.reconnecting = reconnecting;
             this.passwordField = passwordField;
             this.positiveLabel = positiveLabel;
             this.positive = positive;
@@ -74,35 +74,30 @@ public final class ConnectionErrorPresenter {
     /** The second question before the reconnect is really cancelled. */
     @NonNull
     public static DialogSpec confirmCancelReconnect(@NonNull String message) {
-        return new DialogSpec(R.string.cancel_reconnect, message, false, null, false,
+        return new DialogSpec(R.string.cancel_reconnect, message, 0, false, false,
                 R.string.keep_reconnecting, Action.KEEP_RECONNECTING,
                 Action.CANCEL_RECONNECT, R.string.stop_reconnecting);
     }
 
-    /**
-     * @param info     the disconnect
-     * @param hasError whether the service holds an error at all (without one the message is "unknown")
-     */
     @NonNull
-    public static DialogSpec present(@NonNull DisconnectInfo info, boolean hasError) {
+    public static DialogSpec present(@NonNull DisconnectInfo info) {
         switch (info.kind) {
             case RECONNECTING:
-                return new DialogSpec(R.string.connectionRefused, info.message, false,
-                        info.detail != null ? info.detail : "unknown", false,
+                return new DialogSpec(R.string.connectionRefused, info.message, info.summary, true, false,
                         R.string.keep_reconnecting, Action.KEEP_RECONNECTING,
                         Action.CONFIRM_CANCEL_RECONNECT, R.string.stop_reconnecting);
             case WRONG_PASSWORD:
-                return new DialogSpec(R.string.invalid_password, info.message, false, null, true,
+                return new DialogSpec(R.string.invalid_password, info.message, 0, false, true,
                         R.string.reconnect, Action.RECONNECT_WITH_PASSWORD, Action.DISMISS);
             case KICKED:
                 // Kicked, e.g. the same name logged in on another device. Auto-reconnect is off;
                 // reconnecting here is the user's choice (it takes the name back).
                 return new DialogSpec(R.string.kicked_title,
                         info.detail != null && !info.detail.isEmpty() ? info.detail : info.message,
-                        false, null, false, R.string.reconnect, Action.RECONNECT, Action.DISMISS);
+                        0, false, false, R.string.reconnect, Action.RECONNECT, Action.DISMISS);
             default:
-                return new DialogSpec(R.string.connectionRefused, hasError ? info.message : null, !hasError,
-                        null, false, android.R.string.ok, Action.DISMISS, null);
+                return new DialogSpec(R.string.connectionRefused, info.message, info.summary,
+                        false, false, android.R.string.ok, Action.DISMISS, null);
         }
     }
 }

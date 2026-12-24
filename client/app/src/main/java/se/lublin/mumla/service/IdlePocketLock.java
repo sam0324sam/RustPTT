@@ -26,18 +26,18 @@ final class IdlePocketLock {
         void lock();
     }
 
-    private final Handler mHandler;
+    private final BatteryMonitor.Scheduler mScheduler;
     private final Host mHost;
     private final LongSupplier mClock;
     private volatile long mLastActivityMs; // PTT may come off the main thread
     private final Runnable mCheck = this::check;
 
     IdlePocketLock(Handler handler, Host host) {
-        this(handler, host, SystemClock::elapsedRealtime);
+        this(BatteryMonitor.Scheduler.on(handler), host, SystemClock::elapsedRealtime);
     }
 
-    IdlePocketLock(Handler handler, Host host, LongSupplier clock) {
-        mHandler = handler;
+    IdlePocketLock(BatteryMonitor.Scheduler scheduler, Host host, LongSupplier clock) {
+        mScheduler = scheduler;
         mHost = host;
         mClock = clock;
         mLastActivityMs = clock.getAsLong();
@@ -51,10 +51,10 @@ final class IdlePocketLock {
 
     /** The conditions (setting, connection, lock state) may have changed: re-arm or disarm. */
     void reschedule() {
-        mHandler.removeCallbacks(mCheck);
+        mScheduler.removeCallbacks(mCheck);
         long remaining = remaining();
         if (remaining >= 0) {
-            mHandler.postDelayed(mCheck, remaining);
+            mScheduler.postDelayed(mCheck, remaining);
         }
     }
 
@@ -75,17 +75,17 @@ final class IdlePocketLock {
     }
 
     void stop() {
-        mHandler.removeCallbacks(mCheck);
+        mScheduler.removeCallbacks(mCheck);
     }
 
     private void check() {
-        mHandler.removeCallbacks(mCheck);
+        mScheduler.removeCallbacks(mCheck);
         long remaining = remaining();
         if (remaining == 0) {
             Log.i(TAG, "idle " + mHost.idleLockMinutes() + " min in a channel -> pocket lock");
             mHost.lock(); // re-armed by the next activity (unlocking resumes MumlaActivity)
         } else if (remaining > 0) {
-            mHandler.postDelayed(mCheck, remaining);
+            mScheduler.postDelayed(mCheck, remaining);
         }
     }
 

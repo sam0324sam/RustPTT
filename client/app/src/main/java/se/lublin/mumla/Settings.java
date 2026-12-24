@@ -64,7 +64,7 @@ public class Settings {
     private static final int DEFAULT_RATE_INT = 48000;
 
     public static final String PREF_INPUT_QUALITY = "input_bitrate";
-    public static final int DEFAULT_INPUT_QUALITY = 40000;
+    public static final int DEFAULT_INPUT_QUALITY = 34000;
 
     public static final String PREF_AMPLITUDE_BOOST = "inputVolume";
     public static final Integer DEFAULT_AMPLITUDE_BOOST = 100;

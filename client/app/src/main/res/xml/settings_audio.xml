@@ -62,7 +62,7 @@
             app:multiplier="1000"
             app:max="96"
             app:min="8"
-            android:defaultValue="40"
+            android:defaultValue="34"
             android:text=" bps"
             app:iconSpaceReserved="false"/>
 

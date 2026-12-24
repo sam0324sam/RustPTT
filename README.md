@@ -82,13 +82,20 @@
    ```
    Windows、Docker、中國大陸 VPS 與搶佔式主機自動重建的作法見 [docs/server.md](docs/server.md#安裝)。
 2. **安裝 App**：把 APK 裝到對講機或 Android 手機。
-   想讓 G393 上鎖後按鍵不亮屏，每台接電腦執行一次：
+   對講機接上電腦，用 [`install-radio.sh`](client/tools/install-radio.sh) 安裝並授權（Windows 用 Git Bash）：
 
    ```bash
+   client/tools/install-radio.sh RustPTT.apk
+   ```
+
+   之後更新 App 不用重做，**新機或移除重裝後要再執行一次**。App 已經裝好時，也可以只授權，再重新啟動 App：
+
+   ```bash
+   adb shell pm grant se.lublin.mumla android.permission.READ_LOGS
    adb shell pm grant se.lublin.mumla android.permission.WRITE_SECURE_SETTINGS
    ```
 
-   之後更新 App 不用重做，移除重裝才要。沒有授權也能用，只是上鎖時按鍵會亮屏，10 秒後熄滅。
+   App 不會提示缺少授權。少了 `READ_LOGS`，靠系統紀錄讀取的按鍵（例如熄屏時的音量下鍵）會沒有反應；少了 `WRITE_SECURE_SETTINGS`，上鎖時按鍵會亮屏，10 秒後熄滅。
 3. **加入伺服器**：新增伺服器，填主機位址、埠 `64738` 與伺服器密碼；名字可不填（預設 `User`），建議每台取不同名字，同名時後來的會變成 `小明_2`。之後開機會自動連線，回到上次的頻道。
    要部署很多台時，把同一份設定檔放到每台的 `/sdcard/mumla_config.json`（[欄位與範例](docs/config-file.md)），App 會把它列在「預設」伺服器清單。
 4. **管理者**：伺服器啟動時設定 `MUMBLE_SUPERUSER_PASSWORD`，在自己的手機上以使用者名稱 `SuperUser` 和這組密碼登入，就會出現管理選項。`SuperUser` 只能用這組密碼登入，伺服器密碼不行。管理員帳號不要放到隊員的對講機上。
@@ -109,7 +116,8 @@
 
 | 燈號（G393） | 意思 |
 | :--- | :--- |
-| 紅燈恆亮 | 正在發話 |
+| 紅燈恆亮 | 正在發話，對方聽得到 |
+| 紅燈一亮一滅（各 0.3 秒） | 還不能講話（等伺服器或麥克風），或再 10 秒就到 60 秒上限 |
 | 綠燈恆亮 | 正在收聽 |
 | 綠燈每 4.5 秒短閃 | 已連線、待機中 |
 | 紅燈慢閃 | 斷線 |

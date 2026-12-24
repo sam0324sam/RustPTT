@@ -934,9 +934,8 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
             case CONNECTION_LOST:
                 IMumlaService current = getService();
                 if (current != null && !current.isErrorShown()) {
-                    HumlaException error = current.getConnectionError();
                     mErrorDialog = showConnectionError(ConnectionErrorPresenter.present(
-                            DisconnectInfo.from(error, current.isReconnecting()), error != null));
+                            DisconnectInfo.from(current.getConnectionError(), current.isReconnecting())));
                 }
                 break;
         }
@@ -946,9 +945,9 @@ public class MumlaActivity extends BaseClarityActivity implements ListView.OnIte
     private AlertDialog showConnectionError(@NonNull ConnectionErrorPresenter.DialogSpec spec) {
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
         builder.setTitle(spec.title);
-        String message = spec.messageUnknown ? getString(R.string.unknown) : spec.message;
-        if (spec.reconnectDetail != null) {
-            message = message + "\n\n" + getString(R.string.attempting_reconnect, spec.reconnectDetail);
+        String message = spec.messageRes != 0 ? getString(spec.messageRes) : spec.message;
+        if (spec.reconnecting) {
+            message = getString(R.string.attempting_reconnect, message);
         }
         builder.setMessage(message);
         final EditText passwordField;

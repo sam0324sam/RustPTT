@@ -13,13 +13,13 @@
 | **語音降噪與強風防護** | 傳統頻譜減法（Speex / 系統硬體 NS），在手機上執行 | **AI 降噪移到 [RustPTT-Server](server.md)（DPDFNet 16 kHz＋音量平衡）**；手機 TX 只做 `80 Hz HPF + AdaptiveWindGuard 強風保護 + -1 dBFS 柔性限幅 + Opus VBR/FEC`，RX 只做 `100 Hz 小喇叭保護 HPF + 柔性限幅` | **降噪更乾淨、手機更省電，所有收聽者聽到的聲音一致** |
 | **TX/RX 提示音與信令機制** | Java `AudioTrack` + 180 ms 麥克風回錄尾音（易破音） | **全 Rust `RxToneGenerator` 降噪後合成 48 kHz（`900→1200 Hz` 開始／`650 Hz` 結束）＋`20 ms` 靜音間隔＋`100 ms` FIFO 排空＋`300 ms` 尾包過濾** | **零破音、零尾音洩漏、收發端一致** |
 | **接收抖動延遲與待機功耗** | 固定 `70 ms` Jitter + 每 `250 ms` 空轉喚醒 + 長駐 `WakeLock` | **自適應 Jitter（`20 ms` 起跳、上限 `100 ms`、每段話開頭預緩衝 2 包）＋ Opus PLC（`0–40 ms` 補幀、`40–80 ms` 淡出）＋ `1.5 s` 斷話判定 ＋ 純 `Condvar` 待機（`0 次/小時`）＋ 按需 `WakeLock`** | **延遲降 `50ms+`、開頭不斷字、弱網不誤斷、深層休眠** |
-| **硬體狀態燈號（G393）** | 原廠固定綠閃 1s/6s（斷線／接收無提示） | **Rust `hardware_led` 國際 DMR/PoC 標準（TX 恆紅、RX 恆綠、待機綠短閃 200/4500ms、斷線紅閃、低電量橘閃、佔線紅快閃）** | **無需 root、直覺辨識收發與連線狀態** |
+| **硬體狀態燈號（G393）** | 原廠固定綠閃 1s/6s（斷線／接收無提示） | **Rust `hardware_led` 國際 DMR/PoC 標準（TX 恆紅、等待與快到時限紅燈 300/300ms、RX 恆綠、待機綠短閃 200/4500ms、斷線紅閃、低電量橘閃、佔線紅快閃）** | **無需 root、直覺辨識收發與連線狀態** |
 | **語音熱路徑 GC 分配** | JavaCPP `Pointer`＋每包 `DatagramPacket`/`ByteBuffer`/`Result` | **TX 融合管線＋UDP 緩衝池＋原地 Varint/混音** | **通話期間核心熱路徑零 GC 分配** |
 | **實機 Native Heap（Anysecu G393）** | `38,284 KB`（熱機連線） | **`31,444 KB`**（`Java Heap 6,624 KB`） | **省下約 `6.8 MB` 原生記憶體** |
 | **APK 總體積（含雙 ABI `.so`）** | `10.06 MiB`（`10,544,310 B`） | **`6.59 MiB`（`6,909,369 B`）** | **縮減 `34.5%`（`-3.47 MiB`）** |
 | **DEX 結構與大小** | 雙 DEX（`classes.dex` + `classes2.dex`，`10.98 MB`） | **單一 `classes.dex`（`6.21 MB`）** | **消除 Multi-DEX，縮減約 `43%`** |
 | **語音提示音（94 個報時/音量/電量檔）** | 未壓縮 WAV（`2.52 MB`） | **MOP1 16 kHz Opus（`203 KB`）** | **縮減 `91.9%`** |
-| **移除肥大舊依賴** | `humla-spongycastle` + `JavaCPP 0.7` + `protobuf-java` | **純 Rust `mumla-cert` / `mumla-audio` + `protobuf-javalite`** | **單一 `libmumla_native.so` 全包** |
+| **移除肥大舊依賴** | `humla-spongycastle` + `JavaCPP 0.7` + `protobuf-java` | **純 Rust `rustptt-link`（TLS 連線）/ `mumla-audio` + `protobuf-javalite`** | **單一 `libmumla_native.so` 全包** |
 
 ## 功能細節
 
@@ -47,7 +47,7 @@
   * **閒置自動上鎖（對講機）**：在頻道裡 3 分鐘沒有按鍵或觸控就自動上鎖；手機版上鎖時不接受 PTT。
   * **手動上鎖（對講機）**：長按音量下鍵約 1 秒，亮屏或熄屏都可以。熄屏時韌體會把短按也報成長按，所以由 App 依按下與放開的時間判斷。
   * 進入鎖定後攔截正面按鍵（OK、返回、方向鍵、選單鍵）與誤觸，10 秒沒有操作就熄屏。
-  * **上鎖後按鍵不亮屏（每台要授權一次）**：`adb shell pm grant se.lublin.mumla android.permission.WRITE_SECURE_SETTINGS`。授權後，上鎖期間 App 會開啟系統的 `theater_mode_on`，按鍵只在暗處作用，解鎖才亮屏；沒授權的機器按鍵會亮屏，10 秒後熄滅。移除 App 再重裝要重新授權。
+  * **上鎖後按鍵不亮屏（每台要授權一次）**：需要 `WRITE_SECURE_SETTINGS`，用 [`install-radio.sh`](../client/tools/install-radio.sh) 安裝時會一併授權（指令見 [README](../README.md#快速開始)）。授權後，上鎖期間 App 會開啟系統的 `theater_mode_on`，按鍵只在暗處作用，解鎖才亮屏；沒授權的機器按鍵會亮屏，10 秒後熄滅。移除 App 再重裝要重新授權。
   * **上鎖時按電源鍵也不亮**：App 確認讀得到按鍵後立刻熄屏，背光來不及亮。關機選單要先解鎖，再長按電源鍵。
   * **畫面全黑時的退路**：App 當掉、卡住或讀不到按鍵時，按電源鍵會亮屏並由系統解除設定；重開機或重新啟動 App 也會解除。這款韌體不能用 `adb shell settings put` 解除，接電腦時先 `adb shell am force-stop se.lublin.mumla`，再 `adb shell am start -n se.lublin.mumla/.app.MumlaActivity`。
   * **解鎖連按有聲音**：第 2 下起每下一聲短音，中斷時一聲低音，成功時是解鎖音。
@@ -75,7 +75,7 @@
 * **斷線 ForegroundService 保活與網路Watchdog**：
   * 自動重連期間保持單一常駐前景通知不呼叫 `stopForeground(true)`，避免口袋待機遭 LMK 回收或 Android 14–16 重啟麥克風 FGS 權限降級。
   * **發現斷線**：TLS 交握最多 10 秒，從連線到登入完成最多 15 秒。心跳送出後 10 秒沒回應就每 5 秒再試一次，共兩次，約 20 秒判定斷線。切換網路，或網路全斷後恢復時，用 3 秒探測確認舊連線還能不能用。
-  * **重新連線**：突然斷線後 0.5 秒內先試一次，之後間隔 3、6、10 秒；連續失敗 10 分鐘後逐步放慢到每分鐘一次。按 PTT 或網路恢復會立刻重試。TLS 失敗每分鐘重試一次；密碼錯誤或被踢出則停止自動重連。
+  * **重新連線**：突然斷線後 0.5 秒內先試一次，之後間隔 3、6、10 秒；連續失敗 10 分鐘後逐步放慢到每分鐘一次，滿 1 小時後改成每 5 分鐘一次。按 PTT 或網路恢復會立刻重試。TLS 失敗每分鐘重試一次；密碼錯誤或被踢出則停止自動重連。
   * **UDP 被拒絕**：語音立刻改走 TCP，隔 1、5、30 秒後在下次說話時再試 UDP，不會停用到下次連線。
   * **斷線視窗**：關閉視窗不會停止重連；取消重連要再確認一次，取消後按 PTT 會恢復。
 * **音訊與加解密引擎加固（`client/humla`）**：
@@ -83,8 +83,8 @@
   * 移除 `SpongyCastle` 全域 Security Provider #1 搶佔，將 AES/TLS 交回原生硬體加速；消除 `CryptState` 兩處 OCB-AES128 協定錯誤與加解密/混音熱路徑 GC；TCP fallback 語音繞開主執行緒直通解碼。
   * 主動保護音訊模式：每次 `AudioHandler` 建立與關閉均強制確保處於 `MODE_NORMAL` 與喇叭路由，避免系統進入 `MODE_IN_COMMUNICATION` / 無效聽筒導致全機靜音。
 * **資料層與元件安全**：
-  * SQLite 統一單例 WAL 模式、補齊 Cursor `try-with-resources` 與交易保護，`ServerConfigFileManager` 改用 Upsert/Diff 同步保留既有的收藏伺服器與憑證。
-  * 關閉 `MumlaService` 與 5 個憑證管理 Activity 的 `exported="true"` 暴露，並強制透過 `BaseClarityActivity` 套用低解析度防花屏渲染。
+  * SQLite 統一單例 WAL 模式、補齊 Cursor `try-with-resources` 與交易保護，`ServerConfigFileManager` 改用 Upsert/Diff 同步，不動手動加的收藏伺服器。
+  * `MumlaService` 不對外開放（`exported="false"`）；主畫面與設定頁透過 `BaseClarityActivity` 套用低解析度防花屏渲染。App 不用用戶端憑證，沒有憑證管理畫面。
 
 ### 7. 可觀測性、Crash 自動補傳與遠端維運（`TelemetryStore`）
 * **零熱路徑 GC 三層遙測**：
@@ -98,10 +98,10 @@
 * **低解析度自動清晰化**：針對 Anysecu G393 等實體 `128×160`（覆寫 `200×240 @ 80dpi`）超小螢幕自動套用 `Cubic-11` 點陣字型、純黑高對比深色主題、字級縮放與 Skia 軟體渲染（避開 Adreno 304 GPU 花屏）。
 * **極簡 PoC 設定介面（移除誤觸地雷）**：
   * 拔除一般對講機不需要或易導致無聲/斷線的選項（降低迴音、聽筒模式、半雙工、VOX 語音感應、取樣率、前處理開關、主題切換、清晰模式開關、保持螢幕常亮、強制 TCP、訊息通知、自動重連開關）。
-  * 側邊選單精簡為 **所有頻道 / 收藏 / 設定**；設定頁僅保留實戰必備項：**麥克風音量、發話按鍵與 PTT 音效/排版、編碼品質與封包幀數、語言/字數/PTT 高度、憑證管理、遠端日誌/OTA 更新與時區守護**，其餘參數於底層鎖定最佳安全預設值。
+  * 側邊選單精簡為 **所有頻道 / 預設 / 收藏 / 設定**（手機多一個 **地圖**）；設定頁僅保留實戰必備項：**預設使用者名稱、上傳日誌、檢查更新、重新載入設定檔、閒置上鎖、時區守護、麥克風音量、發話按鍵與 PTT 按鈕、編碼品質與封包幀數、語言、頻道人數顯示、PTT 按鈕高度**，其餘參數於底層鎖定最佳安全預設值。
 * **伺服器清單分成兩份**：「預設」清單只由設定檔 `mumla_config.json` 派發（唯讀、可刪不可改，設定頁可重新載入）；「收藏」清單是手動加的，設定檔永遠不會動到它。
 * **統一設定檔**：放法、欄位與同步規則見 [設定檔說明](config-file.md)。
-* **名稱可不填**：設定檔的 `username` 也可省略，預設都是 `User`。同名時伺服器會加編號，App 只顯示伺服器給的名稱，不寫回設定，並以一則安靜的通知告知一次。舊預設名 `Mumla_User` 視同沒填。
+* **名稱可不填**：設定檔的 `username` 也可省略，預設都是 `User`。同名時伺服器會加編號，App 只顯示伺服器給的名稱，不寫回設定，並把它寫在「已連線」通知裡。舊預設名 `Mumla_User` 視同沒填。
 
 ### 9. 4G 省電心跳（`MumlaKeepalive`）
 * 4G 下待機改走 TCP，按下 PTT 時自動切回 UDP 傳語音；Wi-Fi 下心跳固定 45 秒。
@@ -117,7 +117,7 @@
 
 ### 11. 裝置識別碼與使用者名稱（`DeviceId` / `LoginName`）
 * App 第一次使用時產生隨機識別碼，登入時送給伺服器，用來分辨裝置；覆蓋更新會保留，清除資料或重裝會換新的。RustPTT-Server 0.1.9 起沒有識別碼就不能登入。
-* 使用者名稱可以留空，預設是 `User`（舊的預設值 `Mumla_User` 視為沒填）。同名由伺服器加編號；App 顯示伺服器給的名稱，不改動已存的設定，並通知一次。規則見 [server.md](server.md#名稱與裝置識別碼)。
+* 使用者名稱可以留空，預設是 `User`（舊的預設值 `Mumla_User` 視為沒填）。同名由伺服器加編號；App 顯示伺服器給的名稱，不改動已存的設定，並寫在「已連線」通知裡。規則見 [server.md](server.md#名稱與裝置識別碼)。
 
 ## 配合機型與適用硬體
 

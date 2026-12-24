@@ -70,6 +70,8 @@ final class PttController {
 
     // Time-Out Timer (TOT 60s)
     private static final long TOT_TIMEOUT_MS = 60000;
+    /** The LED starts to flash this long before the cut-off (no tone: the open mic would send it). */
+    private static final long TOT_NOTICE_MS = 10_000;
     // Guard so the transmitter's own 50 ms 900->1200 Hz permit tone finishes cleanly before TX
     // starts (tone + the same 45 ms margin the old 100 ms tone had); used when the tone cannot
     // report its end (Java fallback tone, AAudio TX path).
@@ -98,6 +100,8 @@ final class PttController {
     /** PTT thread: {@link System#nanoTime()} of the gate, or 0 for "estimate when it fires". */
     private long mPermitGateNanos = 0L;
     private long mPermitGrantNanos = 0L;
+    /** PTT thread: {@link System#nanoTime()} of the current press's key down. */
+    private long mPressNanos = 0L;
     /** PTT thread: when this press's permit tone went into the mixer, or 0. */
     private long mPermitToneQueuedNanos = 0L;
     /** PTT thread: ordinal of this press's permit tone, or -1 (see PermitToneSequence). */
@@ -111,12 +115,16 @@ final class PttController {
     private int mFloorRequestSeq = 0;
     /** PTT thread: drops the second (TCP or UDP) copy of every floor message. */
     private final FloorDedupe mFloorDedupe = new FloorDedupe();
+    /** Voice follows a TAKEN within the talker's mic start and beep; if none does, this runs out. */
+    private static final long REMOTE_VOICE_PREWARM_MS = 1_000L;
     /** While a REQUEST waits for its answer, its UDP copy is sent again this often. */
     static final long REQUEST_UDP_REPEAT_MS = 300L;
     /** A RELEASE's UDP copy goes out twice: at once and this much later. */
     static final long RELEASE_UDP_REPEAT_MS = 100L;
     /** PTT thread: {@link HumlaService#armPttCapture} result of the current press. */
     private int mFloorArm = 0;
+    /** PTT thread: the current press has its mic armed (see {@link #armMic}). */
+    private boolean mMicArmed = false;
 
     /** Longest onDestroy waits for the PTT thread's final cleanup. */
     static final long PTT_CLEANUP_WAIT_MS = 1_000L;
@@ -130,6 +138,12 @@ final class PttController {
     private static final long LINK_CHECK_MS = 5_000L;
     /** Covers the audio shutdown (up to 3.5 s if both its threads hang) and the 460 ms tone. */
     private static final long CUT_OFF_TONE_WAKE_MS = 4_000L;
+    /** This transmission is in its last {@link #TOT_NOTICE_MS}; read by the LED logic on any thread. */
+    private volatile boolean mNearTimeLimit = false;
+    private final Runnable mTotNoticeRunnable = () -> {
+        mNearTimeLimit = true;
+        s.updateHardwareLed(true);
+    };
     private final Runnable mTotRunnable = new Runnable() {
         @Override
         public void run() {
@@ -177,12 +191,19 @@ final class PttController {
                 + " ms after the grant (" + source
                 + ", talk-on " + (nowNanos - mPermitGrantNanos) / 1_000_000L + " ms after the grant)");
         s.openTxGate(gateNanos, source);
+        TelemetryStore telemetry = TelemetryStore.getInstance(s);
+        telemetry.incrementCounter(TelemetryCodes.PTT_GRANTED_TOTAL);
+        telemetry.recordLatencyMs(TelemetryCodes.PTT_KEYDOWN_TO_TX_MS, (gateNanos - mPressNanos) / 1_000_000L);
+        s.updateHardwareLed(true);
+        s.scheduleHardwareLedResync(HardwareLedController.LED_KEY_RESYNC_MS);
         if (!mPttWatchdogHeld) {
             mPttWatchdogHeld = true;
-            TelemetryStore.getInstance(s).startMainLooperWatchdog();
+            telemetry.startMainLooperWatchdog();
         }
         mPttHandler.removeCallbacks(mTotRunnable);
         mPttHandler.postDelayed(mTotRunnable, TOT_TIMEOUT_MS);
+        mPttHandler.removeCallbacks(mTotNoticeRunnable);
+        mPttHandler.postDelayed(mTotNoticeRunnable, TOT_TIMEOUT_MS - TOT_NOTICE_MS);
     };
 
     PttController(MumlaService service) {
@@ -210,6 +231,10 @@ final class PttController {
 
     boolean isPendingPermitTx() {
         return mPendingPermitTx;
+    }
+
+    boolean isNearTimeLimit() {
+        return mNearTimeLimit;
     }
 
     /**
@@ -262,7 +287,7 @@ final class PttController {
         if (!s.isConnectionEstablished() || !s.isSynchronized()) {
             return;
         }
-        boolean primed = s.prewarmPttKey(PttKeyPrewarm.PREWARM_TIMEOUT_MS);
+        boolean primed = s.prewarmSpeaker(PttKeyPrewarm.PREWARM_TIMEOUT_MS);
         Log.i("MumlaPttDiag", "key pre-warm: PTT key line seen; speaker "
                 + (primed ? "primed" : "not primed (no native output)"));
         mPttHandler.removeCallbacks(mPttKeyPrewarmTimeout);
@@ -354,7 +379,7 @@ final class PttController {
         if (s.isTalking() || mPendingPermitTx) {
             return;
         }
-        startFloorPress(pttStartMs, pressNanos);
+        startFloorPress(pressNanos);
     }
 
     /**
@@ -381,11 +406,12 @@ final class PttController {
     }
 
     /**
-     * A press: REQUEST goes out first, then the mic arms at once with the permit tone held;
-     * {@link FloorPress} lets the tone play once the mic is ready and the floor GRANTED. GRANTED
-     * or DENIED is also the liveness answer (no separate probe).
+     * A press: REQUEST goes out first, then the mic arms at once with the permit tone held (while
+     * somebody else is heard: once GRANTED, see {@link #grantTalkPermit}); {@link FloorPress} lets
+     * the tone play once the mic is ready and the floor GRANTED. GRANTED or DENIED is also the
+     * liveness answer (no separate probe).
      */
-    private void startFloorPress(long pttStartMs, long pressNanos) {
+    private void startFloorPress(long pressNanos) {
         if (mPttHandler == null) {
             Log.w(TAG, "PTT rejected: the PTT thread is not running");
             return;
@@ -401,12 +427,10 @@ final class PttController {
         final FloorPress press = new FloorPress(++mFloorRequestSeq, SystemClock.elapsedRealtime(),
                 mFloorActions);
         mFloorPress = press;
+        mPressNanos = pressNanos;
         Log.i(TAG, "PTT floor request " + press.requestId()
                 + " sent; permit tone waits for the mic and GRANTED");
-        mFloorArm = grantTalkPermit(pttStartMs, pressNanos);
-        if (micReadyAtArm(mFloorArm)) {
-            press.onMicReady();
-        }
+        grantTalkPermit(press);
         mPttHandler.postDelayed(() -> onFloorAnswerTimeout(press), FloorPress.ANSWER_TIMEOUT_MS);
     }
 
@@ -596,9 +620,11 @@ final class PttController {
     }
 
     /** The ended connection's audio handler is gone, and its mic and audio mode with it. */
-    void onAudioReleased() {
+    void onAudioReleased(boolean byUser) {
         boolean reconnecting = s.isReconnecting(); // a kick or a refusal does not reconnect
         runOnPtt(() -> {
+            // Nothing brings it back but the user, who sees no notification on a dark screen.
+            boolean stopped = !byUser && !reconnecting;
             boolean checkFailed = mReconnectNoticeDue && reconnecting;
             mReconnectNoticeDue = false;
             if (checkFailed) {
@@ -608,8 +634,9 @@ final class PttController {
             if (mCutOffToneDue) {
                 Log.w(TAG, "PTT cut off: the connection was lost while transmitting");
             }
-            if (mCutOffToneDue || checkFailed) {
+            if (mCutOffToneDue || checkFailed || stopped) {
                 mCutOffToneDue = false;
+                s.acquireToneWakeLock(CUT_OFF_TONE_WAKE_MS);
                 if (s.mPttSoundManager != null) {
                     s.mPttSoundManager.playServerDownTone();
                 }
@@ -660,6 +687,9 @@ final class PttController {
                     mFloorDedupe.noteGranted(msg.getChannelId(), msg.hasSeq(), msg.getSeq());
                     if (press != null
                             && press.onGranted(msg.getRequestId(), SystemClock.elapsedRealtime())) {
+                        if (!mMicArmed && !press.isKeyUp()) {
+                            armMic(press);
+                        }
                         break;
                     }
                     if (press == null || !press.wantsFloor()) {
@@ -693,6 +723,8 @@ final class PttController {
                     if (msg.getSession() != self) {
                         // UDP proof for this receiver before the talker's first voice packet.
                         s.onRemoteFloorTaken();
+                        // The speaker needs 70-100 ms to power up: use the time of the talker's beep.
+                        s.prewarmSpeaker(REMOTE_VOICE_PREWARM_MS);
                     }
                     break;
                 }
@@ -716,7 +748,12 @@ final class PttController {
 
     /** A granted press's mic delivered its first frame (any thread). */
     void onPttMicReady() {
-        runOnPtt(() -> {
+        Handler h = mPttHandler;
+        if (h == null) {
+            return;
+        }
+        // Always posted: with a warm mic this runs inside armMic, before it has the arm result.
+        h.post(() -> {
             FloorPress press = mFloorPress;
             if (press != null && mPendingPermitTx) {
                 press.onMicReady();
@@ -752,11 +789,8 @@ final class PttController {
     /**
      * Arms the mic for a press with the permit tone held: the tone (native or Java), and so the
      * TX gate after it, wait for {@link FloorPress.Actions#playPermit}.
-     *
-     * @return the {@link HumlaService#armPttCapture} result
      */
-    private int grantTalkPermit(long pttStartMs, long pressNanos) {
-        TelemetryStore telemetry = TelemetryStore.getInstance(s);
+    private void grantTalkPermit(FloorPress press) {
         s.stopReplay(); // one that began just as the key went down
         if (s.mVoiceAnnouncementPlayer != null) {
             s.mVoiceAnnouncementPlayer.stop();
@@ -764,24 +798,32 @@ final class PttController {
         if (s.mPttSoundManager != null) {
             s.mPttSoundManager.stopAllActiveTones();
         }
-        telemetry.incrementCounter(TelemetryCodes.PTT_GRANTED_TOTAL);
-        telemetry.recordLatencyMs(TelemetryCodes.PTT_KEYDOWN_TO_TX_MS, SystemClock.elapsedRealtime() - pttStartMs);
 
         // Walkie-talkie PTT always plays the 900->1200Hz permit tone (Rust pipeline, PttSoundManager
         // fallback) and keeps it out of TX: the native tone reports when it leaves the speaker and
         // the pre-warmed mic drops everything captured before that; the Java tone keeps a guard.
-        mPermitGrantNanos = System.nanoTime();
         mPermitGateNanos = 0L;
         mPermitToneQueuedNanos = 0L;
         mPermitToneOrdinal = -1L;
         // The tone, and an ungated press's guard, wait for the floor (FloorPress.playPermit).
-        int arm = s.armPttCapture(pressNanos);
         mPendingPermitTx = true;
         mPttHandler.removeCallbacks(mDelayedPermitTxRunnable);
-        Log.i(TAG, "PTT armed: permit tone waits for the mic and the floor");
+        mMicArmed = false;
+        if (s.mActiveRemoteSpeakers.isEmpty()) {
+            armMic(press);
+        } // else on GRANTED: a mic start cuts the voice being heard, and the answer is likely no
         s.updateHardwareLed(true);
         s.scheduleHardwareLedResync(HardwareLedController.LED_KEY_RESYNC_MS);
-        return arm;
+    }
+
+    private void armMic(FloorPress press) {
+        mMicArmed = true;
+        mPermitGrantNanos = System.nanoTime();
+        mFloorArm = s.armPttCapture(mPressNanos);
+        Log.i(TAG, "PTT armed: permit tone waits for the mic and the floor");
+        if (micReadyAtArm(mFloorArm)) {
+            press.onMicReady();
+        }
     }
 
     void onPermitToneQueued(long nanoTime, long toneOrdinal) {
@@ -789,7 +831,7 @@ final class PttController {
         if (h == null) {
             return;
         }
-        // Always posted: when the mic was already warm this runs inside grantTalkPermit.
+        // Always posted: when the mic was already warm this runs inside armMic.
         h.post(() -> {
             if (!mPendingPermitTx || nanoTime < mPermitGrantNanos || mPermitGateNanos != 0L) {
                 return;
@@ -893,12 +935,14 @@ final class PttController {
     void stopTalkingAndCleanup() {
         endFloorPress();
         mPendingPermitTx = false;
+        mNearTimeLimit = false;
         mPermitGateNanos = 0L;
         mPermitToneQueuedNanos = 0L;
         mPermitToneOrdinal = -1L;
         s.disarmPttCapture();
         if (mPttHandler != null) {
             mPttHandler.removeCallbacks(mTotRunnable);
+            mPttHandler.removeCallbacks(mTotNoticeRunnable);
             mPttHandler.removeCallbacks(mDelayedPermitTxRunnable);
         }
         if (s.mPttDebouncer != null) {

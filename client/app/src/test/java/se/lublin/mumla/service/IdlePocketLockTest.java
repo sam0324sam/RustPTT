@@ -2,7 +2,7 @@ package se.lublin.mumla.service;
 
 import static org.junit.Assert.assertEquals;
 
-import android.os.Handler;
+import androidx.annotation.NonNull;
 
 import org.junit.After;
 import org.junit.Before;
@@ -15,6 +15,26 @@ public class IdlePocketLockTest {
     private int locks;
     private boolean screenActive;
     private IdlePocketLock lock;
+    private Runnable timer; // the pending one, or null
+    private long timerDue;
+
+    private final BatteryMonitor.Scheduler scheduler = new BatteryMonitor.Scheduler() {
+        @Override public void postDelayed(@NonNull Runnable r, long delayMs) {
+            timer = r;
+            timerDue = now + delayMs;
+        }
+        @Override public void removeCallbacks(@NonNull Runnable r) { timer = null; }
+    };
+
+    /** Time passes and nothing else happens: only the timer can lock. */
+    private void idle(long ms) {
+        now += ms;
+        if (timer != null && now >= timerDue) {
+            Runnable due = timer;
+            timer = null;
+            due.run();
+        }
+    }
 
     private final PocketLockState.Screen screen = new PocketLockState.Screen() {
         @Override public boolean isActive() { return screenActive; }
@@ -28,7 +48,7 @@ public class IdlePocketLockTest {
 
     @Before
     public void setUp() {
-        lock = new IdlePocketLock(new Handler(), new IdlePocketLock.Host() {
+        lock = new IdlePocketLock(scheduler, new IdlePocketLock.Host() {
             @Override public boolean isRadio() { return true; }
             @Override public boolean isInChannel() { return true; }
             @Override public boolean isPocketLocked() { return PocketLockState.isLocked(); }
@@ -63,6 +83,18 @@ public class IdlePocketLockTest {
     private void unlock() {
         screenActive = false;
         PocketLockState.detach(screen);
+    }
+
+    @Test
+    public void theTimerLocksThreeMinutesAfterTheLastKeyPress() {
+        idle(2 * MIN);
+        lock.onUserActivity();
+        idle(3 * MIN - 1);
+        assertEquals(0, locks);
+        idle(1);
+        assertEquals(1, locks);
+        idle(30 * MIN);
+        assertEquals(1, locks);
     }
 
     /** After a long sleep the screen-on broadcast can come seconds late, behind the unlock. */

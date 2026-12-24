@@ -582,8 +582,8 @@ public class HumlaConnection {
         }
     }
 
-    /** The link ended on its own (error, reject, kick, timeout). On the main thread. */
-    private void onLinkEndedOnMain(HumlaException e) {
+    /** The link ended on its own (error, reject, kick, timeout), or is no use. On the main thread. */
+    public void onLinkEndedOnMain(HumlaException e) {
         if (!mDisconnectReported.compareAndSet(false, true)) {
             return;
         }

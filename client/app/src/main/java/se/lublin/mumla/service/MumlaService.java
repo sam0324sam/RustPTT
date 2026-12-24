@@ -74,7 +74,6 @@ import se.lublin.mumla.audio.LastTalkPlayer;
 import se.lublin.mumla.audio.PttSoundManager;
 import se.lublin.mumla.logging.LogUploadClient;
 import se.lublin.mumla.logging.RemoteLogUploader;
-import se.lublin.mumla.servers.RenameNotice;
 import se.lublin.mumla.audio.VoiceAnnouncementPlayer;
 import se.lublin.humla.model.HumlaCoreMetrics;
 import androidx.annotation.Nullable;
@@ -286,11 +285,11 @@ public class MumlaService extends HumlaService implements
             mOutageNotice.onConnected();
             if (mNotification == null) {
                 mNotification = MumlaConnectionNotification.create(MumlaService.this,
-                        getString(R.string.connected),
+                        connectedText(),
                         MumlaService.this);
             }
             mNotification.setReconnecting(false);
-            mNotification.setCustomContentText(getString(R.string.connected));
+            mNotification.setCustomContentText(connectedText());
             mNotification.setActionsShown(true);
             mNotification.show();
             updateHardwareLed(true);
@@ -337,9 +336,8 @@ public class MumlaService extends HumlaService implements
                             getString(R.string.mumlaConnecting),
                             MumlaService.this);
                 }
-                String reconnectText = (e.getMessage() != null && !e.getMessage().isEmpty())
-                        ? getString(R.string.attempting_reconnect, e.getMessage())
-                        : getString(R.string.mumlaConnecting);
+                String reconnectText = getString(R.string.attempting_reconnect,
+                        DisconnectInfo.from(e, true).text(MumlaService.this));
                 mNotification.setReconnecting(true);
                 mNotification.setActionsShown(false);
                 mNotification.setCustomContentText(reconnectText);
@@ -348,7 +346,7 @@ public class MumlaService extends HumlaService implements
             }
 
             mOutageNotice.onStopped();
-            if (keepRadioAwakeForPtt()) {
+            if (keepRadioAwakeForPtt(e)) {
                 return;
             }
 
@@ -397,7 +395,7 @@ public class MumlaService extends HumlaService implements
                     setSelfMuteDeafState(false, false);
                 }
                 if (mNotification != null) {
-                    mNotification.setCustomContentText(getString(R.string.connected));
+                    mNotification.setCustomContentText(connectedText());
                     mNotification.show();
                 }
             }
@@ -881,13 +879,15 @@ public class MumlaService extends HumlaService implements
             Log.d(TAG, "exception in onConnectionSynchronized: " + e);
             return;
         }
+        if (!isConnected()) {
+            return; // it ended meanwhile, or the audio did not start
+        }
 
         // Cache active username for crash-safe reporting (zero SQLite in CrashLogHandler)
         try {
             IUser self = getSessionUser();
             if (self != null && self.getName() != null) {
                 RemoteLogUploader.cacheUsername(this, self.getName());
-                RenameNotice.onLoggedIn(this, getTargetServer(), self.getName());
             }
         } catch (Exception ignored) {}
 
@@ -923,7 +923,7 @@ public class MumlaService extends HumlaService implements
         mPtt.onConnectionEnding(e == null);
         mPtt.runOnPtt(mPtt::onConnectionReset);
         super.onConnectionDisconnected(e);
-        mPtt.onAudioReleased();
+        mPtt.onAudioReleased(e == null);
         AppUpdaterManager.onDisconnected();
         logUploader().onDisconnected();
         detachMapState();
@@ -978,6 +978,13 @@ public class MumlaService extends HumlaService implements
         }
     }
 
+    /** With our name, which the server may have changed. The radio shows no other notification. */
+    private String connectedText() {
+        IUser self = mSessionGateway.selfUser();
+        return self != null && self.getName() != null
+                ? getString(R.string.connected_as, self.getName()) : getString(R.string.connected);
+    }
+
     private void hideReconnectNotification() {
         if (mReconnectNotification != null) {
             mReconnectNotification.hide();
@@ -1006,27 +1013,29 @@ public class MumlaService extends HumlaService implements
         super.cancelReconnect();
         mOutageNotice.onStopped();
         GpsBeaconManager.getInstance(this).onConnectionStateChanged(); // no offline sampling now
-        if (!isConnected() && !keepRadioAwakeForPtt() && mNotification != null) {
+        if (!isConnected() && !keepRadioAwakeForPtt(null) && mNotification != null) {
             mNotification.hide();
             mNotification = null;
         }
     }
 
     /**
-     * A cancelled reconnect is resumed by the PTT key, which only a running service hears: on the
-     * radio the foreground notification stays, and says so. False: nothing to keep.
+     * Only a running service hears the PTT key, which resumes a cancelled reconnect, and otherwise
+     * tells by its tone that there is no connection. So on the radio the foreground notification
+     * stays, and says why, unless the user disconnected ({@code e} is null). False: nothing to keep.
      */
-    private boolean keepRadioAwakeForPtt() {
-        if (!isReconnectPaused() || DeviceRole.current(this) != DeviceRole.RADIO) {
+    private boolean keepRadioAwakeForPtt(@Nullable HumlaException e) {
+        if ((!isReconnectPaused() && e == null) || DeviceRole.current(this) != DeviceRole.RADIO) {
             return false;
         }
+        String text = isReconnectPaused() ? getString(R.string.reconnect_paused)
+                : DisconnectInfo.from(e, false).text(this);
         if (mNotification == null) {
-            mNotification = MumlaConnectionNotification.create(this,
-                    getString(R.string.reconnect_paused), this);
+            mNotification = MumlaConnectionNotification.create(this, text, this);
         }
         mNotification.setReconnecting(false);
         mNotification.setActionsShown(false);
-        mNotification.setCustomContentText(getString(R.string.reconnect_paused));
+        mNotification.setCustomContentText(text);
         mNotification.show();
         return true;
     }
