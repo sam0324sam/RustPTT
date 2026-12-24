@@ -107,10 +107,23 @@ public class ServerConfigSyncTest {
 
     @Test
     public void reconnectDecision() {
-        assertEquals(ServerConfigSync.Action.CONNECT, ServerConfigSync.reconnectAction(ConnectionState.DISCONNECTED));
-        assertEquals(ServerConfigSync.Action.RECONNECT, ServerConfigSync.reconnectAction(ConnectionState.CONNECTED));
-        assertEquals(ServerConfigSync.Action.NONE, ServerConfigSync.reconnectAction(ConnectionState.CONNECTING));
-        assertEquals(ServerConfigSync.Action.NONE, ServerConfigSync.reconnectAction(ConnectionState.CONNECTION_LOST));
-        assertEquals(ServerConfigSync.Action.NONE, ServerConfigSync.reconnectAction(null));
+        assertEquals(ServerConfigSync.Action.CONNECT, ServerConfigSync.reconnectAction(ConnectionState.DISCONNECTED, false));
+        assertEquals(ServerConfigSync.Action.RECONNECT, ServerConfigSync.reconnectAction(ConnectionState.CONNECTED, false));
+        assertEquals(ServerConfigSync.Action.NONE, ServerConfigSync.reconnectAction(null, false));
+    }
+
+    @Test
+    public void anAttemptOrALostConnectionStartsOverWithTheNewConfig() {
+        assertEquals("connecting to the old address", ServerConfigSync.Action.RESTART,
+                ServerConfigSync.reconnectAction(ConnectionState.CONNECTING, false));
+        assertEquals("waiting to retry, or stopped by a wrong password", ServerConfigSync.Action.RESTART,
+                ServerConfigSync.reconnectAction(ConnectionState.CONNECTION_LOST, false));
+    }
+
+    @Test
+    public void aConfigChangeNeverRevivesWhatTheUserStopped() {
+        for (ConnectionState state : ConnectionState.values()) {
+            assertEquals(state.name(), ServerConfigSync.Action.NONE, ServerConfigSync.reconnectAction(state, true));
+        }
     }
 }

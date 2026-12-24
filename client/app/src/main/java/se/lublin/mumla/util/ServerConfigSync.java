@@ -49,16 +49,25 @@ public final class ServerConfigSync {
         /** Nothing is connected: make the start-up connect (to the new default). */
         CONNECT,
         /** Connected: disconnect, then make the start-up connect (to the new default). */
-        RECONNECT
+        RECONNECT,
+        /**
+         * Connecting, waiting to retry, or stopped by an error such as a wrong password: connect to
+         * the new default now. A new attempt replaces the old one. Disconnecting first would not
+         * do: with no link left, nothing reports the end that {@link #RECONNECT} waits for.
+         */
+        RESTART
     }
 
     /**
      * Connected: reconnect so the new default and new server details apply. Idle: connect. While
-     * connecting or auto-reconnecting the connection is left alone, as before.
+     * connecting, and after a lost connection: start over, or the old address and password would
+     * be tried for ever.
+     *
+     * @param stoppedByUser the user disconnected or cancelled the reconnect: it stays that way
      */
     @NonNull
-    public static Action reconnectAction(@Nullable ConnectionState state) {
-        if (state == null) {
+    public static Action reconnectAction(@Nullable ConnectionState state, boolean stoppedByUser) {
+        if (state == null || stoppedByUser) {
             return Action.NONE;
         }
         switch (state) {
@@ -66,6 +75,9 @@ public final class ServerConfigSync {
                 return Action.CONNECT;
             case CONNECTED:
                 return Action.RECONNECT;
+            case CONNECTING:
+            case CONNECTION_LOST:
+                return Action.RESTART;
             default:
                 return Action.NONE;
         }

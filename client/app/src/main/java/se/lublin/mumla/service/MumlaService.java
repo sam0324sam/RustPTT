@@ -223,7 +223,12 @@ public class MumlaService extends HumlaService implements
             mPendingAutoJoinChannel = LastChannelStore.NONE;
             if (mReconnectAfterConfigChange) {
                 mReconnectAfterConfigChange = false;
-                mStartupAutoConnector.connectNow("config");
+                if (e != null) {
+                    // It was lost before our disconnect: without this, the retry uses the old server.
+                    mStartupAutoConnector.restartNow("config");
+                } else {
+                    mStartupAutoConnector.connectNow("config");
+                }
             }
             mActiveRemoteSpeakers.clear();
             if (mIdlePocketLock != null) {
@@ -413,7 +418,7 @@ public class MumlaService extends HumlaService implements
 
     /** The one place that decides what a changed server config file does to the connection. */
     private final ServerConfigSync.Listener mServerConfigListener = change -> {
-        switch (ServerConfigSync.reconnectAction(getConnectionState())) {
+        switch (ServerConfigSync.reconnectAction(getConnectionState(), isStoppedByUser())) {
             case CONNECT:
                 mStartupAutoConnector.schedule("config");
                 break;
@@ -422,15 +427,29 @@ public class MumlaService extends HumlaService implements
                 mReconnectAfterConfigChange = true;
                 disconnect();
                 break;
+            case RESTART:
+                Log.i(TAG, "Server config changed while connecting or lost: starting over (" + change + ")");
+                mStartupAutoConnector.restartNow("config");
+                break;
             default:
                 break;
         }
     };
 
+    /** The user disconnected, or cancelled the reconnect: a config change does not connect again. */
+    private boolean isStoppedByUser() {
+        return mRuntimeState.isUserDisconnected() || isReconnectPaused();
+    }
+
     private final StartupAutoConnector.Host mStartupAutoConnectHost = new StartupAutoConnector.Host() {
         @Override
         public boolean isIdle() {
             return getConnectionState() == ConnectionState.DISCONNECTED;
+        }
+
+        @Override
+        public boolean isStoppedByUser() {
+            return MumlaService.this.isStoppedByUser();
         }
 
         @Override
