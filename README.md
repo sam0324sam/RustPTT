@@ -169,7 +169,7 @@ docker build -f server/rustptt-server/Dockerfile -t rustptt-server-rs .
 | tag `v*` | `build-apk.yml` | App 正式版 Release |
 | 手動 | [`promote-ota.yml`](.github/workflows/promote-ota.yml) | 把指定的 build 直接推到 `OTA_PROD_TARGETS`（目前未設定，平常不需要） |
 | push 到 `master`（改到伺服器時） | [`rs-server.yml`](.github/workflows/rs-server.yml) | Linux／Windows 測試、VPS 安裝包模擬安裝、Docker 映像檔推到 GHCR |
-| tag `server-v<版本>` | [`rs-server-release.yml`](.github/workflows/rs-server-release.yml) | 伺服器 Release（Linux、Windows、Docker）；不會標成 Latest |
+| tag `server-v<版本>` | [`rs-server-release.yml`](.github/workflows/rs-server-release.yml) | 伺服器 Release（Linux、Windows、Docker）；不會標成 Latest。發布後不會自動更新雲端伺服器，要在 NAS 上下一個指令：[更新伺服器](server/rustptt-server/deploy/guard/README.md#45-更新伺服器) |
 | 改到 `deploy/guard` | [`guard.yml`](.github/workflows/guard.yml) | 看守程式測試與映像檔 |
 
 非 Pull Request 的 App build 需要 Repository Secret `DEBUG_KEYSTORE_BASE64`。雲端與本機共用同一把 debug 簽名，已安裝的 APK 才能直接覆蓋升級。OTA 相關的 secrets 見 [`deploy/vps/README.md`](server/rustptt-server/deploy/vps/README.md)。

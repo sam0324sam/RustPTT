@@ -274,6 +274,7 @@ status: users=2 udp=1 tcp=1 voice_dropped=0 resyncs=0 path_switches=2 denoise_pr
 [`server/rustptt-server/deploy/vps/README.md`](../server/rustptt-server/deploy/vps/README.md)。
 
 搶佔式 VPS 被回收時由 NAS 上的看守自動重建，見 [`server/rustptt-server/deploy/guard/README.md`](../server/rustptt-server/deploy/guard/README.md)。
+這種主機的更新與退版也由看守用一個指令完成（`upgrade`、`rollback`），見同一份文件的〈更新伺服器〉。
 
 ### Windows
 

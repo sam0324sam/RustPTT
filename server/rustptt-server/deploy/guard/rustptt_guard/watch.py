@@ -47,6 +47,7 @@ def _reconcile(cloud, cfg, st, notifier, data_dir, clock, sleep, run, http_get, 
                api_error):
     name = cfg.name
     provision = providers.module(cfg)
+    cfg = store.versioned(cfg, st)  # after an `upgrade`, a rebuild installs that version
     try:
         items = provision.list_instances(cloud, cfg)
     except CloudError as e:  # whatever went wrong, a failed look is not proof that the instance is gone

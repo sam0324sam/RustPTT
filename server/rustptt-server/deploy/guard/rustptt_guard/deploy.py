@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -17,12 +18,17 @@ from .provision import wait_for
 
 log = logging.getLogger("rustptt_guard")
 REPO = "sam0324sam/RustPTT"
+RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases?per_page=100"
 UPLOAD = "rustptt-guard-upload"  # remote, relative to the ssh user's home
 CACHE = "rustptt-guard-cache"  # remote: big files, kept between attempts so an upload resumes where it stopped
 PUSH_ATTEMPT_S = 900
 PUSH_ATTEMPTS = 8
 # remote: install.sh runs on to its end when its ssh connection is lost; give it time to finish (it needs ~45 s at worst)
 SETTLE = r"""timeout 120 sh -c 'while pgrep -f "bash \./install\.sh" >/dev/null; do sleep 1; done'"""
+# remote: the version of the running process, or nothing when it is not the installed binary (or there is none)
+RUNNING = ("a=$(/usr/local/bin/rustptt-server --version) "
+           "&& b=$(/proc/$(systemctl show -p MainPID --value rustptt-server)/exe --version) "
+           "&& [ \"$a\" = \"$b\" ] && echo \"$b\"")
 
 
 class DeployError(Exception):
@@ -39,8 +45,28 @@ def release_url(version):
     return f"https://api.github.com/repos/{REPO}/releases/tags/server-v{version}"
 
 
+def parse_version(text) -> str:
+    """0.1.9 out of `0.1.9`, `v0.1.9` or `server-v0.1.9`. It ends up in a URL, a path and a remote command."""
+    m = re.fullmatch(r"(?:server-)?v?([0-9]+\.[0-9]+\.[0-9]+)", text)
+    if not m:
+        raise DeployError(f"'{text}' 不是版本號，要像 0.1.9 這樣")
+    return m.group(1)
+
+
+def latest_version(http_get=http_get) -> str:
+    found = [m.group(1) for r in json.loads(http_get(RELEASES_URL)) if not (r.get("draft") or r.get("prerelease"))
+             for m in [re.fullmatch(r"server-v([0-9]+\.[0-9]+\.[0-9]+)", r["tag_name"])] if m]
+    if not found:
+        raise DeployError("GitHub 上找不到伺服器的正式版本，請自己指定版本")
+    return max(found, key=lambda v: [int(n) for n in v.split(".")])
+
+
+def bundle_name(version, arch) -> str:
+    return f"rustptt-server-{version}-linux-{arch}.tar.gz"
+
+
 def fetch_bundle(version, arch, cache_dir, http_get=http_get) -> Path:
-    name = f"rustptt-server-{version}-linux-{arch}.tar.gz"
+    name = bundle_name(version, arch)
     assets = json.loads(http_get(release_url(version)))["assets"]
     asset = next((a for a in assets if a["name"] == name), None)
     if not asset:
@@ -78,7 +104,7 @@ def prune_cache(cache, cfg, data_dir, st=None, run=subprocess.run) -> None:
     from . import ota_mirror  # ota_mirror imports this module lazily too
     site = Path(data_dir) / cfg.name
     keep = []
-    bundle = site / "bundles" / f"rustptt-server-{cfg.server_version}-linux-{cfg.arch}.tar.gz"
+    bundle = site / "bundles" / bundle_name(cfg.server_version, cfg.arch)
     if bundle.exists():
         keep.append(cos.object_key(hashlib.sha256(bundle.read_bytes()).hexdigest(), bundle.name))
     m = ota_mirror.copy_meta(data_dir, cfg.name)
@@ -173,8 +199,25 @@ def _push(ssh, there, local, data, q, attempt_s, attempts):
     raise DeployError(f"upload of {local.name} not finished after {attempts} attempts; the next try resumes it")
 
 
+def running_version(cfg, st, data_dir, *, run=subprocess.run, sleep=time.sleep) -> str:
+    """The version of the server running on the VPS, "" when none runs. DeployError if ssh does not answer."""
+    def ssh(cmd):
+        return run(["ssh", *ssh_opts(cfg, data_dir), f"{cfg.ssh_user}@{st.eip_ip}", cmd], capture_output=True,
+                   text=True, timeout=180)
+
+    try:
+        wait_for(lambda: ssh("true").returncode == 0, f"ssh on {st.eip_ip}", sleep=sleep)
+        r = ssh(f"{SETTLE}; {RUNNING}")
+    except (TimeoutError, subprocess.TimeoutExpired) as e:
+        raise DeployError(f"ssh 連不上伺服器（{type(e).__name__}）") from None
+    if r.returncode == 255:  # ssh's own failure, not an answer from the server
+        raise DeployError("ssh 連線中斷")
+    return r.stdout.split()[-1] if r.returncode == 0 and r.stdout.split() else ""
+
+
 def install(cfg, st, data_dir, bundle, password, *, import_seed, run=subprocess.run, sleep=time.sleep,
-            cache=None):
+            cache=None, keep_version=None):
+    """`keep_version`: leave that version's bundle on the server too, so a rollback has nothing to send."""
     site = Path(data_dir) / cfg.name
     opts = ssh_opts(cfg, data_dir)
     target = f"{cfg.ssh_user}@{st.eip_ip}"
@@ -223,7 +266,8 @@ def install(cfg, st, data_dir, bundle, password, *, import_seed, run=subprocess.
         # the password goes over stdin, never into a local command line or a log
         must(ssh(script, input=password + "\n"), "install.sh")
         log.info("deploy: install.sh finished")
-        ssh(f"find {CACHE} -type f ! -name {shlex.quote(bundle.name)} -delete")  # older bundles
+        keep = [bundle.name] + ([bundle_name(keep_version, cfg.arch)] if keep_version else [])
+        ssh(f"find {CACHE} -type f {' '.join(f'! -name {shlex.quote(n)}' for n in keep)} -delete")  # older bundles
     finally:
         if ota:
             os.unlink(ota.name)
