@@ -88,6 +88,7 @@ public final class HardwareKeyBridge {
 
     private final PowerManager.WakeLock mKeyWakeLock;
     private final SleepPttTracker mPttTracker = new SleepPttTracker(); // reader thread only
+    private int mSleepKeyLines; // reader thread only
     private volatile long mSleepReleaseMs = -LATE_BROADCAST_MS;
 
     private Thread mLogcatThread;
@@ -286,6 +287,11 @@ public final class HardwareKeyBridge {
         }
         int keyCode = parseInterceptKeyCode(line);
         boolean interactive = !line.contains("interactive=false");
+        if (!interactive) {
+            // logd holds back the third identical line in a row, and with the screen off a key's
+            // lines are all the same: 5 quick presses would arrive as 2. Our line comes between.
+            Log.d(TAG, "Key " + keyCode + " with the screen off, line " + ++mSleepKeyLines);
+        }
         if (!interactive && SleepPttTracker.isPttKey(keyCode)) {
             mKeyWakeLock.acquire(KEY_WAKE_LOCK_MS);
         }
