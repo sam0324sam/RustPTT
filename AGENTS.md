@@ -7,7 +7,7 @@ When the user runs an AI agent (such as Antigravity CLI `agy`) from **Android Te
 - Running in **Termux** on the user's Android phone.
 - Do **NOT** run `./gradlew` locally inside Termux (too slow / NDK unsupported on Termux). Always use **GitHub Actions** for cloud builds.
 - The walkie-talkie is connected via **ADB** (either USB OTG or wireless `adb connect <ip>:5555`).
-- Default package name: `se.lublin.mumla` (flavor `fossDebug`).
+- Default package name: `se.lublin.mumla` (the radios run the `fossRelease` build).
 
 ## End-to-End Bugfix Workflow
 
@@ -38,9 +38,10 @@ When the user runs an AI agent (such as Antigravity CLI `agy`) from **Android Te
    ```
 
 ### 3. Wait for GitHub Actions Cloud Build & Download APK
-The workflow `.github/workflows/build-apk.yml` automatically builds `:app:assembleFossDebug` (Gradle project root: `client/`) on every push to `master` and publishes:
-- Artifact name: `mumla-debug-apk`
-- Rolling pre-release tag: `dev-latest` (asset: `RustPTT-latest-debug.apk`)
+The workflow `.github/workflows/build-apk.yml` automatically builds `:app:assembleFossRelease` and `:app:assembleFossDebug` (Gradle project root: `client/`) on every push to `master` and publishes:
+- Artifact `rustptt-release-apk`: the release build. This is what OTA sends to the radios.
+- Artifact `mumla-debug-apk`: the debug build of the same commit, for troubleshooting only (see step 5)
+- Rolling pre-release tag: `dev-latest` (asset: `RustPTT-latest.apk`, release build)
 - Versioned release tags (`v*`): `RustPTT-<tag>.apk` (Release build, no `-debug` suffix) with changelog notes
 
 Wait for the latest run to finish and download the APK:
@@ -51,9 +52,9 @@ gh run watch "$RUN_ID" --exit-status
 
 # Download the built APK
 rm -rf /tmp/mumla-apk && mkdir -p /tmp/mumla-apk
-gh run download "$RUN_ID" --name mumla-debug-apk --dir /tmp/mumla-apk
+gh run download "$RUN_ID" --name rustptt-release-apk --dir /tmp/mumla-apk
 ```
-*(Fallback: `gh release download dev-latest -p "RustPTT-latest-debug.apk" -D /tmp/mumla-apk --clobber`)*
+*(Fallback: `gh release download dev-latest -p "RustPTT-latest.apk" -D /tmp/mumla-apk --clobber`)*
 
 Staging vs production OTA: every push to `master` pushes the APK only to the staging servers (`OTA_TARGETS` secret). Production targets live in the separate `OTA_PROD_TARGETS` secret and are only reached by the manual `.github/workflows/promote-ota.yml` ("Promote OTA to production", `workflow_dispatch`). Leave `run_id` empty to promote the latest successful master build, or pass a specific build-apk run id (must be a successful `push` run on `master`). Artifacts expire after 30 days; rebuild for older versions. Non-PR builds fail without `DEBUG_KEYSTORE_BASE64`.
 
@@ -72,6 +73,14 @@ Staging vs production OTA: every push to `master` pushes the APK only to the sta
    adb logcat -b crash -d
    ```
 3. Report the fix summary and verification result concisely in Traditional Chinese (繁體中文).
+
+### 5. Reading the App's Private Files (debug build only)
+`adb shell run-as se.lublin.mumla ...` is refused on the release build. When a device test has to read, back up or restore private files (`shared_prefs`, databases, `keepalive.log`), put the debug build on first:
+1. Install the debug APK of the **same CI run** over the release: artifact `mumla-debug-apk`, then `adb install -r <debug apk>`. Both builds share the signing key and versionCode, so app data and granted permissions (`READ_LOGS`, `WRITE_SECURE_SETTINGS`) stay. Do not uninstall. Do not use an older debug APK: Android refuses a downgrade over a non-debuggable app.
+2. Run the test. The version shown in the App ends in `-debug`.
+3. Install the release APK of that run again with `adb install -r`, and check that `adb shell dumpsys package se.lublin.mumla | grep -E "versionName|flags="` shows neither `-debug` nor `DEBUGGABLE`. OTA does not do this for you: it only offers a higher versionCode.
+
+Measure start-up time and battery on the release build; the debug build is slower.
 
 ## Hardware & UI Gotchas (Anysecu G393 / msm8909go)
 - **Display override quirk**: Physical panel is `128x160`, but firmware overrides it to `200x240 @ 80dpi` (`smallestScreenWidthDp` reports `400dp`). Never use `sw300dp` resource qualifiers to detect this screen; always use `DisplayClarityHelper` (`densityDpi <= 120 || shortSidePx <= 240`), and never hardcode large raw pixel heights (e.g., `150px` PTT button fills 75% of the screen).

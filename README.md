@@ -140,10 +140,10 @@ cargo test --manifest-path client/native/rustptt-link/Cargo.toml
 cargo test --manifest-path client/native/mumla-audio/Cargo.toml
 cargo test --manifest-path client/native/mumla-native/Cargo.toml
 
-# Android 單元測試、Lint 與 Debug APK（Gradle 專案在 client/，Android Studio 也開這個資料夾）
+# Android 單元測試、Lint 與 APK（正式版裝對講機，除錯版查問題用；Gradle 專案在 client/，Android Studio 也開這個資料夾）
 cd client
 ./gradlew :humla:test :app:testFossDebugUnitTest :app:lintFossDebug
-./gradlew :app:assembleFossDebug
+./gradlew :app:assembleFossRelease :app:assembleFossDebug
 ```
 
 原生函式庫用 NDK 交叉編譯到 `aarch64-linux-android` 與 `armv7-linux-androideabi`，再放進 `client/app/src/main/jniLibs/`，步驟見 [`build-apk.yml`](.github/workflows/build-apk.yml)。
@@ -165,14 +165,14 @@ docker build -f server/rustptt-server/Dockerfile -t rustptt-server-rs .
 
 | 觸發 | Workflow | 結果 |
 | :--- | :--- | :--- |
-| push 到 `master`（只改伺服器或文件時不觸發） | [`build-apk.yml`](.github/workflows/build-apk.yml) | 測試、Lint、建 APK，發布到 [`dev-latest`](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)，並把 OTA 推到 `OTA_TARGETS`（NAS）；NAS 上的 [guard](server/rustptt-server/deploy/guard/README.md) 再自動轉送到各雲端伺服器，並發 Telegram 通知 |
+| push 到 `master`（只改伺服器或文件時不觸發） | [`build-apk.yml`](.github/workflows/build-apk.yml) | 測試、Lint、建 APK。正式版發布到 [`dev-latest`](https://github.com/sam0324sam/RustPTT/releases/tag/dev-latest)，並用 OTA 直接推到 `OTA_TARGETS` 列出的雲端伺服器；除錯版只留在 CI 附件 `mumla-debug-apk` |
 | tag `v*` | `build-apk.yml` | App 正式版 Release |
 | 手動 | [`promote-ota.yml`](.github/workflows/promote-ota.yml) | 把指定的 build 直接推到 `OTA_PROD_TARGETS`（目前未設定，平常不需要） |
 | push 到 `master`（改到伺服器時） | [`rs-server.yml`](.github/workflows/rs-server.yml) | Linux／Windows 測試、VPS 安裝包模擬安裝、Docker 映像檔推到 GHCR |
 | tag `server-v<版本>` | [`rs-server-release.yml`](.github/workflows/rs-server-release.yml) | 伺服器 Release（Linux、Windows、Docker）；不會標成 Latest |
 | 改到 `deploy/guard` | [`guard.yml`](.github/workflows/guard.yml) | 看守程式測試與映像檔 |
 
-非 Pull Request 的 App build 需要 Repository Secret `DEBUG_KEYSTORE_BASE64`。雲端與本機共用同一把 debug 簽名，已安裝的 APK 才能直接覆蓋升級。OTA 相關的 secrets 見 [`deploy/vps/README.md`](server/rustptt-server/deploy/vps/README.md)。
+非 Pull Request 的 App build 需要 Repository Secret `DEBUG_KEYSTORE_BASE64`。雲端與本機共用同一把 debug 簽名，已安裝的 APK 才能直接覆蓋升級。正式版與除錯版的簽名、版本號也相同，可以互相覆蓋，設定和授權都會留著；正式版不能用 `run-as` 讀 App 的私有檔案，上機測試需要時先蓋回同一次 CI 的除錯版，步驟見 [`AGENTS.md`](AGENTS.md)。OTA 相關的 secrets 見 [`deploy/vps/README.md`](server/rustptt-server/deploy/vps/README.md)。
 
 ## 儲存庫結構
 
@@ -210,7 +210,7 @@ docs/                    技術文件、設計規格與計畫
 ## 參與開發
 
 * 改到雙方都要懂的東西（訊息格式、封包格式、訊息編號、時間常數）時，只改 [`shared/proto/Mumble.proto`](shared/proto/Mumble.proto) 或 [`shared/rustptt-wire`](shared/rustptt-wire)，不要在任何一邊另寫一份。Java 端的對應常數由 `java_abi.rs` 的測試把關。
-* 在分支上開發，兩台實機（一台 4G、一台 Wi-Fi）測過再合進 `master`。`master` 的每次 push 都會產生新的 APK，經 NAS 的 guard 送到雲端伺服器，對講機按「立即檢查更新」即可升級。
+* 在分支上開發，兩台實機（一台 4G、一台 Wi-Fi）測過再合進 `master`。`master` 的每次 push 都會產生新的正式版 APK，由 CI 直接送到雲端伺服器，對講機按「立即檢查更新」即可升級。
 * 開發階段不保留舊版相容：App 與伺服器一律一起更新到最新版。
 * Commit 訊息使用 `type(scope): 摘要` 格式，例如 `fix(ptt): …`、`refactor(server): …`。
 
