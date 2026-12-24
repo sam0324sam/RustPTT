@@ -202,19 +202,34 @@ docker compose run --rm rustptt-guard rollback japan        # 不滿意就退回
 - **第一次使用前，看守容器也要換成有這個指令的新映像**：`docker compose pull && docker compose up -d`。
   舊的看守不認得新欄位，會在下一輪把版本記錄蓋掉。
 
-## 5. 旅程結束：先 `pause` 再釋放資源
+## 5. 旅程結束：`pause`、取回資料、再釋放資源
 
-到阿里雲／騰訊雲主控台釋放（刪除）實例、EIP 之前，**先**執行：
+**1. 先暫停。** 到阿里雲／騰訊雲主控台釋放（刪除）實例、EIP 之前，**先**執行：
 
 ```sh
 docker compose run --rm rustptt-guard pause japan
 ```
 
 否則看守會把刪掉的實例當成被回收，連續 2 次看不到（約 30–40 秒）就自動重建一台。暫停後，看守完全不會動該站點。
-只有 `resume` 會解除暫停；`up` 不會（站點暫停時 `up` 直接拒絕）。要再次使用時：
+
+**2. 取回資料。** 頻道、名稱表、GPS 軌跡和上傳的日誌都只在主機上，主機一刪就沒了（每日備份也在同一顆磁碟）。`<EIP>` 用 `status` 查：
+
+```sh
+( umask 077 && ssh -i data/japan/deploy_ed25519_key -o UserKnownHostsFile=data/japan/known_hosts root@<EIP> \
+    'd=$(mktemp -d -p /root) && cp -a /var/lib/rustptt-server "$d" && tar czf - -C "$d" . ; rm -rf "$d"' > japan-backup.tar.gz )
+tar tzf japan-backup.tar.gz | grep -E 'rustptt-server.json|names.json|locations/|logs/'
+```
+
+第二個指令要列得出檔案，才可以刪主機。備份含伺服器的私鑰，不要外傳。
+
+**3. 到主控台刪除，每一項都要看到清單變空：** 實例（系統碟會一起刪）、固定 IP（EIP，沒綁主機也會收費）、
+儲存桶 `rustptt-japan-…`（`cache = off` 的站點沒有）。VPC、交換器、安全組和金鑰對不收費，可以留著。
+
+**再次使用。** 只有 `resume` 會解除暫停；`up` 不會（站點暫停時 `up` 直接拒絕）。要再次使用時：
 
 - 只暫停、資源沒刪：`resume japan` 即可。
-- 資源已釋放：先 `resume japan`，再 `up japan`。
+- 資源已釋放：先 `resume japan`，再 `up japan`。固定 IP 會換新的，對講機要改設定檔。
+- 想沿用這次的頻道：`up` 之前，把備份裡的 `rustptt-server.json` 放成 `data/japan/state-seed.json`（權限見第 3 節）。
 
 ## 6. 按量付費之後換回搶佔式
 
