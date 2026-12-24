@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.KeyEvent;
 
 import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
@@ -16,6 +17,7 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import se.lublin.mumla.telemetry.TelemetryCodes;
 import se.lublin.mumla.telemetry.TelemetryStore;
@@ -89,6 +91,7 @@ public final class HardwareKeyBridge {
     private final PowerManager.WakeLock mKeyWakeLock;
     private final SleepPttTracker mPttTracker = new SleepPttTracker(); // reader thread only
     private int mSleepKeyLines; // reader thread only
+    private final AtomicInteger mChecks = new AtomicInteger();
     private volatile long mSleepReleaseMs = -LATE_BROADCAST_MS;
 
     private Thread mLogcatThread;
@@ -160,10 +163,7 @@ public final class HardwareKeyBridge {
                 mLogcatProcess = proc;
                 mCallback.onReaderStarted();
 
-                boolean sleepVolUpDown = false;
-                long sleepVolUpDownMs = 0L;
-                boolean sleepDpadDownActive = false;
-                long sleepDpadDownMs = 0L;
+                SleepKeyTracker sleepKeys = new SleepKeyTracker();
 
                 try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
@@ -188,38 +188,16 @@ public final class HardwareKeyBridge {
                             mPttHandler.post(mTalkUpRunnable);
                         } else if (line.contains("MSG_KEY_F4_LONG_PRESS_TIMEOUT")) {
                             mUiHandler.post(mPocketLockRunnable);
-                        } else if (mCallback.isPocketLocked() && line.contains("unipro.hotkey.p3.down")) {
-                            mUiHandler.post(mVolDownPressRunnable);
-                        } else if (line.contains("interactive=true")) {
-                            sleepVolUpDown = false;
-                            sleepDpadDownActive = false;
-                        } else if (mCallback.isPocketLocked()
-                                && line.contains("interceptKeyTq keycode=")
-                                && line.contains("interactive=false")) {
-                            int kc = parseInterceptKeyCode(line);
-                            long now = SystemClock.elapsedRealtime();
-                            mKeyWakeLock.acquire(KEY_WAKE_LOCK_MS);
-                            if (kc == 24) {
-                                if (!sleepVolUpDown || (now - sleepVolUpDownMs > 3000L)) {
-                                    sleepVolUpDown = true;
-                                    sleepVolUpDownMs = now;
-                                    mUiHandler.post(mVolUpDownRunnable);
-                                } else {
-                                    sleepVolUpDown = false;
-                                    mUiHandler.post(mVolUpUpRunnable);
-                                }
-                            } else if (kc == 20) {
-                                if (!sleepDpadDownActive || (now - sleepDpadDownMs > 1500L)) {
-                                    sleepDpadDownActive = true;
-                                    sleepDpadDownMs = now;
-                                    final long pressUptimeMs = SystemClock.uptimeMillis();
-                                    mUiHandler.post(() -> mCallback.onPocketDpadDownPress(pressUptimeMs));
-                                } else {
-                                    sleepDpadDownActive = false;
-                                }
-                            } else if (kc > 0 && kc != 134 && kc != 25 && kc != 26) {
-                                final int otherKey = kc;
-                                mUiHandler.post(() -> mCallback.onPocketOtherKeyPress(otherKey));
+                        } else if (line.contains("interceptKeyTq keycode=")) {
+                            int keyCode = parseInterceptKeyCode(line);
+                            // Volume- too is read here, not from its "unipro.hotkey.p3.down": that line
+                            // is the same for every press, so logd held the second back until after
+                            // the double-click window.
+                            SleepKeyTracker.Edge edge = sleepKeys.onKeyLine(keyCode,
+                                    !line.contains("interactive=false"), SystemClock.elapsedRealtime());
+                            if (edge != SleepKeyTracker.Edge.NONE && mCallback.isPocketLocked()) {
+                                mKeyWakeLock.acquire(KEY_WAKE_LOCK_MS);
+                                onPocketSleepKey(keyCode, edge == SleepKeyTracker.Edge.DOWN);
                             }
                         }
                     }
@@ -274,10 +252,39 @@ public final class HardwareKeyBridge {
         }
     }
 
+    /** A key of the locked radio while the screen is off. */
+    private void onPocketSleepKey(int keyCode, boolean isDown) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_VOLUME_UP:
+                mUiHandler.post(isDown ? mVolUpDownRunnable : mVolUpUpRunnable);
+                break;
+            case KeyEvent.KEYCODE_F4:
+                if (isDown) {
+                    mUiHandler.post(mVolDownPressRunnable);
+                }
+                break;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (isDown) {
+                    long pressUptimeMs = SystemClock.uptimeMillis();
+                    mUiHandler.post(() -> mCallback.onPocketDpadDownPress(pressUptimeMs));
+                }
+                break;
+            case KeyEvent.KEYCODE_VOLUME_DOWN: // the firmware's own, after F4
+            case KeyEvent.KEYCODE_POWER:
+                break;
+            default:
+                if (keyCode > 0) {
+                    mUiHandler.post(() -> mCallback.onPocketOtherKeyPress(keyCode));
+                }
+                break;
+        }
+    }
+
     /** Writes a line for the reader to find; see {@link Callback#onReaderAnswered}. */
     void checkReader() {
         mKeyWakeLock.acquire(KEY_WAKE_LOCK_MS);
-        Log.d("WindowManager", CHECK_LINE);
+        // Numbered: logd holds back a line that repeats the one before.
+        Log.d("WindowManager", CHECK_LINE + " " + mChecks.incrementAndGet());
     }
 
     /** Ends the press at its release line: with the screen off no "ptt.up" follows. */
@@ -288,7 +295,7 @@ public final class HardwareKeyBridge {
         int keyCode = parseInterceptKeyCode(line);
         boolean interactive = !line.contains("interactive=false");
         if (!interactive) {
-            // logd holds back the third identical line in a row, and with the screen off a key's
+            // logd holds back a line that repeats the one before, and with the screen off a key's
             // lines are all the same: 5 quick presses would arrive as 2. Our line comes between.
             Log.d(TAG, "Key " + keyCode + " with the screen off, line " + ++mSleepKeyLines);
         }
