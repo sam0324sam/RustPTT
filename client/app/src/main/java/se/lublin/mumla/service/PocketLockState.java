@@ -4,6 +4,8 @@ import android.content.Context;
 
 import androidx.annotation.Nullable;
 
+import java.util.function.Consumer;
+
 /**
  * The pocket lock as the service sees it: whether the lock screen is up, the hardware keys it
  * forwards to that screen, and how to show it. The lock screen attaches itself while it is up and
@@ -118,45 +120,11 @@ public final class PocketLockState {
         return true;
     }
 
-    public static void notifyVolumeUpEvent(boolean isDown) {
+    /** Hands a hardware key to the lock screen, if it is up. */
+    static void toScreen(Consumer<Screen> key) {
         Screen screen = sScreen;
         if (screen != null) {
-            screen.onVolumeUpEvent(isDown);
-        }
-    }
-
-    public static void notifyVolumeDownPress() {
-        Screen screen = sScreen;
-        if (screen != null) {
-            screen.onVolumeDownPress();
-        }
-    }
-
-    public static void notifyVolumeDownRelease() {
-        Screen screen = sScreen;
-        if (screen != null) {
-            screen.onVolumeDownRelease();
-        }
-    }
-
-    public static void notifyDpadDownPress(long pressUptimeMs) {
-        Screen screen = sScreen;
-        if (screen != null) {
-            screen.onDpadDownPress(pressUptimeMs);
-        }
-    }
-
-    public static void notifyDpadDownRelease(long pressUptimeMs, long releaseUptimeMs) {
-        Screen screen = sScreen;
-        if (screen != null) {
-            screen.onDpadDownRelease(pressUptimeMs, releaseUptimeMs);
-        }
-    }
-
-    public static void notifyOtherKeyPress(int keyCode) {
-        Screen screen = sScreen;
-        if (screen != null) {
-            screen.onOtherKeyPress(keyCode);
+            key.accept(screen);
         }
     }
 }

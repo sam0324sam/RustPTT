@@ -634,13 +634,13 @@ public class MumlaService extends HumlaService implements
 
         mHardwareKeyBridge = new HardwareKeyBridge(this, mUiHandler, mPtt.handler(), new HardwareKeyBridge.Callback() {
             @Override
-            public void onPttDown(@NonNull PttEventDebouncer.Source source) {
-                onPttDownFromSource(source);
+            public void onPttDown() {
+                onPttDownFromSource(PttEventDebouncer.Source.LOGCAT);
             }
 
             @Override
-            public void onPttUp(@NonNull PttEventDebouncer.Source source) {
-                onPttUpFromSource(source);
+            public void onPttUp() {
+                onPttUpFromSource(PttEventDebouncer.Source.LOGCAT);
             }
 
             @Override
@@ -654,43 +654,8 @@ public class MumlaService extends HumlaService implements
             }
 
             @Override
-            public boolean isPocketLocked() {
-                return PocketLockState.isLocked();
-            }
-
-            @Override
-            public void onPocketVolDownPress() {
-                PocketLockState.notifyVolumeDownPress();
-            }
-
-            @Override
-            public void onPocketVolDownRelease() {
-                PocketLockState.notifyVolumeDownRelease();
-            }
-
-            @Override
-            public void onPocketVolUpEvent(boolean isDown) {
-                PocketLockState.notifyVolumeUpEvent(isDown);
-            }
-
-            @Override
-            public void onPocketDpadDownPress(long pressUptimeMs) {
-                PocketLockState.notifyDpadDownPress(pressUptimeMs);
-            }
-
-            @Override
-            public void onPocketDpadDownRelease(long pressUptimeMs, long releaseUptimeMs) {
-                PocketLockState.notifyDpadDownRelease(pressUptimeMs, releaseUptimeMs);
-            }
-
-            @Override
             public void onPocketPowerKeyPress() {
                 mTheater.onPowerKey();
-            }
-
-            @Override
-            public void onPocketOtherKeyPress(int keyCode) {
-                PocketLockState.notifyOtherKeyPress(keyCode);
             }
 
             @Override

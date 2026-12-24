@@ -4,7 +4,7 @@ import java.util.function.LongSupplier;
 
 /** Lets tests of the service build the lock screen's key logic with their own clock. */
 public final class PocketLockKeys {
-    public static final long REPLAY_HOLD_MS = PocketLockKeyController.VOL_DOWN_LONG_PRESS_MS;
+    public static final long REPLAY_HOLD_MS = PocketLockKeyController.LONG_PRESS_MS;
 
     private PocketLockKeys() {
     }

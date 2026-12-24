@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.function.Consumer;
 
 import se.lublin.mumla.app.PocketLockKeyController;
 import se.lublin.mumla.app.PocketLockKeys;
@@ -38,7 +39,6 @@ final class KeyLogReplay {
     private long mNow = START_MS;
     private long mOrder;
     private long mMainBusyUntil;
-    private long mDpadPressedAt;
     private boolean mLogdHoldsRepeats;
     private boolean mOwnLinesReachLogd = true;
     private final Map<String, String> mLastLine = new HashMap<>();
@@ -47,7 +47,7 @@ final class KeyLogReplay {
     private Task mLockTimer;
     private Task mDarkenRetry;
     private Task mReplayTimer;
-    private PocketLockKeyController mLockScreen;
+    private Screen mLockScreen;
 
     private static final class Task implements Comparable<Task> {
         final long at;
@@ -98,28 +98,21 @@ final class KeyLogReplay {
             logd("main", "own " + line);
             logd("system", "own " + line);
         }
-        @Override public void onVolumeDownPress() { onLockScreen(KeyLogReplay.this::volumeDown); }
-        @Override public void onVolumeDownRelease() { onLockScreen(PocketLockKeyController::onVolumeDownRelease); }
-        @Override public void onVolumeUpEvent(boolean isDown) { onLockScreen(s -> s.onVolumeUpEvent(isDown, 0)); }
-        @Override public void onDpadDownPress() {
-            long pressedAt = mNow;
-            mDpadPressedAt = pressedAt;
-            onLockScreen(s -> s.onDpadDownPress(0, pressedAt));
-        }
-        @Override public void onDpadDownRelease() {
-            long pressedAt = mDpadPressedAt;
-            long releasedAt = mNow;
-            onLockScreen(s -> s.onDpadDownRelease(pressedAt, releasedAt));
-        }
-        @Override public void onPowerKeyPress() { onMain(mTheater::onPowerKey); }
-        @Override public void onOtherKeyPress(int keyCode) { onLockScreen(s -> s.onOtherKeyPress(keyCode)); }
-    }, new LockKeyHold.Timer() {
-        @Override public void start() {
-            cancel();
+        @Override public void startLockTimer() {
+            cancelLockTimer();
             mLockTimer = later(HardwareKeyBridge.LOCK_HOLD_MS, KeyLogReplay.this::lock);
         }
-        @Override public void cancel() { mTasks.remove(mLockTimer); }
+        @Override public void cancelLockTimer() { mTasks.remove(mLockTimer); }
+        @Override public void onPowerKeyPress() { onMain(mTheater::onPowerKey); }
+        @Override public void onLockScreenKey(Consumer<PocketLockState.Screen> key) {
+            onMain(() -> { if (locked) key.accept(mLockScreen); });
+        }
+        @Override public long uptimeMs() { return mNow; }
     });
+
+    boolean isTimingLock() {
+        return mTasks.contains(mLockTimer);
+    }
 
     /** Locked and dark for a while already. */
     KeyLogReplay locked() {
@@ -167,7 +160,7 @@ final class KeyLogReplay {
                 case "@broadcast" -> onMain(mTheater::onScreenOn);
                 case UNLOCK_KEY -> {
                     long pressedAt = mNow;
-                    onLockScreen(s -> s.onDpadDownPress(0, pressedAt));
+                    onMain(() -> { if (locked) mLockScreen.onDpadDownPress(pressedAt); });
                 }
                 default -> logd(what.startsWith("interceptKeyTq") ? "main" : "system", what);
             }
@@ -240,7 +233,7 @@ final class KeyLogReplay {
 
     private void showLockScreen() {
         locked = true;
-        mLockScreen = PocketLockKeys.create(new PocketLockKeyController.Callback() {
+        mLockScreen = new Screen(PocketLockKeys.create(new PocketLockKeyController.Callback() {
             @Override public void onAnnounceTime() { did("time"); }
             @Override public void onVolumeStep(int delta) { did(delta > 0 ? "volume +1" : "volume -1"); }
             @Override public void onUnlock() {
@@ -251,26 +244,29 @@ final class KeyLogReplay {
             @Override public void onReplay() { did("replay"); }
             @Override public void onUnlockProgress() { }
             @Override public void onUnlockBroken() { }
-        }, () -> mNow);
+        }, () -> mNow));
         mTheater.onLocked();
     }
 
-    private void volumeDown(PocketLockKeyController screen) {
-        screen.onVolumeDownPress(false);
-        mTasks.remove(mReplayTimer);
-        mReplayTimer = later(PocketLockKeys.REPLAY_HOLD_MS, () -> {
-            if (locked && screen == mLockScreen) PocketLockKeys.volumeDownTimer(screen);
-        });
-    }
+    /** Stands in for the lock screen's activity. */
+    private final class Screen implements PocketLockState.Screen {
+        private final PocketLockKeyController mKeys;
 
-    private interface OnLockScreen {
-        void run(PocketLockKeyController screen);
-    }
+        Screen(PocketLockKeyController keys) { mKeys = keys; }
 
-    private void onLockScreen(OnLockScreen task) {
-        onMain(() -> {
-            if (locked) task.run(mLockScreen);
-        });
+        @Override public boolean isActive() { return locked; }
+        @Override public void onVolumeUpEvent(boolean isDown) { mKeys.onVolumeUpEvent(isDown, 0); }
+        @Override public void onVolumeDownPress() {
+            mKeys.onVolumeDownPress(false);
+            mTasks.remove(mReplayTimer);
+            mReplayTimer = later(PocketLockKeys.REPLAY_HOLD_MS, () -> {
+                if (locked && this == mLockScreen) PocketLockKeys.volumeDownTimer(mKeys);
+            });
+        }
+        @Override public void onVolumeDownRelease() { mKeys.onVolumeDownRelease(); }
+        @Override public void onDpadDownPress(long at) { mKeys.onDpadDownPress(0, at); }
+        @Override public void onDpadDownRelease(long pressedAt, long at) { mKeys.onDpadDownRelease(pressedAt, at); }
+        @Override public void onOtherKeyPress(int keyCode) { mKeys.onOtherKeyPress(keyCode); }
     }
 
     private void onMain(Runnable task) {

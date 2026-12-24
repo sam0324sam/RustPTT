@@ -5,53 +5,72 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
-import se.lublin.mumla.service.SleepKeyTracker.Edge;
+import java.util.List;
 
+/** Whether Volume- (F4) is held long enough to lock. */
 public class LockKeyHoldTest {
-    /** The timer that locks when it runs out. */
-    private boolean timing;
+    private final KeyLogReplay h = new KeyLogReplay();
 
-    private final LockKeyHold h = new LockKeyHold(new LockKeyHold.Timer() {
-        @Override public void start() { timing = true; }
-        @Override public void cancel() { timing = false; }
-    });
+    private void press() {
+        line("interceptKeyTq keycode=134 interactive=false");
+        line("unipro.hotkey.p3.down");
+    }
+
+    private void line(String line) {
+        h.play(List.of("0 " + line));
+    }
+
+    private boolean isFirmwareLongPressReal() {
+        line("MSG_KEY_F4_LONG_PRESS_TIMEOUTmWakeUp =");
+        return h.locked;
+    }
 
     @Test
     public void aShortPressWithTheScreenOffDoesNotLock() {
-        h.onKeyLine(Edge.DOWN, false);
-        h.onKeyLine(Edge.UP, false);
-        assertFalse(timing);
-        assertFalse("the firmware reports it as long a second later", h.isFirmwareLongPressReal());
+        press();
+        line("interceptKeyTq keycode=134 interactive=false");
+        assertFalse(h.isTimingLock());
+        assertFalse("the firmware reports it as long a second later", isFirmwareLongPressReal());
     }
 
     @Test
     public void aLongPressWithTheScreenOffLocksByOurOwnTimer() {
-        h.onKeyLine(Edge.DOWN, false);
-        assertTrue(timing);
-        assertFalse("not twice", h.isFirmwareLongPressReal());
+        press();
+        assertTrue(h.isTimingLock());
+        assertFalse("not twice", isFirmwareLongPressReal());
     }
 
     @Test
     public void withTheScreenOnTheFirmwareIsRight() {
-        assertTrue("no key line seen yet", h.isFirmwareLongPressReal());
-        h.onKeyLine(Edge.DOWN, false);
-        h.onKeyLine(Edge.UP, false);
-        h.onKeyLine(Edge.NONE, true);
-        assertFalse(timing);
-        assertTrue(h.isFirmwareLongPressReal());
+        assertTrue("no key line seen yet", new LockKeyHoldTest().isFirmwareLongPressReal());
+        press();
+        line("interceptKeyTq keycode=134 interactive=false");
+        line("interceptKeyTq keycode=134 interactive=true");
+        assertFalse(h.isTimingLock());
+        assertTrue(isFirmwareLongPressReal());
     }
 
     @Test
     public void aReleaseAfterTheScreenLitUpEndsThePress() {
-        h.onKeyLine(Edge.DOWN, false);
-        h.onKeyLine(Edge.NONE, true);
-        assertFalse(timing);
+        press();
+        line("interceptKeyTq keycode=134 interactive=true");
+        assertFalse(h.isTimingLock());
+    }
+
+    /** The press line of the key itself is lost, see {@link KeyLogReplayTest}. */
+    @Test
+    public void aPressKnownOnlyByItsOwnLineIsNotLongForTheFirmware() {
+        line("interceptKeyTq keycode=134 interactive=true");
+        line("interceptKeyTq keycode=131 interactive=false");
+        line("unipro.hotkey.p3.down");
+        assertTrue(h.isTimingLock());
+        assertFalse(isFirmwareLongPressReal());
     }
 
     @Test
     public void aLostKeyReaderEndsThePress() {
-        h.onKeyLine(Edge.DOWN, false);
-        h.onReaderLost();
-        assertFalse(timing);
+        press();
+        h.readerLost();
+        assertFalse(h.isTimingLock());
     }
 }

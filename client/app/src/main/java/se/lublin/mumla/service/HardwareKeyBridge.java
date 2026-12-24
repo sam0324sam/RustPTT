@@ -18,6 +18,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import se.lublin.mumla.telemetry.TelemetryCodes;
 import se.lublin.mumla.telemetry.TelemetryStore;
@@ -44,20 +45,11 @@ public final class HardwareKeyBridge {
     static final long LOCK_HOLD_MS = 1_000L;
 
     public interface Callback {
-        void onPttDown(@NonNull PttEventDebouncer.Source source);
-        void onPttUp(@NonNull PttEventDebouncer.Source source);
+        void onPttDown();
+        void onPttUp();
         void onPocketLockTriggered();
-        boolean isPocketLocked();
-        void onPocketVolDownPress();
-        void onPocketVolDownRelease();
-        void onPocketVolUpEvent(boolean isDown);
-        /** @param pressUptimeMs when the line was read, on the clock of {@code KeyEvent.getEventTime} */
-        void onPocketDpadDownPress(long pressUptimeMs);
-        /** @param pressUptimeMs as given to {@link #onPocketDpadDownPress} for this press */
-        void onPocketDpadDownRelease(long pressUptimeMs, long releaseUptimeMs);
         /** The system wakes up for it, and only later broadcasts that the screen is on. */
         void onPocketPowerKeyPress();
-        void onPocketOtherKeyPress(int keyCode);
 
         /** The log is being read. Reader thread, as the next two. */
         void onReaderStarted();
@@ -72,8 +64,7 @@ public final class HardwareKeyBridge {
          * WindowManager logged the PTT key ({@link PttKeyPrewarm#PTT_KEYCODE}) before the vendor's
          * down/up broadcast. Logged for both down and up: a hint only, see {@link PttKeyPrewarm}.
          */
-        default void onPttKeyLine() {
-        }
+        void onPttKeyLine();
     }
 
     private final Context mAppContext;
@@ -82,30 +73,8 @@ public final class HardwareKeyBridge {
     private final Handler mPttHandler;
     private final Callback mCallback;
 
-    // Pre-allocated Runnables for zero-allocation logcat dispatch
-    private final Runnable mTalkDownRunnable;
-    private final Runnable mTalkUpRunnable;
-    private final Runnable mPocketLockRunnable;
-    private final KeyLogInterpreter mInterpreter = new KeyLogInterpreter(new KeyOutput(), new LockKeyHold.Timer() {
-        @Override
-        public void start() {
-            mKeyWakeLock.acquire(KEY_WAKE_LOCK_MS);
-            cancel();
-            mUiHandler.postDelayed(mLockHeldRunnable, LOCK_HOLD_MS);
-        }
-
-        @Override
-        public void cancel() {
-            mUiHandler.removeCallbacks(mLockHeldRunnable);
-        }
-    });
+    private final KeyLogInterpreter mInterpreter = new KeyLogInterpreter(new KeyOutput());
     private final Runnable mLockHeldRunnable;
-    private final Runnable mVolDownPressRunnable;
-    private final Runnable mVolDownReleaseRunnable;
-    private final Runnable mVolUpDownRunnable;
-    private final Runnable mVolUpUpRunnable;
-    private final Runnable mPowerPressRunnable;
-    private final Runnable mPttKeyLineRunnable;
 
     private final PowerManager.WakeLock mKeyWakeLock;
     private final AtomicInteger mChecks = new AtomicInteger();
@@ -130,16 +99,7 @@ public final class HardwareKeyBridge {
         mKeyWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Mumla:PocketKeys");
         mKeyWakeLock.setReferenceCounted(false);
 
-        mTalkDownRunnable = () -> mCallback.onPttDown(PttEventDebouncer.Source.LOGCAT);
-        mTalkUpRunnable = () -> mCallback.onPttUp(PttEventDebouncer.Source.LOGCAT);
-        mPocketLockRunnable = mCallback::onPocketLockTriggered;
-        mLockHeldRunnable = mCallback::onPocketLockTriggered; // its own: cancelling must not drop the other
-        mVolDownPressRunnable = mCallback::onPocketVolDownPress;
-        mVolDownReleaseRunnable = mCallback::onPocketVolDownRelease;
-        mVolUpDownRunnable = () -> mCallback.onPocketVolUpEvent(true);
-        mVolUpUpRunnable = () -> mCallback.onPocketVolUpEvent(false);
-        mPowerPressRunnable = mCallback::onPocketPowerKeyPress;
-        mPttKeyLineRunnable = mCallback::onPttKeyLine;
+        mLockHeldRunnable = callback::onPocketLockTriggered;
     }
 
     public synchronized void start() {
@@ -181,8 +141,6 @@ public final class HardwareKeyBridge {
                 });
                 mLogcatProcess = proc;
                 mCallback.onReaderStarted();
-
-                mInterpreter.onReaderStarted();
 
                 try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
@@ -240,8 +198,6 @@ public final class HardwareKeyBridge {
 
     /** Hands each key to the thread that acts on it. */
     private final class KeyOutput implements KeyLogInterpreter.Output {
-        private long mDpadPressUptimeMs; // reader thread only
-
         @Override
         public void onReaderAnswered() {
             mCallback.onReaderAnswered();
@@ -249,27 +205,27 @@ public final class HardwareKeyBridge {
 
         @Override
         public void onPttKeyLine() {
-            mPttHandler.postAtFrontOfQueue(mPttKeyLineRunnable);
+            mPttHandler.postAtFrontOfQueue(mCallback::onPttKeyLine);
         }
 
         @Override
         public void onPttDown() {
-            mPttHandler.post(mTalkDownRunnable);
+            mPttHandler.post(mCallback::onPttDown);
         }
 
         @Override
         public void onPttUp() {
-            mPttHandler.post(mTalkUpRunnable);
+            mPttHandler.post(mCallback::onPttUp);
         }
 
         @Override
         public void onPocketLock() {
-            mUiHandler.post(mPocketLockRunnable);
+            mUiHandler.post(mCallback::onPocketLockTriggered);
         }
 
         @Override
         public boolean isPocketLocked() {
-            return mCallback.isPocketLocked();
+            return PocketLockState.isLocked();
         }
 
         @Override
@@ -284,43 +240,31 @@ public final class HardwareKeyBridge {
         }
 
         @Override
-        public void onVolumeDownPress() {
-            mUiHandler.post(mVolDownPressRunnable);
+        public void startLockTimer() {
+            keepAwake();
+            cancelLockTimer();
+            mUiHandler.postDelayed(mLockHeldRunnable, LOCK_HOLD_MS);
         }
 
         @Override
-        public void onVolumeDownRelease() {
-            mUiHandler.post(mVolDownReleaseRunnable);
-        }
-
-        @Override
-        public void onVolumeUpEvent(boolean isDown) {
-            mUiHandler.post(isDown ? mVolUpDownRunnable : mVolUpUpRunnable);
-        }
-
-        @Override
-        public void onDpadDownPress() {
-            long pressUptimeMs = SystemClock.uptimeMillis();
-            mDpadPressUptimeMs = pressUptimeMs;
-            mUiHandler.post(() -> mCallback.onPocketDpadDownPress(pressUptimeMs));
-        }
-
-        @Override
-        public void onDpadDownRelease() {
-            long pressUptimeMs = mDpadPressUptimeMs;
-            long releaseUptimeMs = SystemClock.uptimeMillis();
-            mUiHandler.post(() -> mCallback.onPocketDpadDownRelease(pressUptimeMs, releaseUptimeMs));
+        public void cancelLockTimer() {
+            mUiHandler.removeCallbacks(mLockHeldRunnable);
         }
 
         @Override
         public void onPowerKeyPress() {
             // On the main thread on purpose: while that hangs, the key lights the screen.
-            mUiHandler.post(mPowerPressRunnable);
+            mUiHandler.post(mCallback::onPocketPowerKeyPress);
         }
 
         @Override
-        public void onOtherKeyPress(int keyCode) {
-            mUiHandler.post(() -> mCallback.onPocketOtherKeyPress(keyCode));
+        public void onLockScreenKey(Consumer<PocketLockState.Screen> key) {
+            mUiHandler.post(() -> PocketLockState.toScreen(key));
+        }
+
+        @Override
+        public long uptimeMs() {
+            return SystemClock.uptimeMillis();
         }
     }
 

@@ -1,6 +1,7 @@
 package se.lublin.mumla.service;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 import android.view.KeyEvent;
 
@@ -30,7 +31,7 @@ public class SleepKeyTrackerTest {
     @Test
     public void keysPressedTogetherAreKeptApart() {
         expect(SleepKeyTracker.Edge.DOWN, VOL_UP, 1000);
-        t.onHeld(VOL_DOWN, 1050);
+        assertEquals(SleepKeyTracker.Edge.DOWN, t.onVolumeDownPressLine(1050));
         expect(SleepKeyTracker.Edge.UP, VOL_UP, 1100);
         expect(SleepKeyTracker.Edge.UP, VOL_DOWN, 1150);
     }
@@ -54,7 +55,7 @@ public class SleepKeyTrackerTest {
     @Test
     public void theKeyLineOfVolumeDownIsNeverAPress() {
         expect(SleepKeyTracker.Edge.NONE, VOL_DOWN, 1000);
-        t.onHeld(VOL_DOWN, 1000);
+        assertEquals(SleepKeyTracker.Edge.DOWN, t.onVolumeDownPressLine(1000));
         expect(SleepKeyTracker.Edge.UP, VOL_DOWN, 61_000);
         expect(SleepKeyTracker.Edge.NONE, VOL_DOWN, 61_100);
     }
@@ -62,7 +63,7 @@ public class SleepKeyTrackerTest {
     /** Where nothing keeps the screen dark, the press itself lights it before the release. */
     @Test
     public void volumeDownReleasedAfterTheScreenLitUpIsReleased() {
-        t.onHeld(VOL_DOWN, 1000);
+        assertEquals(SleepKeyTracker.Edge.DOWN, t.onVolumeDownPressLine(1000));
         assertEquals(SleepKeyTracker.Edge.UP, t.onKeyLine(VOL_DOWN, true, 1100));
         assertEquals(SleepKeyTracker.Edge.NONE, t.onKeyLine(VOL_DOWN, true, 1300));
     }
@@ -71,7 +72,7 @@ public class SleepKeyTrackerTest {
     @Test
     public void theReleaseOfTheLockingPressIsNoPress() {
         assertEquals(SleepKeyTracker.Edge.NONE, t.onKeyLine(VOL_DOWN, true, 1000));
-        t.onHeld(VOL_DOWN, 2000);
+        assertTrue(t.onVolumeDownLongPressLine(2000));
         expect(SleepKeyTracker.Edge.UP, VOL_DOWN, 5500);
         expect(SleepKeyTracker.Edge.NONE, VOL_DOWN, 7000);
     }

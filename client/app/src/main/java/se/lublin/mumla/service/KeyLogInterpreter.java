@@ -5,6 +5,10 @@ import android.view.KeyEvent;
 
 import androidx.annotation.NonNull;
 
+import java.util.function.Consumer;
+
+import se.lublin.mumla.service.SleepKeyTracker.Edge;
+
 /**
  * Turns WindowManager's log lines into key actions, one line at a time. Reads no log and starts no
  * timer itself, so that recorded logs can be played through it. Key reader thread only, unless
@@ -37,39 +41,28 @@ final class KeyLogInterpreter {
         /** Writes a line to the main and system logs, between two that would otherwise be the same. */
         void writeLogLine(String line);
 
-        // Keys of the locked radio while the screen is off.
+        /** Volume- is down with the screen off: locks when it is held long enough. */
+        void startLockTimer();
 
-        void onVolumeDownPress();
-
-        void onVolumeDownRelease();
-
-        void onVolumeUpEvent(boolean isDown);
-
-        void onDpadDownPress();
-
-        /** Follows each {@link #onDpadDownPress}, also if the screen came on in between. */
-        void onDpadDownRelease();
+        void cancelLockTimer();
 
         void onPowerKeyPress();
 
-        void onOtherKeyPress(int keyCode);
+        /** A key of the locked radio, for its lock screen. */
+        void onLockScreenKey(Consumer<PocketLockState.Screen> key);
+
+        /** {@code SystemClock.uptimeMillis()}, the clock of {@code KeyEvent.getEventTime}. */
+        long uptimeMs();
     }
 
     private final Output mOutput;
-    private final LockKeyHold mLockKeyHold;
-    private final SleepPttTracker mPttTracker = new SleepPttTracker();
-    private SleepKeyTracker mSleepKeys = new SleepKeyTracker();
+    private final SleepKeyTracker mKeys = new SleepKeyTracker();
     private int mSleepKeyLines;
-    private boolean mLastKeyLit;
+    private long mDpadPressUptimeMs;
     private volatile long mSleepReleaseMs = -LATE_BROADCAST_MS;
 
-    KeyLogInterpreter(@NonNull Output output, @NonNull LockKeyHold.Timer lockTimer) {
+    KeyLogInterpreter(@NonNull Output output) {
         mOutput = output;
-        mLockKeyHold = new LockKeyHold(lockTimer);
-    }
-
-    void onReaderStarted() {
-        mSleepKeys = new SleepKeyTracker();
     }
 
     /** @param nowMs when the line was read, in {@code SystemClock.elapsedRealtime()} */
@@ -82,81 +75,89 @@ final class KeyLogInterpreter {
             // Not exclusive: the same line still feeds the checks below.
             mOutput.onPttKeyLine();
         }
-        trackSleepRelease(line, nowMs);
         if (line.contains("unipro.hotkey.ptt.down")) {
             mOutput.onPttDown();
-            if (mPttTracker.onDown()) {
+            if (mKeys.onPttDown() == Edge.UP) {
                 releaseSeenInLog(nowMs);
             }
         } else if (line.contains("unipro.hotkey.ptt.up")) {
-            mPttTracker.onUp();
+            mKeys.onPttUp();
             mOutput.onPttUp();
         } else if (line.contains("MSG_KEY_F4_LONG_PRESS_TIMEOUT")) {
-            if (mLockKeyHold.isFirmwareLongPressReal()) {
-                mSleepKeys.onHeld(KeyEvent.KEYCODE_F4, nowMs);
+            if (mKeys.onVolumeDownLongPressLine(nowMs)) {
                 mOutput.onPocketLock();
+            }
+        } else if (line.contains("unipro.hotkey.p3.down")) {
+            // Volume- is pressed. Its key line comes just before, but a reader may never get that
+            // one: when this line makes logd write out an older one it held back, logd starts
+            // reading after the old line, past the key line.
+            Edge edge = mKeys.onVolumeDownPressLine(nowMs);
+            if (edge == Edge.DOWN) {
+                onKey(KeyEvent.KEYCODE_F4, edge, false, nowMs);
             }
         } else if (line.contains("interceptKeyTq keycode=")) {
             int keyCode = HardwareKeyBridge.parseInterceptKeyCode(line);
             boolean interactive = !line.contains("interactive=false");
-            mLastKeyLit = interactive;
-            if (interactive && keyCode == KeyEvent.KEYCODE_DPAD_DOWN && mSleepKeys.isHeld(keyCode)
-                    && mOutput.isPocketLocked()) {
-                mOutput.onDpadDownRelease();
+            if (!interactive) {
+                // logd holds back a line that repeats the one before, and with the screen off a key's
+                // lines are all the same: 5 quick presses would arrive as 2. Our line comes between.
+                mOutput.writeLogLine("Key " + keyCode + " with the screen off, line " + ++mSleepKeyLines);
             }
-            SleepKeyTracker.Edge edge = mSleepKeys.onKeyLine(keyCode, interactive, nowMs);
-            if (keyCode == KeyEvent.KEYCODE_F4) {
-                mLockKeyHold.onKeyLine(edge, interactive);
-            }
-            onSleepKeyEdge(keyCode, edge);
-        } else if (line.contains("unipro.hotkey.p3.down") && !mLastKeyLit) {
-            // Volume- is pressed. Its key line comes just before, but a reader may never get that
-            // one: when this line makes logd write out an older one it held back, logd starts
-            // reading after the old line, past the key line.
-            mSleepKeys.onHeld(KeyEvent.KEYCODE_F4, nowMs);
-            mLockKeyHold.onKeyLine(SleepKeyTracker.Edge.DOWN, false);
-            onSleepKeyEdge(KeyEvent.KEYCODE_F4, SleepKeyTracker.Edge.DOWN);
-        }
-    }
-
-    private void onSleepKeyEdge(int keyCode, SleepKeyTracker.Edge edge) {
-        if (edge != SleepKeyTracker.Edge.NONE && mOutput.isPocketLocked()) {
-            mOutput.keepAwake();
-            onPocketSleepKey(keyCode, edge == SleepKeyTracker.Edge.DOWN);
+            onKey(keyCode, mKeys.onKeyLine(keyCode, interactive, nowMs), interactive, nowMs);
         }
     }
 
     /** No more lines come, and so no release either. */
     void onReaderLost() {
-        if (mPttTracker.onReaderLost()) {
+        if (mKeys.onReaderLost()) {
             Log.w("KeyLogInterpreter", "Key log lost during a PTT press: ending it");
             mOutput.onPttUp();
         }
-        mLockKeyHold.onReaderLost();
+        mOutput.cancelLockTimer();
     }
 
-    /** A key of the locked radio while the screen is off. */
-    private void onPocketSleepKey(int keyCode, boolean isDown) {
+    private void onKey(int keyCode, Edge edge, boolean interactive, long nowMs) {
+        if (SleepKeyTracker.isPttKey(keyCode)) {
+            if (!interactive) {
+                mOutput.keepAwake();
+            }
+            if (edge == Edge.UP) {
+                releaseSeenInLog(nowMs);
+            }
+        } else if (keyCode == KeyEvent.KEYCODE_F4) {
+            if (edge == Edge.DOWN) {
+                mOutput.startLockTimer();
+            } else {
+                mOutput.cancelLockTimer();
+            }
+        }
+        if ((interactive && edge == Edge.NONE) || !mOutput.isPocketLocked()) {
+            return;
+        }
+        mOutput.keepAwake();
         switch (keyCode) {
             case KeyEvent.KEYCODE_VOLUME_UP:
-                mOutput.onVolumeUpEvent(isDown);
+                mOutput.onLockScreenKey(screen -> screen.onVolumeUpEvent(edge == Edge.DOWN));
                 break;
             case KeyEvent.KEYCODE_F4:
-                if (isDown) {
-                    mOutput.onVolumeDownPress();
-                } else {
-                    mOutput.onVolumeDownRelease();
+                if (edge == Edge.DOWN) {
+                    mOutput.onLockScreenKey(PocketLockState.Screen::onVolumeDownPress);
+                } else if (edge == Edge.UP) {
+                    mOutput.onLockScreenKey(PocketLockState.Screen::onVolumeDownRelease);
                 }
                 break;
             case KeyEvent.KEYCODE_DPAD_DOWN:
-                if (isDown) {
-                    mOutput.onDpadDownPress();
+                long uptimeMs = mOutput.uptimeMs();
+                if (edge == Edge.DOWN) {
+                    mDpadPressUptimeMs = uptimeMs;
+                    mOutput.onLockScreenKey(screen -> screen.onDpadDownPress(uptimeMs));
                 } else {
-                    mOutput.onDpadDownRelease();
+                    long pressUptimeMs = mDpadPressUptimeMs;
+                    mOutput.onLockScreenKey(screen -> screen.onDpadDownRelease(pressUptimeMs, uptimeMs));
                 }
                 break;
             case KeyEvent.KEYCODE_POWER:
-                if (isDown) {
+                if (edge == Edge.DOWN) {
                     mOutput.onPowerKeyPress();
                 }
                 break;
@@ -164,29 +165,9 @@ final class KeyLogInterpreter {
                 break;
             default:
                 if (keyCode > 0) {
-                    mOutput.onOtherKeyPress(keyCode);
+                    mOutput.onLockScreenKey(screen -> screen.onOtherKeyPress(keyCode));
                 }
                 break;
-        }
-    }
-
-    /** Ends the press at its release line: with the screen off no "ptt.up" follows. */
-    private void trackSleepRelease(String line, long nowMs) {
-        if (!line.contains("interceptKeyTq keycode=")) {
-            return;
-        }
-        int keyCode = HardwareKeyBridge.parseInterceptKeyCode(line);
-        boolean interactive = !line.contains("interactive=false");
-        if (!interactive) {
-            // logd holds back a line that repeats the one before, and with the screen off a key's
-            // lines are all the same: 5 quick presses would arrive as 2. Our line comes between.
-            mOutput.writeLogLine("Key " + keyCode + " with the screen off, line " + ++mSleepKeyLines);
-        }
-        if (!interactive && SleepPttTracker.isPttKey(keyCode)) {
-            mOutput.keepAwake();
-        }
-        if (mPttTracker.onKeyLine(keyCode, interactive, nowMs)) {
-            releaseSeenInLog(nowMs);
         }
     }
 
