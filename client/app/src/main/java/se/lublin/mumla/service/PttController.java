@@ -100,6 +100,8 @@ final class PttController {
     /** PTT thread: {@link System#nanoTime()} of the gate, or 0 for "estimate when it fires". */
     private long mPermitGateNanos = 0L;
     private long mPermitGrantNanos = 0L;
+    /** PTT thread: {@link System#nanoTime()} of the current press's key down. */
+    private long mPressNanos = 0L;
     /** PTT thread: when this press's permit tone went into the mixer, or 0. */
     private long mPermitToneQueuedNanos = 0L;
     /** PTT thread: ordinal of this press's permit tone, or -1 (see PermitToneSequence). */
@@ -185,11 +187,14 @@ final class PttController {
                 + " ms after the grant (" + source
                 + ", talk-on " + (nowNanos - mPermitGrantNanos) / 1_000_000L + " ms after the grant)");
         s.openTxGate(gateNanos, source);
+        TelemetryStore telemetry = TelemetryStore.getInstance(s);
+        telemetry.incrementCounter(TelemetryCodes.PTT_GRANTED_TOTAL);
+        telemetry.recordLatencyMs(TelemetryCodes.PTT_KEYDOWN_TO_TX_MS, (gateNanos - mPressNanos) / 1_000_000L);
         s.updateHardwareLed(true);
         s.scheduleHardwareLedResync(HardwareLedController.LED_KEY_RESYNC_MS);
         if (!mPttWatchdogHeld) {
             mPttWatchdogHeld = true;
-            TelemetryStore.getInstance(s).startMainLooperWatchdog();
+            telemetry.startMainLooperWatchdog();
         }
         mPttHandler.removeCallbacks(mTotRunnable);
         mPttHandler.postDelayed(mTotRunnable, TOT_TIMEOUT_MS);
@@ -370,7 +375,7 @@ final class PttController {
         if (s.isTalking() || mPendingPermitTx) {
             return;
         }
-        startFloorPress(pttStartMs, pressNanos);
+        startFloorPress(pressNanos);
     }
 
     /**
@@ -401,7 +406,7 @@ final class PttController {
      * {@link FloorPress} lets the tone play once the mic is ready and the floor GRANTED. GRANTED
      * or DENIED is also the liveness answer (no separate probe).
      */
-    private void startFloorPress(long pttStartMs, long pressNanos) {
+    private void startFloorPress(long pressNanos) {
         if (mPttHandler == null) {
             Log.w(TAG, "PTT rejected: the PTT thread is not running");
             return;
@@ -417,9 +422,10 @@ final class PttController {
         final FloorPress press = new FloorPress(++mFloorRequestSeq, SystemClock.elapsedRealtime(),
                 mFloorActions);
         mFloorPress = press;
+        mPressNanos = pressNanos;
         Log.i(TAG, "PTT floor request " + press.requestId()
                 + " sent; permit tone waits for the mic and GRANTED");
-        mFloorArm = grantTalkPermit(pttStartMs, pressNanos);
+        mFloorArm = grantTalkPermit(pressNanos);
         if (micReadyAtArm(mFloorArm)) {
             press.onMicReady();
         }
@@ -774,8 +780,7 @@ final class PttController {
      *
      * @return the {@link HumlaService#armPttCapture} result
      */
-    private int grantTalkPermit(long pttStartMs, long pressNanos) {
-        TelemetryStore telemetry = TelemetryStore.getInstance(s);
+    private int grantTalkPermit(long pressNanos) {
         s.stopReplay(); // one that began just as the key went down
         if (s.mVoiceAnnouncementPlayer != null) {
             s.mVoiceAnnouncementPlayer.stop();
@@ -783,8 +788,6 @@ final class PttController {
         if (s.mPttSoundManager != null) {
             s.mPttSoundManager.stopAllActiveTones();
         }
-        telemetry.incrementCounter(TelemetryCodes.PTT_GRANTED_TOTAL);
-        telemetry.recordLatencyMs(TelemetryCodes.PTT_KEYDOWN_TO_TX_MS, SystemClock.elapsedRealtime() - pttStartMs);
 
         // Walkie-talkie PTT always plays the 900->1200Hz permit tone (Rust pipeline, PttSoundManager
         // fallback) and keeps it out of TX: the native tone reports when it leaves the speaker and
