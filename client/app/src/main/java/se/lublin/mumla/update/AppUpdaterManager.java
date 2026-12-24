@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
+import android.os.Process;
 import android.util.Log;
 import android.widget.Toast;
 
@@ -35,6 +36,8 @@ import se.lublin.mumla.util.AppExecutors;
  */
 public final class AppUpdaterManager {
     private static final String TAG = "AppUpdaterManager";
+    /** Intent.EXTRA_ORIGINATING_UID, which the SDK hides. */
+    private static final String EXTRA_ORIGINATING_UID = "android.intent.extra.ORIGINATING_UID";
     private static final long PROGRESS_NOTIFY_INTERVAL_MS = 350L;
     private static final long STALE_UPDATE_FILE_MS = 24 * 3600 * 1000L;
     private static final long STALE_PART_FILE_MS = 7 * 24 * 3600 * 1000L;
@@ -321,6 +324,9 @@ public final class AppUpdaterManager {
                 context.grantUriPermission(ri.activityInfo.packageName, apkUri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION);
             }
+            // Names us as the source. A stock Android ignores it; the G393 firmware believes it, and then
+            // skips the "unknown app" warning it shows for a source it cannot identify.
+            intent.putExtra(EXTRA_ORIGINATING_UID, Process.myUid());
             context.startActivity(intent);
         } catch (Exception e) {
             Log.e(TAG, "Failed to launch APK installer", e);
