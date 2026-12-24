@@ -18,6 +18,8 @@ public final class PocketLockState {
 
         void onVolumeDownPress();
 
+        void onVolumeDownRelease();
+
         /** @param pressUptimeMs when it was pressed, on the {@code SystemClock.uptimeMillis} clock */
         void onDpadDownPress(long pressUptimeMs);
 
@@ -27,6 +29,9 @@ public final class PocketLockState {
     /** What the lock screen asks of the running service. */
     public interface Actions {
         void announceTime();
+
+        /** Plays the last thing somebody else said. */
+        void replayLastTalk();
 
         void adjustVolume(int delta);
 
@@ -121,6 +126,13 @@ public final class PocketLockState {
         Screen screen = sScreen;
         if (screen != null) {
             screen.onVolumeDownPress();
+        }
+    }
+
+    public static void notifyVolumeDownRelease() {
+        Screen screen = sScreen;
+        if (screen != null) {
+            screen.onVolumeDownRelease();
         }
     }
 

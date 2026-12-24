@@ -119,6 +119,43 @@ public class NativeAudioTest {
         }
     }
 
+    @Test
+    public void theLastWordsAreReplayedAfterTheirMixerIsGone() throws Exception {
+        Assume.assumeTrue("Native library mumla_native must be loaded", NativeAudio.isAvailable());
+
+        short[] pcm = new short[RxEngineNative.REPLAY_MAX_SAMPLES];
+        long mixer = RxEngineNative.rxMixerCreate(960);
+        OpusEncoder opus = new OpusEncoder(
+                AudioHandler.SAMPLE_RATE, 1, AudioHandler.FRAME_SIZE, 1, 32000, 1024);
+        try {
+            short[] frame = synthSine(AudioHandler.FRAME_SIZE, AudioHandler.SAMPLE_RATE, 440.0, 8000.0);
+            byte[] pkt = new byte[1024];
+            for (int seq = 0; seq < 10; seq++) {
+                opus.encode(frame, AudioHandler.FRAME_SIZE);
+                int len = opus.writeVoicePacket(0, 0, pkt);
+                byte[] payload = Arrays.copyOfRange(pkt, 2, len);
+                RxEngineNative.rxMixerPushPacket(mixer, 9, 0, seq, payload, 0, payload.length);
+            }
+            Assert.assertEquals("still talking", RxEngineNative.REPLAY_LIVE, RxEngineNative.replayOpen());
+        } finally {
+            opus.destroy();
+            RxEngineNative.rxMixerDestroy(mixer);
+        }
+
+        Thread.sleep(600); // no terminator came
+        long replay = RxEngineNative.replayOpen();
+        Assert.assertTrue(replay > 0L);
+        int samples = 0;
+        int n;
+        while ((n = RxEngineNative.replayRead(replay, pcm)) > 0) {
+            samples += n;
+        }
+        Assert.assertEquals(RxEngineNative.REPLAY_DONE, n);
+        Assert.assertEquals(10 * AudioHandler.FRAME_SIZE, samples);
+        RxEngineNative.replayClose(replay);
+        Assert.assertEquals("closed", RxEngineNative.REPLAY_INTERRUPTED, RxEngineNative.replayRead(replay, pcm));
+    }
+
     private static byte[] ivStartingWith(int first) {
         byte[] iv = new byte[16];
         iv[0] = (byte) first;

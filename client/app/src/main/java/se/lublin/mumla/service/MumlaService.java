@@ -70,6 +70,7 @@ import se.lublin.mumla.telemetry.TelemetryStore;
 import se.lublin.mumla.util.AppExecutors;
 import se.lublin.mumla.map.MapState;
 import se.lublin.mumla.update.AppUpdaterManager;
+import se.lublin.mumla.audio.LastTalkPlayer;
 import se.lublin.mumla.audio.PttSoundManager;
 import se.lublin.mumla.logging.LogUploadClient;
 import se.lublin.mumla.logging.RemoteLogUploader;
@@ -128,7 +129,13 @@ public class MumlaService extends HumlaService implements
     private final PocketLockState.Actions mPocketLockActions = new PocketLockState.Actions() {
         @Override
         public void announceTime() {
+            stopReplay(); // two voices at once: neither is understood
             announceCurrentTime();
+        }
+
+        @Override
+        public void replayLastTalk() {
+            MumlaService.this.replayLastTalk();
         }
 
         @Override
@@ -234,6 +241,7 @@ public class MumlaService extends HumlaService implements
 
     // Dedicated in-memory WAV player for time & battery voice announcements
     VoiceAnnouncementPlayer mVoiceAnnouncementPlayer;
+    private LastTalkPlayer mLastTalkPlayer;
     // Short CPU wakelock for lock tone playback while screen turns off
     private PowerManager.WakeLock mToneWakeLock;
 
@@ -602,6 +610,7 @@ public class MumlaService extends HumlaService implements
                         playNativePttTone(se.lublin.humla.audio.RxEngineNative.RX_LOCAL_TONE_STOP);
                     }
                 });
+        mLastTalkPlayer = LastTalkPlayer.create(this);
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm != null) {
@@ -652,6 +661,11 @@ public class MumlaService extends HumlaService implements
             @Override
             public void onPocketVolDownPress() {
                 PocketLockState.notifyVolumeDownPress();
+            }
+
+            @Override
+            public void onPocketVolDownRelease() {
+                PocketLockState.notifyVolumeDownRelease();
             }
 
             @Override
@@ -793,6 +807,7 @@ public class MumlaService extends HumlaService implements
         if (mUiHandler != null) {
             mUiHandler.removeCallbacksAndMessages(null);
         }
+        stopReplay();
         if (mVoiceAnnouncementPlayer != null) {
             mVoiceAnnouncementPlayer.release();
             mVoiceAnnouncementPlayer = null;
@@ -1384,6 +1399,37 @@ public class MumlaService extends HumlaService implements
                     wl.release();
                 }
             } catch (Exception ignored) {}
+        }
+    }
+
+    /** Plays the last thing somebody else said, connected or not. Whoever talks now goes first. */
+    private void replayLastTalk() {
+        if (mLastTalkPlayer == null || mPttSoundManager == null || isTalking() || mPtt.isPendingPermitTx()) {
+            return;
+        }
+        LastTalkPlayer.Result result = mLastTalkPlayer.play();
+        Log.i(TAG, "Replay of the last talk: " + result);
+        switch (result) {
+            case PLAYING:
+                if (mVoiceAnnouncementPlayer != null) {
+                    mVoiceAnnouncementPlayer.stop();
+                }
+                mPttSoundManager.playReplayTone();
+                break;
+            case NOTHING_TO_PLAY:
+                acquireToneWakeLock(800);
+                mPttSoundManager.playNothingToReplayTone();
+                break;
+            case SOMEBODY_TALKS:
+                break;
+        }
+    }
+
+    /** Any thread. */
+    void stopReplay() {
+        LastTalkPlayer player = mLastTalkPlayer;
+        if (player != null) {
+            player.stop();
         }
     }
 

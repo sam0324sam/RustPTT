@@ -67,6 +67,9 @@ public final class NativeAudio {
     static native boolean nativeRxMixerEndSessionOnIdle(long handle, int session);
     static native void nativeRxMixerClear(long handle);
     static native void nativeRxMixerDestroy(long handle);
+    static native long nativeReplayOpen();
+    static native int nativeReplayRead(long handle, short[] outPcm);
+    static native void nativeReplayClose(long handle);
 
     static native long nativeAaudioOutputCreate(long rxHandle, int usage);
     static native boolean nativeAaudioOutputStart(long handle);

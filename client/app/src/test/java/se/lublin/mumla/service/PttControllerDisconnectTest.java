@@ -84,6 +84,14 @@ public class PttControllerDisconnectTest {
         assertEquals(List.of(SERVER_DOWN), service.tones);
     }
 
+    /** Even a press that will not be granted: the user wants to talk, not to listen. */
+    @Test
+    public void aPressStopsTheReplay() {
+        service.synced = false;
+        ptt.onTalkKeyDown();
+        assertEquals(1, service.replayStops);
+    }
+
     @Test
     public void linkLossWhileNotTalkingIsSilent() {
         ptt.onConnectionEnding(false);
@@ -214,6 +222,7 @@ public class PttControllerDisconnectTest {
         final List<Integer> tones = new ArrayList<>();
         final List<Integer> toasts = new ArrayList<>();
         int reconnectRequests;
+        int replayStops;
         boolean reconnecting;
         boolean synced = true;
         boolean talking;
@@ -248,6 +257,7 @@ public class PttControllerDisconnectTest {
         @Override void showFloorBusyToast(int message) { toasts.add(message); }
         @Override void showPttToast(int message) { toasts.add(message); }
         @Override public boolean isTalking() { return talking; }
+        @Override void stopReplay() { replayStops++; }
         @Override public void setTalkingState(boolean on) { talking = on; }
         @Override public int getTransmitMode() { return Constants.TRANSMIT_PUSH_TO_TALK; }
         @Override public void onRemoteFloorTaken() { remoteFloorTaken = true; }

@@ -10,11 +10,12 @@ mod tests {
     use std::collections::{BTreeSet, HashMap};
     use std::path::PathBuf;
 
-    use mumla_audio::rx_mixer;
+    use mumla_audio::{replay, rx_mixer};
     use rustptt_wire::{tcp, timing, udp};
 
     use crate::hardware_led::LedState;
     use crate::jni_link::METRICS_LEN;
+    use crate::jni_realtime;
 
     const HUMLA: &str = "humla/src/main/java/se/lublin/humla";
     const APP: &str = "app/src/main/java/se/lublin/mumla";
@@ -120,6 +121,17 @@ mod tests {
                 (
                     "PERMIT_TONE_DURATION_MS",
                     i64::try_from(rx_mixer::PERMIT_TONE_DURATION_MS).unwrap(),
+                ),
+                ("REPLAY_NOTHING", jni_realtime::REPLAY_NOTHING),
+                ("REPLAY_LIVE", jni_realtime::REPLAY_LIVE),
+                ("REPLAY_DONE", jni_realtime::REPLAY_DONE.into()),
+                (
+                    "REPLAY_INTERRUPTED",
+                    jni_realtime::REPLAY_INTERRUPTED.into(),
+                ),
+                (
+                    "REPLAY_MAX_SAMPLES",
+                    i64::try_from(replay::MAX_REPLAY_SAMPLES).unwrap(),
                 ),
             ],
         );

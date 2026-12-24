@@ -53,6 +53,7 @@ public final class HardwareKeyBridge {
         void onPocketLockTriggered();
         boolean isPocketLocked();
         void onPocketVolDownPress();
+        void onPocketVolDownRelease();
         void onPocketVolUpEvent(boolean isDown);
         /** @param pressUptimeMs when the line was read, on the clock of {@code KeyEvent.getEventTime} */
         void onPocketDpadDownPress(long pressUptimeMs);
@@ -102,6 +103,7 @@ public final class HardwareKeyBridge {
     });
     private final Runnable mLockHeldRunnable;
     private final Runnable mVolDownPressRunnable;
+    private final Runnable mVolDownReleaseRunnable;
     private final Runnable mVolUpDownRunnable;
     private final Runnable mVolUpUpRunnable;
     private final Runnable mPowerPressRunnable;
@@ -138,6 +140,7 @@ public final class HardwareKeyBridge {
         mPocketLockRunnable = mCallback::onPocketLockTriggered;
         mLockHeldRunnable = mCallback::onPocketLockTriggered; // its own: cancelling must not drop the other
         mVolDownPressRunnable = mCallback::onPocketVolDownPress;
+        mVolDownReleaseRunnable = mCallback::onPocketVolDownRelease;
         mVolUpDownRunnable = () -> mCallback.onPocketVolUpEvent(true);
         mVolUpUpRunnable = () -> mCallback.onPocketVolUpEvent(false);
         mPowerPressRunnable = mCallback::onPocketPowerKeyPress;
@@ -209,6 +212,7 @@ public final class HardwareKeyBridge {
                             mPttHandler.post(mTalkUpRunnable);
                         } else if (line.contains("MSG_KEY_F4_LONG_PRESS_TIMEOUT")) {
                             if (mLockKeyHold.isFirmwareLongPressReal()) {
+                                sleepKeys.onHeld(KeyEvent.KEYCODE_F4, SystemClock.elapsedRealtime());
                                 mUiHandler.post(mPocketLockRunnable);
                             }
                         } else if (line.contains("interceptKeyTq keycode=")) {
@@ -287,9 +291,7 @@ public final class HardwareKeyBridge {
                 mUiHandler.post(isDown ? mVolUpDownRunnable : mVolUpUpRunnable);
                 break;
             case KeyEvent.KEYCODE_F4:
-                if (isDown) {
-                    mUiHandler.post(mVolDownPressRunnable);
-                }
+                mUiHandler.post(isDown ? mVolDownPressRunnable : mVolDownReleaseRunnable);
                 break;
             case KeyEvent.KEYCODE_DPAD_DOWN:
                 if (isDown) {
