@@ -1,0 +1,5 @@
+# Screen off, not locked: Volume- (F4) pressed for 0.1 s. The firmware still reports a long press.
+0 interceptKeyTq keycode=134 interactive=false keyguardActive=false policyFlags=2000000
+0 unipro.hotkey.p3.down
+109 interceptKeyTq keycode=134 interactive=false keyguardActive=false policyFlags=2000000
+1082 MSG_KEY_F4_LONG_PRESS_TIMEOUTmWakeUp =

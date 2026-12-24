@@ -185,37 +185,51 @@ jobs:
         env:
           ANDROID_USER_HOME: /home/runner/.android
           EVENT_NAME: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
           INPUT_GRADLE_TASK: ${{ inputs.gradle_task }}
         working-directory: client
         run: |
           chmod +x ./gradlew
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            TASK="$INPUT_GRADLE_TASK"
-            if ! printf '%s' "$TASK" | grep -Eq '^[A-Za-z0-9:_-]+$'; then
+            TASKS=("$INPUT_GRADLE_TASK")
+            if ! printf '%s' "$INPUT_GRADLE_TASK" | grep -Eq '^[A-Za-z0-9:_-]+$'; then
               echo "::error::gradle_task must match ^[A-Za-z0-9:_-]+$"
               exit 1
             fi
-          elif [ "$REF_TYPE" = "tag" ]; then
-            TASK=":app:assembleFossRelease"
           else
-            TASK=":app:assembleFossDebug"
+            # Release goes to the radios; debug stays a CI artifact for troubleshooting.
+            TASKS=(":app:assembleFossRelease" ":app:assembleFossDebug")
           fi
-          ./gradlew "$TASK" -Dorg.gradle.java.home="$JAVA_HOME" --stacktrace
+          ./gradlew "${TASKS[@]}" -Dorg.gradle.java.home="$JAVA_HOME" --stacktrace
 
       - name: Collect APK artifacts
         run: |
-          mkdir -p dist
-          find client/app/build/outputs/apk -type f -name "*.apk" -exec cp {} dist/ \;
-          ls -la dist/
-          APK_FILE=$(find dist -maxdepth 1 -type f -name "*.apk" | head -n 1)
-          keytool -printcert -jarfile "$APK_FILE" | grep -E "Valid from|SHA1:" || true
+          for type in release debug; do
+            mkdir -p "dist/$type"
+            if [ -d "client/app/build/outputs/apk/foss/$type" ]; then
+              find "client/app/build/outputs/apk/foss/$type" -type f -name "*.apk" -exec cp {} "dist/$type/" \;
+            fi
+          done
+          ls -laR dist/
 
-      - name: Upload APK artifact
+      - name: Check that both APKs match and share one signing key
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: client/tools/ota/check-apks.sh dist/release/*.apk dist/debug/*.apk "$VERSION_CODE" "$VERSION_NAME"
+
+      - name: Upload release APK artifact (the one OTA sends)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rustptt-release-apk
+          path: dist/release/*.apk
+          retention-days: 30
+
+      - name: Upload debug APK artifact (troubleshooting only)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mumla-debug-apk
-          path: dist/*.apk
+          path: dist/debug/*.apk
           retention-days: 30
 
       - name: Publish versioned Release (on v* tag)
@@ -223,9 +237,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK_FILE=$(find dist -maxdepth 1 -type f -name "*.apk" | head -n 1)
+          APK_FILE=$(find dist/release -maxdepth 1 -type f -name "*.apk" | head -n 1)
           if [ -z "$APK_FILE" ]; then
-            echo "No APK found in dist/"
+            echo "No APK found in dist/release/"
             exit 1
           fi
           TAG_NAME="${GITHUB_REF_NAME}"
@@ -253,16 +267,17 @@ jobs:
           fi
 
       - name: Publish rolling dev-latest pre-release (atomic on master)
-        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        # A manual debug-only build has no release APK and must not replace the rolling one.
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && hashFiles('dist/release/*.apk') != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK_FILE=$(find dist -maxdepth 1 -type f -name "*.apk" | head -n 1)
+          APK_FILE=$(find dist/release -maxdepth 1 -type f -name "*.apk" | head -n 1)
           if [ -z "$APK_FILE" ]; then
-            echo "No APK found in dist/"
+            echo "No APK found in dist/release/"
             exit 1
           fi
-          ASSET_NAME="RustPTT-latest-debug.apk"
+          ASSET_NAME="RustPTT-latest.apk"
           cp "$APK_FILE" "dist/${ASSET_NAME}"
           APK_SHA256=$(sha256sum "dist/${ASSET_NAME}" | awk '{print $1}')
           RECENT_CHANGES=$(git log -n 10 --pretty=format:"- %s (\`%h\`)" "${GITHUB_SHA}")
@@ -272,6 +287,8 @@ jobs:
           git push -f origin refs/tags/dev-latest
           if gh release view dev-latest >/dev/null 2>&1; then
             gh release upload dev-latest "dist/${ASSET_NAME}" --clobber
+            # Until 2.4.0 this release carried a debug build under this name.
+            gh release delete-asset dev-latest RustPTT-latest-debug.apk --yes 2>/dev/null || true
             gh release edit dev-latest \
               --title "Dev Latest (${GITHUB_SHA::7})" \
               --notes "$NOTES" \
@@ -302,7 +319,7 @@ jobs:
       - name: Download APK artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: mumla-debug-apk
+          name: rustptt-release-apk
           path: dist
 
       - name: Push APK to the RustPTT OTA servers

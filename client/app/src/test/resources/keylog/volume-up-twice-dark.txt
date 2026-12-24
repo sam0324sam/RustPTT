@@ -1,0 +1,5 @@
+# Screen off, locked: Volume+ twice. One step up.
+0 interceptKeyTq keycode=24 interactive=false keyguardActive=false policyFlags=2000000
+205 interceptKeyTq keycode=24 interactive=false keyguardActive=false policyFlags=2000000
+516 interceptKeyTq keycode=24 interactive=false keyguardActive=false policyFlags=2000000
+728 interceptKeyTq keycode=24 interactive=false keyguardActive=false policyFlags=2000000

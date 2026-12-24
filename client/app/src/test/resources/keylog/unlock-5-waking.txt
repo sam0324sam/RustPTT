@@ -1,0 +1,17 @@
+# Locked, before the locked screen stayed dark: 5 quick presses, of which the first wakes the radio.
+# It was logged late, so the second follows it after 78 ms. The radio counted 4 and stayed locked.
+# logd dropped one line (chatty, "identical 1 line", at 188). @key: presses the lock screen got itself,
+# rebuilt from the key lines.
+0 interceptKeyTq keycode=20 interactive=false keyguardActive=false policyFlags=2000000
+10 interceptKeyTq keycode=20 interactive=true keyguardActive=false policyFlags=22000000
+78 interceptKeyTq keycode=20 interactive=true keyguardActive=false policyFlags=22000000
+78 @key 20 down
+268 interceptKeyTq keycode=20 interactive=true keyguardActive=false policyFlags=22000000
+268 @key 20 down
+368 interceptKeyTq keycode=20 interactive=true keyguardActive=false policyFlags=22000000
+448 interceptKeyTq keycode=20 interactive=true keyguardActive=false policyFlags=22000000
+448 @key 20 down
+548 interceptKeyTq keycode=20 interactive=true keyguardActive=false policyFlags=22000000
+638 interceptKeyTq keycode=20 interactive=true keyguardActive=false policyFlags=22000000
+638 @key 20 down
+768 interceptKeyTq keycode=20 interactive=true keyguardActive=false policyFlags=22000000
