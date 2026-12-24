@@ -42,6 +42,8 @@ public final class HardwareKeyBridge {
     private static final long HEALTHY_RUN_RESET_MS = 30_000L;
     /** Keeps the CPU up to handle a key, and the ones that follow it, while the screen stays off. */
     private static final long KEY_WAKE_LOCK_MS = 3_000L;
+    /** As long as the firmware's own long press. */
+    private static final long LOCK_HOLD_MS = 1_000L;
     /** A vendor broadcast this soon after a release seen in the log is a late copy of that press. */
     private static final long LATE_BROADCAST_MS = 1_000L;
 
@@ -83,6 +85,20 @@ public final class HardwareKeyBridge {
     private final Runnable mTalkDownRunnable;
     private final Runnable mTalkUpRunnable;
     private final Runnable mPocketLockRunnable;
+    private final LockKeyHold mLockKeyHold = new LockKeyHold(new LockKeyHold.Timer() {
+        @Override
+        public void start() {
+            mKeyWakeLock.acquire(KEY_WAKE_LOCK_MS);
+            cancel();
+            mUiHandler.postDelayed(mLockHeldRunnable, LOCK_HOLD_MS);
+        }
+
+        @Override
+        public void cancel() {
+            mUiHandler.removeCallbacks(mLockHeldRunnable);
+        }
+    });
+    private final Runnable mLockHeldRunnable;
     private final Runnable mVolDownPressRunnable;
     private final Runnable mVolUpDownRunnable;
     private final Runnable mVolUpUpRunnable;
@@ -117,6 +133,7 @@ public final class HardwareKeyBridge {
         mTalkDownRunnable = () -> mCallback.onPttDown(PttEventDebouncer.Source.LOGCAT);
         mTalkUpRunnable = () -> mCallback.onPttUp(PttEventDebouncer.Source.LOGCAT);
         mPocketLockRunnable = mCallback::onPocketLockTriggered;
+        mLockHeldRunnable = mCallback::onPocketLockTriggered; // its own: cancelling must not drop the other
         mVolDownPressRunnable = mCallback::onPocketVolDownPress;
         mVolUpDownRunnable = () -> mCallback.onPocketVolUpEvent(true);
         mVolUpUpRunnable = () -> mCallback.onPocketVolUpEvent(false);
@@ -187,14 +204,20 @@ public final class HardwareKeyBridge {
                             mPttTracker.onUp();
                             mPttHandler.post(mTalkUpRunnable);
                         } else if (line.contains("MSG_KEY_F4_LONG_PRESS_TIMEOUT")) {
-                            mUiHandler.post(mPocketLockRunnable);
+                            if (mLockKeyHold.isFirmwareLongPressReal()) {
+                                mUiHandler.post(mPocketLockRunnable);
+                            }
                         } else if (line.contains("interceptKeyTq keycode=")) {
                             int keyCode = parseInterceptKeyCode(line);
                             // Volume- too is read here, not from its "unipro.hotkey.p3.down": that line
                             // is the same for every press, so logd held the second back until after
                             // the double-click window.
-                            SleepKeyTracker.Edge edge = sleepKeys.onKeyLine(keyCode,
-                                    !line.contains("interactive=false"), SystemClock.elapsedRealtime());
+                            boolean interactive = !line.contains("interactive=false");
+                            SleepKeyTracker.Edge edge = sleepKeys.onKeyLine(keyCode, interactive,
+                                    SystemClock.elapsedRealtime());
+                            if (keyCode == KeyEvent.KEYCODE_F4) {
+                                mLockKeyHold.onKeyLine(edge, interactive);
+                            }
                             if (edge != SleepKeyTracker.Edge.NONE && mCallback.isPocketLocked()) {
                                 mKeyWakeLock.acquire(KEY_WAKE_LOCK_MS);
                                 onPocketSleepKey(keyCode, edge == SleepKeyTracker.Edge.DOWN);
@@ -212,6 +235,7 @@ public final class HardwareKeyBridge {
                     Log.w(TAG, "Key log lost during a PTT press: ending it");
                     mPttHandler.post(mTalkUpRunnable);
                 }
+                mLockKeyHold.onReaderLost();
                 mCallback.onReaderLost();
                 destroyProcessQuietly(proc);
                 if (mLogcatProcess == proc) {
