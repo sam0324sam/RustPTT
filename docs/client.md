@@ -19,7 +19,7 @@
 | **APK 總體積（含雙 ABI `.so`）** | `10.06 MiB`（`10,544,310 B`） | **`6.59 MiB`（`6,909,369 B`）** | **縮減 `34.5%`（`-3.47 MiB`）** |
 | **DEX 結構與大小** | 雙 DEX（`classes.dex` + `classes2.dex`，`10.98 MB`） | **單一 `classes.dex`（`6.21 MB`）** | **消除 Multi-DEX，縮減約 `43%`** |
 | **語音提示音（94 個報時/音量/電量檔）** | 未壓縮 WAV（`2.52 MB`） | **MOP1 16 kHz Opus（`203 KB`）** | **縮減 `91.9%`** |
-| **移除肥大舊依賴** | `humla-spongycastle` + `JavaCPP 0.7` + `protobuf-java` | **純 Rust `mumla-cert` / `mumla-audio` + `protobuf-javalite`** | **單一 `libmumla_native.so` 全包** |
+| **移除肥大舊依賴** | `humla-spongycastle` + `JavaCPP 0.7` + `protobuf-java` | **純 Rust `rustptt-link`（TLS 連線）/ `mumla-audio` + `protobuf-javalite`** | **單一 `libmumla_native.so` 全包** |
 
 ## 功能細節
 
@@ -83,8 +83,8 @@
   * 移除 `SpongyCastle` 全域 Security Provider #1 搶佔，將 AES/TLS 交回原生硬體加速；消除 `CryptState` 兩處 OCB-AES128 協定錯誤與加解密/混音熱路徑 GC；TCP fallback 語音繞開主執行緒直通解碼。
   * 主動保護音訊模式：每次 `AudioHandler` 建立與關閉均強制確保處於 `MODE_NORMAL` 與喇叭路由，避免系統進入 `MODE_IN_COMMUNICATION` / 無效聽筒導致全機靜音。
 * **資料層與元件安全**：
-  * SQLite 統一單例 WAL 模式、補齊 Cursor `try-with-resources` 與交易保護，`ServerConfigFileManager` 改用 Upsert/Diff 同步保留既有的收藏伺服器與憑證。
-  * 關閉 `MumlaService` 與 5 個憑證管理 Activity 的 `exported="true"` 暴露，並強制透過 `BaseClarityActivity` 套用低解析度防花屏渲染。
+  * SQLite 統一單例 WAL 模式、補齊 Cursor `try-with-resources` 與交易保護，`ServerConfigFileManager` 改用 Upsert/Diff 同步，不動手動加的收藏伺服器。
+  * `MumlaService` 不對外開放（`exported="false"`）；主畫面與設定頁透過 `BaseClarityActivity` 套用低解析度防花屏渲染。App 不用用戶端憑證，沒有憑證管理畫面。
 
 ### 7. 可觀測性、Crash 自動補傳與遠端維運（`TelemetryStore`）
 * **零熱路徑 GC 三層遙測**：
@@ -98,7 +98,7 @@
 * **低解析度自動清晰化**：針對 Anysecu G393 等實體 `128×160`（覆寫 `200×240 @ 80dpi`）超小螢幕自動套用 `Cubic-11` 點陣字型、純黑高對比深色主題、字級縮放與 Skia 軟體渲染（避開 Adreno 304 GPU 花屏）。
 * **極簡 PoC 設定介面（移除誤觸地雷）**：
   * 拔除一般對講機不需要或易導致無聲/斷線的選項（降低迴音、聽筒模式、半雙工、VOX 語音感應、取樣率、前處理開關、主題切換、清晰模式開關、保持螢幕常亮、強制 TCP、訊息通知、自動重連開關）。
-  * 側邊選單精簡為 **所有頻道 / 收藏 / 設定**；設定頁僅保留實戰必備項：**麥克風音量、發話按鍵與 PTT 音效/排版、編碼品質與封包幀數、語言/字數/PTT 高度、憑證管理、遠端日誌/OTA 更新與時區守護**，其餘參數於底層鎖定最佳安全預設值。
+  * 側邊選單精簡為 **所有頻道 / 預設 / 收藏 / 設定**（手機多一個 **地圖**）；設定頁僅保留實戰必備項：**預設使用者名稱、上傳日誌、檢查更新、重新載入設定檔、閒置上鎖、時區守護、麥克風音量、發話按鍵與 PTT 按鈕、編碼品質與封包幀數、語言、頻道人數顯示、PTT 按鈕高度**，其餘參數於底層鎖定最佳安全預設值。
 * **伺服器清單分成兩份**：「預設」清單只由設定檔 `mumla_config.json` 派發（唯讀、可刪不可改，設定頁可重新載入）；「收藏」清單是手動加的，設定檔永遠不會動到它。
 * **統一設定檔**：放法、欄位與同步規則見 [設定檔說明](config-file.md)。
 * **名稱可不填**：設定檔的 `username` 也可省略，預設都是 `User`。同名時伺服器會加編號，App 只顯示伺服器給的名稱，不寫回設定，並以一則安靜的通知告知一次。舊預設名 `Mumla_User` 視同沒填。
