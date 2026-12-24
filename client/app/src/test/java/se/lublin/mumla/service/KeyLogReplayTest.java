@@ -93,10 +93,59 @@ public class KeyLogReplayTest {
     /** Not recorded: the tap above with its release moved to 1.5 s. */
     @Test
     public void holdingVolumeDownWithTheScreenOffLocks() {
-        List<String> held = new ArrayList<>(KeyLogReplay.read("volume-down-tap-dark"));
-        String release = held.remove(2);
-        held.add(release.replaceFirst("^\\d+", "1500"));
-        assertEquals(List.of("1000 lock"), radio().play(held).thenNothing().actions);
+        assertEquals(List.of("1000 lock"),
+                radio().play(releasedAt("volume-down-tap-dark", 1_500)).thenNothing().actions);
+    }
+
+    // Replaying the last talk. No replay was recorded yet: these are the presses above, released later.
+
+    @Test
+    public void holdingVolumeDownOnTheLockedRadioReplaysOnce() {
+        for (int release : new int[] {700, 1_500, 4_000, 8_000}) {
+            List<String> held = releasedAt("volume-down-tap-dark", release);
+            assertEquals("released at " + release, List.of("600 replay"),
+                    lockedRadio().play(held).thenNothing().actions);
+            assertEquals("released at " + release + ", logd holds repeats back", List.of("600 replay"),
+                    lockedRadio().logdHoldsRepeats().play(held).thenNothing().actions);
+        }
+    }
+
+    /** As recorded. */
+    @Test
+    public void aTapOfVolumeDownOnTheLockedRadioDoesNothing() {
+        assertEquals(List.of(), lockedRadio().play("volume-down-tap-dark").thenNothing().actions);
+        assertEquals(List.of(),
+                lockedRadio().mainThreadBusyFor(900).play("volume-down-tap-dark").thenNothing().actions);
+    }
+
+    /** Locking turns the screen off, so the release looks just like a press of the locked radio. */
+    @Test
+    public void theHoldThatLocksDoesNotReplay() {
+        for (int release : new int[] {1_500, 4_000, 8_000}) {
+            assertEquals("screen on, released at " + release, List.of("1001 lock"),
+                    radio().play(releasedAt("volume-down-held-lit", release)).thenNothing().actions);
+            assertEquals("screen off, released at " + release, List.of("1000 lock"),
+                    radio().play(releasedAt("volume-down-tap-dark", release)).thenNothing().actions);
+        }
+    }
+
+    @Test
+    public void aReplayLeavesTheNextKeysAlone() {
+        KeyLogReplay radio = lockedRadio().play(releasedAt("volume-down-tap-dark", 1_500)).thenNothing();
+        radio.play("volume-down-twice-dark").thenNothing().play("unlock-5-dark").thenNothing();
+        assertEquals(List.of("replay", "volume -1", "unlock"), radio.what());
+    }
+
+    /** The recording with its last Volume- line, the release, moved to {@code ms}. */
+    private static List<String> releasedAt(String recording, int ms) {
+        List<String> lines = new ArrayList<>(KeyLogReplay.read(recording));
+        int release = lines.size() - 1;
+        while (!lines.get(release).contains("keycode=134")) release--;
+        String line = lines.remove(release);
+        int at = 0;
+        while (at < lines.size() && Integer.parseInt(lines.get(at).split(" ")[0]) <= ms) at++;
+        lines.add(at, line.replaceFirst("^\\d+", String.valueOf(ms)));
+        return lines;
     }
 
     // PTT

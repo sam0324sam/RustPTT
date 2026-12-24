@@ -26,7 +26,8 @@ public class PocketLockKeyController {
     private static final String TAG = "PocketLockKeyController";
 
     private static final long VOL_UP_LONG_PRESS_MS = 600L;
-    private static final long VOL_DOWN_LONG_PRESS_MS = 600L;
+    @VisibleForTesting
+    static final long VOL_DOWN_LONG_PRESS_MS = 600L;
     private static final long DOUBLE_CLICK_WINDOW_MS = 550L;
     private static final long UNLOCK_CLICK_WINDOW_MS = 800L;
     private static final int UNLOCK_REQUIRED_CLICKS = 5;

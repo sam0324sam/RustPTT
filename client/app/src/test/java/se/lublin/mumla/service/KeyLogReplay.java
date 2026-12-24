@@ -45,6 +45,7 @@ final class KeyLogReplay {
     private boolean mScreenOn;
     private Task mLockTimer;
     private Task mDarkenRetry;
+    private Task mReplayTimer;
     private PocketLockKeyController mLockScreen;
 
     private static final class Task implements Comparable<Task> {
@@ -92,7 +93,7 @@ final class KeyLogReplay {
         @Override public boolean isPocketLocked() { return locked; }
         @Override public void keepAwake() { }
         @Override public void writeLogLine(String line) { if (mOwnLinesReachLogd) logd("main", "own " + line); }
-        @Override public void onVolumeDownPress() { onLockScreen(s -> s.onVolumeDownPress(false)); }
+        @Override public void onVolumeDownPress() { onLockScreen(KeyLogReplay.this::volumeDown); }
         @Override public void onVolumeDownRelease() { onLockScreen(PocketLockKeyController::onVolumeDownRelease); }
         @Override public void onVolumeUpEvent(boolean isDown) { onLockScreen(s -> s.onVolumeUpEvent(isDown, 0)); }
         @Override public void onDpadDownPress() {
@@ -241,6 +242,14 @@ final class KeyLogReplay {
             @Override public void onUnlockBroken() { }
         }, () -> mNow);
         mTheater.onLocked();
+    }
+
+    private void volumeDown(PocketLockKeyController screen) {
+        screen.onVolumeDownPress(false);
+        mTasks.remove(mReplayTimer);
+        mReplayTimer = later(PocketLockKeys.REPLAY_HOLD_MS, () -> {
+            if (locked && screen == mLockScreen) PocketLockKeys.volumeDownTimer(screen);
+        });
     }
 
     private interface OnLockScreen {
