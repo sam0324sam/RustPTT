@@ -88,6 +88,20 @@ public class ReconnectBackoffTest {
     }
 
     @Test
+    public void anHourWithoutTheServerSlowsTheRetriesToFiveMinutes() {
+        mBackoff.nextDelayMs(IO, 0);
+        assertTrue(mBackoff.nextDelayMs(IO, HOUR - 1) <= 60_000);
+        assertEquals(300_000, mBackoff.nextDelayMs(IO, HOUR));
+        assertEquals(300_000, mBackoff.nextDelayMs(HumlaDisconnectReason.TLS_HANDSHAKE_FAILED, 2 * HOUR));
+        // The server is back, but the first login does not hold: no five minutes for that.
+        mBackoff.onSynchronized(2 * HOUR);
+        assertTrue(mBackoff.nextDelayMs(IO, 2 * HOUR + 1_000) <= 60_000);
+        // A press or the network coming back.
+        mBackoff.reset();
+        assertEquals(3_000, mBackoff.nextDelayMs(IO, 3 * HOUR));
+    }
+
+    @Test
     public void shortLoginsDoNotEndALongOutage() {
         mBackoff.nextDelayMs(IO, 0);
         long now = 10 * 60_000L;
