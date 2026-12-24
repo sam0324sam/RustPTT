@@ -1,5 +1,8 @@
 package se.lublin.mumla.service;
 
+import android.content.Context;
+
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 
@@ -30,11 +33,18 @@ public final class DisconnectInfo {
     @Nullable
     public final String detail;
 
-    private DisconnectInfo(Kind kind, @Nullable HumlaException error, @Nullable String detail) {
+    private DisconnectInfo(Kind kind, @Nullable HumlaException error, @StringRes int summary,
+                           @Nullable String detail) {
         this.kind = kind;
         this.message = error != null ? error.getMessage() : null;
-        this.summary = summary(error);
+        this.summary = summary;
         this.detail = detail;
+    }
+
+    /** One line for a notification. */
+    @NonNull
+    String text(@NonNull Context context) {
+        return summary != 0 ? context.getString(summary) : message;
     }
 
     @StringRes
@@ -66,22 +76,22 @@ public final class DisconnectInfo {
 
     public static DisconnectInfo from(@Nullable HumlaException error, boolean reconnecting) {
         if (error == null) {
-            return new DisconnectInfo(Kind.OTHER, null, null);
+            return new DisconnectInfo(Kind.OTHER, null, summary(null), null);
         }
         if (reconnecting) {
-            return new DisconnectInfo(Kind.RECONNECTING, error, null);
+            return new DisconnectInfo(Kind.RECONNECTING, error, summary(error), null);
         }
         if (error.getReason() == HumlaException.HumlaDisconnectReason.REJECT
                 && error.getReject() != null
                 && (error.getReject().getType() == Mumble.Reject.RejectType.WrongUserPW
                 || error.getReject().getType() == Mumble.Reject.RejectType.WrongServerPW)) {
-            return new DisconnectInfo(Kind.WRONG_PASSWORD, error, null);
+            return new DisconnectInfo(Kind.WRONG_PASSWORD, error, R.string.invalid_password, null);
         }
         if (error.getReason() == HumlaException.HumlaDisconnectReason.USER_REMOVE) {
             Mumble.UserRemove removal = error.getUserRemove();
-            return new DisconnectInfo(Kind.KICKED, error,
+            return new DisconnectInfo(Kind.KICKED, error, R.string.kicked_title,
                     removal != null ? removal.getReason() : null);
         }
-        return new DisconnectInfo(Kind.OTHER, error, null);
+        return new DisconnectInfo(Kind.OTHER, error, summary(error), null);
     }
 }

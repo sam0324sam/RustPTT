@@ -596,9 +596,11 @@ final class PttController {
     }
 
     /** The ended connection's audio handler is gone, and its mic and audio mode with it. */
-    void onAudioReleased() {
+    void onAudioReleased(boolean byUser) {
         boolean reconnecting = s.isReconnecting(); // a kick or a refusal does not reconnect
         runOnPtt(() -> {
+            // Nothing brings it back but the user, who sees no notification on a dark screen.
+            boolean stopped = !byUser && !reconnecting;
             boolean checkFailed = mReconnectNoticeDue && reconnecting;
             mReconnectNoticeDue = false;
             if (checkFailed) {
@@ -608,8 +610,9 @@ final class PttController {
             if (mCutOffToneDue) {
                 Log.w(TAG, "PTT cut off: the connection was lost while transmitting");
             }
-            if (mCutOffToneDue || checkFailed) {
+            if (mCutOffToneDue || checkFailed || stopped) {
                 mCutOffToneDue = false;
+                s.acquireToneWakeLock(CUT_OFF_TONE_WAKE_MS);
                 if (s.mPttSoundManager != null) {
                     s.mPttSoundManager.playServerDownTone();
                 }

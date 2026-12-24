@@ -336,9 +336,8 @@ public class MumlaService extends HumlaService implements
                             getString(R.string.mumlaConnecting),
                             MumlaService.this);
                 }
-                DisconnectInfo info = DisconnectInfo.from(e, true);
                 String reconnectText = getString(R.string.attempting_reconnect,
-                        info.summary != 0 ? getString(info.summary) : info.message);
+                        DisconnectInfo.from(e, true).text(MumlaService.this));
                 mNotification.setReconnecting(true);
                 mNotification.setActionsShown(false);
                 mNotification.setCustomContentText(reconnectText);
@@ -347,7 +346,7 @@ public class MumlaService extends HumlaService implements
             }
 
             mOutageNotice.onStopped();
-            if (keepRadioAwakeForPtt()) {
+            if (keepRadioAwakeForPtt(e)) {
                 return;
             }
 
@@ -924,7 +923,7 @@ public class MumlaService extends HumlaService implements
         mPtt.onConnectionEnding(e == null);
         mPtt.runOnPtt(mPtt::onConnectionReset);
         super.onConnectionDisconnected(e);
-        mPtt.onAudioReleased();
+        mPtt.onAudioReleased(e == null);
         AppUpdaterManager.onDisconnected();
         logUploader().onDisconnected();
         detachMapState();
@@ -1014,27 +1013,29 @@ public class MumlaService extends HumlaService implements
         super.cancelReconnect();
         mOutageNotice.onStopped();
         GpsBeaconManager.getInstance(this).onConnectionStateChanged(); // no offline sampling now
-        if (!isConnected() && !keepRadioAwakeForPtt() && mNotification != null) {
+        if (!isConnected() && !keepRadioAwakeForPtt(null) && mNotification != null) {
             mNotification.hide();
             mNotification = null;
         }
     }
 
     /**
-     * A cancelled reconnect is resumed by the PTT key, which only a running service hears: on the
-     * radio the foreground notification stays, and says so. False: nothing to keep.
+     * Only a running service hears the PTT key, which resumes a cancelled reconnect, and otherwise
+     * tells by its tone that there is no connection. So on the radio the foreground notification
+     * stays, and says why, unless the user disconnected ({@code e} is null). False: nothing to keep.
      */
-    private boolean keepRadioAwakeForPtt() {
-        if (!isReconnectPaused() || DeviceRole.current(this) != DeviceRole.RADIO) {
+    private boolean keepRadioAwakeForPtt(@Nullable HumlaException e) {
+        if ((!isReconnectPaused() && e == null) || DeviceRole.current(this) != DeviceRole.RADIO) {
             return false;
         }
+        String text = isReconnectPaused() ? getString(R.string.reconnect_paused)
+                : DisconnectInfo.from(e, false).text(this);
         if (mNotification == null) {
-            mNotification = MumlaConnectionNotification.create(this,
-                    getString(R.string.reconnect_paused), this);
+            mNotification = MumlaConnectionNotification.create(this, text, this);
         }
         mNotification.setReconnecting(false);
         mNotification.setActionsShown(false);
-        mNotification.setCustomContentText(getString(R.string.reconnect_paused));
+        mNotification.setCustomContentText(text);
         mNotification.show();
         return true;
     }

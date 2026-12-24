@@ -56,7 +56,7 @@ public class PttControllerDisconnectTest {
         assertFalse(service.talking);
         // The old mixer is about to be destroyed: a tone queued in it now would never be heard.
         assertEquals(List.of(), service.tones);
-        ptt.onAudioReleased();
+        ptt.onAudioReleased(false);
         assertEquals(List.of(SERVER_DOWN), service.tones);
         ptt.onTalkKeyUp();
         assertEquals(List.of(SERVER_DOWN), service.tones);
@@ -71,7 +71,7 @@ public class PttControllerDisconnectTest {
         assertFalse(service.talking);
         assertEquals(List.of(), service.tones);
         ptt.onConnectionEnding(false);
-        ptt.onAudioReleased();
+        ptt.onAudioReleased(false);
         assertEquals(List.of(SERVER_DOWN), service.tones);
     }
 
@@ -79,7 +79,7 @@ public class PttControllerDisconnectTest {
     public void pressStillWaitingForItsBeepCountsAsTalking() {
         ptt.mPendingPermitTx = true;
         ptt.onConnectionEnding(false);
-        ptt.onAudioReleased();
+        ptt.onAudioReleased(false);
         assertFalse(ptt.mPendingPermitTx);
         assertEquals(List.of(SERVER_DOWN), service.tones);
     }
@@ -94,8 +94,21 @@ public class PttControllerDisconnectTest {
 
     @Test
     public void linkLossWhileNotTalkingIsSilent() {
-        ptt.onConnectionEnding(false);
-        ptt.onAudioReleased();
+        loseLink(true);
+        assertEquals(List.of(), service.tones);
+    }
+
+    /** Kicked, or the password was refused: it stays offline, and the locked screen is dark. */
+    @Test
+    public void aConnectionThatWillNotComeBackIsHeard() {
+        loseLink(false);
+        assertEquals(List.of(SERVER_DOWN), service.tones);
+    }
+
+    @Test
+    public void disconnectingByHandIsSilent() {
+        ptt.onConnectionEnding(true);
+        ptt.onAudioReleased(true);
         assertEquals(List.of(), service.tones);
     }
 
@@ -104,12 +117,11 @@ public class PttControllerDisconnectTest {
         service.talking = true;
         service.synced = false;
         ptt.onConnectionEnding(true);
-        ptt.onAudioReleased();
+        ptt.onAudioReleased(true);
         assertFalse(service.talking);
         assertEquals(List.of(), service.tones);
         // Nor does the tone come with a later disconnect.
-        ptt.onConnectionEnding(false);
-        ptt.onAudioReleased();
+        loseLink(true);
         assertEquals(List.of(), service.tones);
     }
 
@@ -147,12 +159,12 @@ public class PttControllerDisconnectTest {
         assertEquals(2, service.tones.size());
     }
 
-    /** Kicked, or disconnected by hand, during the check: nothing reconnects. */
+    /** Kicked during the check: nothing reconnects. */
     @Test
     public void checkEndedWithoutAReconnectAnnouncesNone() {
         ptt.mFloorActions.serverDown(2_000L);
         loseLink(false);
-        assertEquals(List.of(SERVER_DOWN), service.tones);
+        assertEquals(List.of(SERVER_DOWN, SERVER_DOWN), service.tones);
         assertEquals(List.of(R.string.ptt_toast_checking_link), service.toasts);
     }
 
@@ -191,7 +203,7 @@ public class PttControllerDisconnectTest {
     public void unansweredTapWhenDisconnectingByHandIsSilent() {
         FloorPress tap = tap();
         ptt.onConnectionEnding(true);
-        ptt.onAudioReleased();
+        ptt.onAudioReleased(true);
         ptt.onFloorAnswerTimeout(tap);
         assertEquals(List.of(), service.tones);
         assertEquals(0, service.reconnectRequests);
@@ -215,7 +227,7 @@ public class PttControllerDisconnectTest {
     private void loseLink(boolean reconnecting) {
         service.reconnecting = reconnecting;
         ptt.onConnectionEnding(false);
-        ptt.onAudioReleased();
+        ptt.onAudioReleased(false);
     }
 
     static final class FakeService extends MumlaService {
