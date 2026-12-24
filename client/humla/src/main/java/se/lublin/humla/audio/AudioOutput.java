@@ -101,6 +101,15 @@ public class AudioOutput implements Runnable {
     /** Playback thread: ordinal of the tone {@link #mPermitToneEnd} is resolving. */
     private long mPendingToneOrdinal = -1L;
     private final AudioTimestamp mPlaybackTimestamp = new AudioTimestamp();
+    /**
+     * Trial switch for a shorter speaker buffer, read at the start of every burst:
+     * {@code adb shell setprop debug.rustptt.outbuf 60} (or 40; 80 or a reboot restores the
+     * default). The result is in the MumlaRxDiag log lines.
+     */
+    private static final String BUFFER_PROPERTY = "debug.rustptt.outbuf";
+    /** Shared by all instances, so an audio restart does not retry a size that starved. */
+    private static final PlaybackBufferPolicy sBufferPolicy =
+            new PlaybackBufferPolicy(AudioHandler.SAMPLE_RATE);
 
     public AudioOutput(AudioOutputListener listener) {
         mListener = listener;
@@ -236,7 +245,8 @@ public class AudioOutput implements Runnable {
         return mOpusDecodeAvgUs.get();
     }
 
-    private void pollUnderrunCount(AudioTrack track) {
+    /** @return underruns since the last poll */
+    private int pollUnderrunCount(AudioTrack track) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
                 int current = track.getUnderrunCount();
@@ -244,10 +254,64 @@ public class AudioOutput implements Runnable {
                 if (delta > 0) {
                     mAudioTrackUnderrunCount.addAndGet(delta);
                     mLastObservedTrackUnderruns = current;
+                    return delta;
                 }
             } catch (Exception ignored) {
             }
         }
+        return 0;
+    }
+
+    /** Reads the trial setting and sizes the buffer for the burst about to start. */
+    private static void startBufferFlow(AudioTrack track) {
+        sBufferPolicy.onFlowStart();
+        String setting = null;
+        try {
+            setting = (String) Class.forName("android.os.SystemProperties")
+                    .getMethod("get", String.class).invoke(null, BUFFER_PROPERTY);
+        } catch (Exception | LinkageError ignored) {
+            // No such API: keep the full buffer.
+        }
+        sBufferPolicy.onSetting(setting);
+        applyBufferSize(track, "burst start");
+    }
+
+    /**
+     * Sets the size the policy wants, if the track does not have it yet.
+     *
+     * @return true if it was set
+     */
+    private static boolean applyBufferSize(AudioTrack track, String why) {
+        int capacity = track.getBufferCapacityInFrames();
+        int before = track.getBufferSizeInFrames();
+        int target = capacity > 0 ? sBufferPolicy.sizeToRequest(capacity, before) : -1;
+        if (target < 0) {
+            return false;
+        }
+        int result = track.setBufferSizeInFrames(target);
+        int actual = track.getBufferSizeInFrames();
+        sBufferPolicy.onSizeSet(actual);
+        Log.i("MumlaRxDiag", "output buffer (" + why + "): setting=" + sBufferPolicy.describe()
+                + " asked=" + target + " result=" + result + " actual=" + actual + " frames ("
+                + framesToMs(actual) + "ms) before=" + before + " capacity=" + capacity);
+        return true;
+    }
+
+    /**
+     * After each chunk: grows the buffer back if playback starved, and shrinks it again if the
+     * system re-created the track, which resets the size (AudioTrack::restoreTrack_l).
+     */
+    private void checkBuffer(AudioTrack track, int written, int underruns) {
+        if (applyBufferSize(track, "track re-created")) {
+            sBufferPolicy.onFlowStart();
+        } else if (sBufferPolicy.onChunkWritten(written, underruns,
+                track.getBufferSizeInFrames())) {
+            applyBufferSize(track, "starved, back to full");
+        }
+    }
+
+    private static long framesToMs(long frames) {
+        return frames * 1000L / AudioHandler.SAMPLE_RATE;
     }
 
     private static AudioTrack createLowLatencyAudioTrack(int audioStream, int trackBufferBytes)
@@ -324,6 +388,7 @@ public class AudioOutput implements Runnable {
         track.play();
 
         final short[] mix = new short[mMixChunkSamples];
+        startBufferFlow(track);
 
         if (mNativeRxHandle != 0L) {
             runNativeRxLoop(track, mix);
@@ -386,6 +451,7 @@ public class AudioOutput implements Runnable {
         long framesWritten = 0L;
         // RX diagnostics (per burst): AudioTrack underruns and worst write() block time.
         long burstUnderrunBase = mAudioTrackUnderrunCount.get();
+        long burstStarvedBase = sBufferPolicy.starvedCount();
         long burstMaxWriteUs = 0L;
         long burstMaxMixGapUs = 0L;
         long lastMixEndNs = 0L;
@@ -411,6 +477,7 @@ public class AudioOutput implements Runnable {
                     mLastVoicePacketTime = android.os.SystemClock.elapsedRealtime();
                 }
                 if (paused) {
+                    startBufferFlow(track);
                     track.play();
                     paused = false;
                     framesWritten = 0L;
@@ -419,6 +486,7 @@ public class AudioOutput implements Runnable {
                         mRxLevel.start();
                     }
                     burstUnderrunBase = mAudioTrackUnderrunCount.get();
+                    burstStarvedBase = sBufferPolicy.starvedCount();
                     burstMaxWriteUs = 0L;
                     burstMaxMixGapUs = 0L;
                     lastMixEndNs = 0L;
@@ -450,7 +518,7 @@ public class AudioOutput implements Runnable {
                 } else {
                     framesWritten += written;
                 }
-                pollUnderrunCount(track);
+                checkBuffer(track, Math.max(0, written), pollUnderrunCount(track));
                 long head = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
                 long expected = (writeEndNs - lastHeadNs) * AudioHandler.SAMPLE_RATE / 1_000_000_000L;
                 burstSkippedFrames += Math.max(0L, (head - lastHead) - expected - mMixChunkSamples);
@@ -467,11 +535,13 @@ public class AudioOutput implements Runnable {
                 if (primeLeftNs > 0L) {
                     // Primed for a permit tone: keep (or start) the track playing, empty.
                     if (paused) {
+                        startBufferFlow(track);
                         track.play();
                         paused = false;
                         framesWritten = 0L;
                         Log.i("MumlaPttDiag", "output primed for the permit tone");
                         burstUnderrunBase = mAudioTrackUnderrunCount.get();
+                        burstStarvedBase = sBufferPolicy.starvedCount();
                         burstMaxWriteUs = 0L;
                         burstMaxMixGapUs = 0L;
                         lastMixEndNs = 0L;
@@ -480,6 +550,8 @@ public class AudioOutput implements Runnable {
                         lastHead = 0L;
                         lastHeadNs = System.nanoTime();
                     }
+                    // It plays empty while it waits: that is not starvation.
+                    sBufferPolicy.onFlowStart();
                     runOnPrimed();
                     RxEngineNative.rxMixerWaitForAudio(handle, Math.max(1L, primeLeftNs / 1_000_000L));
                     continue;
@@ -497,7 +569,11 @@ public class AudioOutput implements Runnable {
                             + " underruns=" + (mAudioTrackUnderrunCount.get() - burstUnderrunBase)
                             + " maxWrite=" + (burstMaxWriteUs / 1000L) + "ms"
                             + " maxMixGap=" + (burstMaxMixGapUs / 1000L) + "ms"
-                            + " skipped=" + (burstSkippedFrames * 1000L / AudioHandler.SAMPLE_RATE) + "ms");
+                            + " skipped=" + (burstSkippedFrames * 1000L / AudioHandler.SAMPLE_RATE) + "ms"
+                            + " buffer=" + framesToMs(track.getBufferSizeInFrames()) + "ms"
+                            + " setting=" + sBufferPolicy.describe()
+                            + " starved=" + (sBufferPolicy.starvedCount() - burstStarvedBase)
+                            + " starvedTotal=" + sBufferPolicy.starvedCount());
                     Log.v(TAG, "Pausing thread.");
                     long headNow = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
                     track.stop();
@@ -589,7 +665,8 @@ public class AudioOutput implements Runnable {
                 return -1L;
             }
             int totalMs = (Integer) sGetLatency.invoke(track);
-            int bufferFrames = track.getBufferSizeInFrames();
+            // The system counts the whole buffer, also when only part of it is in use.
+            int bufferFrames = track.getBufferCapacityInFrames();
             long bufferNanos = bufferFrames * 1_000_000_000L / AudioHandler.SAMPLE_RATE;
             long below = totalMs * 1_000_000L - bufferNanos;
             return below >= 0L ? below : -1L;
