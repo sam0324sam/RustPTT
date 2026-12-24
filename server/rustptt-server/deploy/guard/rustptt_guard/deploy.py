@@ -21,6 +21,8 @@ UPLOAD = "rustptt-guard-upload"  # remote, relative to the ssh user's home
 CACHE = "rustptt-guard-cache"  # remote: big files, kept between attempts so an upload resumes where it stopped
 PUSH_ATTEMPT_S = 900
 PUSH_ATTEMPTS = 8
+# remote: install.sh runs on to its end when its ssh connection is lost; give it time to finish (it needs ~45 s at worst)
+SETTLE = r"""timeout 120 sh -c 'while pgrep -f "bash \./install\.sh" >/dev/null; do sleep 1; done'"""
 
 
 class DeployError(Exception):
@@ -226,7 +228,7 @@ def install(cfg, st, data_dir, bundle, password, *, import_seed, run=subprocess.
         if ota:
             os.unlink(ota.name)
         try:
-            ssh(f"rm -rf {UPLOAD}")  # drops the seed (it holds the server's private key material)
+            ssh(f"{SETTLE}; rm -rf {UPLOAD}")  # drops the seed (it holds the server's private key material)
         except Exception as e:
             log.warning("deploy: could not remove the remote upload dir: %s", type(e).__name__)
 

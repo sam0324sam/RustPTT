@@ -1,9 +1,11 @@
 import hashlib
 import json
+import shutil
 import socket
 import subprocess
 import tempfile
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -125,6 +127,19 @@ class DeployTest(unittest.TestCase):
         run = Runs()
         self.install(run)
         self.assertIn("rm -rf", " ".join(run.calls[-1][0]))
+        # not under an install.sh that outlived its connection: that would break it half way
+        self.assertIn(deploy.SETTLE, run.calls[-1][0][-1])
+
+    @unittest.skipUnless(shutil.which("pgrep") and shutil.which("bash"), "needs pgrep and bash")
+    def test_settle_waits_until_a_running_install_script_has_ended(self):
+        script = self.dir / "install.sh"
+        script.write_text("#!/usr/bin/env bash\nsleep 2\ntouch done\n")  # started the way the real one is
+        script.chmod(0o755)
+        p = subprocess.Popen(["bash", "-c", "./install.sh; true"], cwd=self.dir)
+        self.addCleanup(p.wait)
+        time.sleep(0.5)
+        subprocess.run(["bash", "-c", deploy.SETTLE], timeout=30, check=True)
+        self.assertTrue((self.dir / "done").exists())
 
     def test_password_not_logged(self):
         run = Runs(rc=1, stderr=f"boom {PW} boom")
