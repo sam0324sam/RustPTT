@@ -175,6 +175,12 @@
     <string name="cancel_reconnect_confirm">It will not reconnect by itself, only when you press PTT. Cancel anyway?</string>
     <string name="reconnect_paused">Reconnect stopped. Press PTT to connect again</string>
     <string name="attempting_reconnect">Error: %s.\n\nReconnecting…</string>
+    <string name="disconnect_host_not_found">Server not found</string>
+    <string name="disconnect_timed_out">Timed out</string>
+    <string name="disconnect_tls_failed">Secure connection failed</string>
+    <string name="disconnect_no_response">No answer from the server</string>
+    <string name="disconnect_closed">Closed by the server</string>
+    <string name="disconnect_unreachable">Cannot reach the server</string>
     <string name="change_requires_reconnect">Reconnect to use new settings.</string>
     <string name="password">Password</string>
     <string name="context_channel_link">Link</string>

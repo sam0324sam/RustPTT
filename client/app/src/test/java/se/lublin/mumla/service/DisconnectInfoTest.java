@@ -5,10 +5,9 @@ import static org.junit.Assert.assertNull;
 
 import org.junit.Test;
 
-import java.io.IOException;
-
 import se.lublin.humla.protobuf.Mumble;
 import se.lublin.humla.util.HumlaException;
+import se.lublin.mumla.R;
 
 public class DisconnectInfoTest {
 
@@ -20,13 +19,21 @@ public class DisconnectInfoTest {
     }
 
     @Test
-    public void reconnectingWinsAndCarriesTheCause() {
-        HumlaException e = new HumlaException("lost", new IOException("reset"),
-                HumlaException.HumlaDisconnectReason.SOCKET_IO_ERROR);
+    public void reconnectingWinsAndSaysWhyInTheUsersLanguage() {
+        HumlaException e = new HumlaException("Could not resolve host",
+                HumlaException.HumlaDisconnectReason.DNS_FAILED);
         DisconnectInfo info = DisconnectInfo.from(e, true);
         assertEquals(DisconnectInfo.Kind.RECONNECTING, info.kind);
-        assertEquals("lost", info.message);
-        assertEquals("reset", info.detail);
+        assertEquals(R.string.disconnect_host_not_found, info.summary);
+    }
+
+    /** "Username in use" and the like: only the server can say it. */
+    @Test
+    public void aRefusalKeepsTheServersWords() {
+        DisconnectInfo info = DisconnectInfo.from(new HumlaException(Mumble.Reject.newBuilder()
+                .setType(Mumble.Reject.RejectType.UsernameInUse).setReason("in use").build()), true);
+        assertEquals(0, info.summary);
+        assertEquals("Rejected: in use", info.message);
     }
 
     @Test

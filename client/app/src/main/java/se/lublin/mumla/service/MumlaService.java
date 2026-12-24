@@ -337,9 +337,9 @@ public class MumlaService extends HumlaService implements
                             getString(R.string.mumlaConnecting),
                             MumlaService.this);
                 }
-                String reconnectText = (e.getMessage() != null && !e.getMessage().isEmpty())
-                        ? getString(R.string.attempting_reconnect, e.getMessage())
-                        : getString(R.string.mumlaConnecting);
+                DisconnectInfo info = DisconnectInfo.from(e, true);
+                String reconnectText = getString(R.string.attempting_reconnect,
+                        info.summary != 0 ? getString(info.summary) : info.message);
                 mNotification.setReconnecting(true);
                 mNotification.setActionsShown(false);
                 mNotification.setCustomContentText(reconnectText);

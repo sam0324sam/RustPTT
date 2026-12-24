@@ -2,7 +2,6 @@ package se.lublin.mumla.app;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -25,11 +24,12 @@ public class ConnectionErrorPresenterTest {
 
     @Test
     public void closingTheReconnectDialogKeepsReconnecting() {
-        HumlaException e = new HumlaException("lost", new IOException("reset"),
+        HumlaException e = new HumlaException("lost",
                 HumlaException.HumlaDisconnectReason.SOCKET_IO_ERROR);
-        DialogSpec spec = ConnectionErrorPresenter.present(DisconnectInfo.from(e, true), true);
+        DialogSpec spec = ConnectionErrorPresenter.present(DisconnectInfo.from(e, true));
         assertEquals(R.string.connectionRefused, spec.title);
-        assertEquals("reset", spec.reconnectDetail);
+        assertEquals(R.string.disconnect_unreachable, spec.messageRes);
+        assertTrue(spec.reconnecting);
         assertEquals(Action.KEEP_RECONNECTING, spec.positive);
         assertEquals(R.string.keep_reconnecting, spec.positiveLabel);
         assertEquals(Action.CONFIRM_CANCEL_RECONNECT, spec.negative);
@@ -40,7 +40,7 @@ public class ConnectionErrorPresenterTest {
     public void cancellingTheReconnectAsksOnceMore() {
         DialogSpec spec = ConnectionErrorPresenter.confirmCancelReconnect("sure?");
         assertEquals("sure?", spec.message);
-        assertNull(spec.reconnectDetail);
+        assertFalse(spec.reconnecting);
         assertEquals(Action.KEEP_RECONNECTING, spec.positive);
         assertEquals(Action.CANCEL_RECONNECT, spec.negative);
         assertEquals(R.string.stop_reconnecting, spec.negativeLabel);
@@ -67,7 +67,7 @@ public class ConnectionErrorPresenterTest {
     public void wrongPasswordAsksForIt() {
         HumlaException e = new HumlaException(Mumble.Reject.newBuilder()
                 .setType(Mumble.Reject.RejectType.WrongUserPW).build());
-        DialogSpec spec = ConnectionErrorPresenter.present(DisconnectInfo.from(e, false), true);
+        DialogSpec spec = ConnectionErrorPresenter.present(DisconnectInfo.from(e, false));
         assertEquals(R.string.invalid_password, spec.title);
         assertTrue(spec.passwordField);
         assertEquals(Action.RECONNECT_WITH_PASSWORD, spec.positive);
@@ -78,7 +78,7 @@ public class ConnectionErrorPresenterTest {
     public void kickedShowsTheServerReason() {
         HumlaException e = new HumlaException(Mumble.UserRemove.newBuilder()
                 .setSession(1).setReason("logged in elsewhere").build());
-        DialogSpec spec = ConnectionErrorPresenter.present(DisconnectInfo.from(e, false), true);
+        DialogSpec spec = ConnectionErrorPresenter.present(DisconnectInfo.from(e, false));
         assertEquals(R.string.kicked_title, spec.title);
         assertEquals("logged in elsewhere", spec.message);
         assertEquals(Action.RECONNECT, spec.positive);
@@ -87,8 +87,8 @@ public class ConnectionErrorPresenterTest {
 
     @Test
     public void noErrorIsUnknown() {
-        DialogSpec spec = ConnectionErrorPresenter.present(DisconnectInfo.from(null, false), false);
-        assertTrue(spec.messageUnknown);
+        DialogSpec spec = ConnectionErrorPresenter.present(DisconnectInfo.from(null, false));
+        assertEquals(R.string.unknown, spec.messageRes);
         assertFalse(spec.passwordField);
         assertEquals(android.R.string.ok, spec.positiveLabel);
         assertEquals(Action.DISMISS, spec.positive);
