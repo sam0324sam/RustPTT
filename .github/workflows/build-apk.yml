@@ -70,6 +70,7 @@ jobs:
           cargo fmt --manifest-path client/native/rustptt-link/Cargo.toml --check
           cargo clippy --manifest-path client/native/rustptt-link/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path client/native/rustptt-link/Cargo.toml
+          cargo test --manifest-path server/rustptt-server/Cargo.toml --test client_link --locked
           cargo clippy --manifest-path client/native/mumla-native/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path client/native/mumla-native/Cargo.toml
           cargo build --release --manifest-path client/native/mumla-native/Cargo.toml

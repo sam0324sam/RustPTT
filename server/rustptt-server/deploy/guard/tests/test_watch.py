@@ -72,13 +72,14 @@ class WatchTest(unittest.TestCase):
         self.notifier = notify.Notifier("tok", "chat", self.data, clock=lambda: self.now,
                                         post=lambda url, d: self.sent.append(d["text"]))
         self.runs = Runs()
+        self.answers = True
         self.api = make_api(self.dir)
 
     def step(self, cl=None):
         self.now += 60
         return watch.step(cl or self.api, self.cfg, self.st, self.secrets, self.notifier, self.data,
                           clock=lambda: self.now, sleep=noop, run=self.runs, http_get=RELEASE.__getitem__,
-                          ping=lambda h, p: True)
+                          ping=lambda h, p: self.answers)
 
     def instances(self):
         return self.api.state().get("instance", {})
@@ -131,6 +132,23 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(self.step(), "started")
         self.assertEqual(list(self.instances().values())[0]["Status"], "Running")
         self.assertEqual(len(self.runs.installs()), 1)  # same instance, already deployed: no reinstall
+
+    def test_a_running_machine_whose_server_is_silent_is_reported_and_left_alone(self):
+        self.step(); self.step(); self.steps_until("ok")
+        sent, machines, installs = len(self.sent), len(self.instances()), len(self.runs.installs())
+        self.answers = False
+        for _ in range(3):
+            self.assertEqual(self.step(), "silent")
+        self.assertEqual(len(self.sent), sent)  # a few lost packets are not worth a message
+        for _ in range(10):
+            self.assertEqual(self.step(), "silent")
+        self.assertEqual(len(self.sent), sent + 1)
+        self.assertIn("沒有回應", self.sent[-1])
+        self.answers = True
+        self.assertEqual([self.step(), self.step()], ["ok", "ok"])
+        self.assertEqual(len(self.sent), sent + 2)
+        self.assertIn("恢復回應", self.sent[-1])
+        self.assertEqual((len(self.instances()), len(self.runs.installs())), (machines, installs))
 
     def test_new_instance_is_deployed_once(self):
         self.step()

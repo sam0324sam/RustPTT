@@ -46,6 +46,20 @@ public final class BatteryMonitor {
     public interface Scheduler {
         void postDelayed(@NonNull Runnable r, long delayMs);
         void removeCallbacks(@NonNull Runnable r);
+
+        static Scheduler on(@NonNull Handler handler) {
+            return new Scheduler() {
+                @Override
+                public void postDelayed(@NonNull Runnable r, long delayMs) {
+                    handler.postDelayed(r, delayMs);
+                }
+
+                @Override
+                public void removeCallbacks(@NonNull Runnable r) {
+                    handler.removeCallbacks(r);
+                }
+            };
+        }
     }
 
     public static final class Snapshot {
@@ -89,20 +103,7 @@ public final class BatteryMonitor {
     private final Runnable mDeferredAnnounceRunnable = this::flushDeferredAnnouncement;
 
     public BatteryMonitor(@NonNull Context context, @NonNull Handler handler, @NonNull Listener listener) {
-        this(context.getApplicationContext(),
-                SystemClock::elapsedRealtime,
-                new Scheduler() {
-                    @Override
-                    public void postDelayed(@NonNull Runnable r, long delayMs) {
-                        handler.postDelayed(r, delayMs);
-                    }
-
-                    @Override
-                    public void removeCallbacks(@NonNull Runnable r) {
-                        handler.removeCallbacks(r);
-                    }
-                },
-                listener);
+        this(context.getApplicationContext(), SystemClock::elapsedRealtime, Scheduler.on(handler), listener);
     }
 
     BatteryMonitor(@Nullable Context appContext,
