@@ -59,13 +59,20 @@ public final class ServerConfigFileManager {
         public final List<Server> toUpdate;
         public final List<Server> toInsert;
         public final List<Server> unchanged;
+        /**
+         * For each desired server, in the same order, the entry it ends up as: a stored server (its
+         * name may differ, see {@link #computeSyncPlan}), or the new one to insert.
+         */
+        final List<Server> results;
 
         ServerSyncPlan(List<Server> toUpdate,
                        List<Server> toInsert,
-                       List<Server> unchanged) {
+                       List<Server> unchanged,
+                       List<Server> results) {
             this.toUpdate = Collections.unmodifiableList(toUpdate);
             this.toInsert = Collections.unmodifiableList(toInsert);
             this.unchanged = Collections.unmodifiableList(unchanged);
+            this.results = Collections.unmodifiableList(results);
         }
 
         public boolean hasChanges() {
@@ -193,7 +200,7 @@ public final class ServerConfigFileManager {
      * Computes an Upsert/Diff sync plan that preserves existing {@link Server#getId()} values
      * wherever possible (matching first by host+port+username, then fallback by host+port)
      * so tokens, local mutes, and ignores are never wiped on config edits. A desired server without
-     * a password keeps the stored one. An admin entry and an ordinary one never match each other.
+     * a username or a password keeps the stored one. An admin entry and an ordinary one never match each other.
      */
     @NonNull
     public static ServerSyncPlan computeSyncPlan(@Nullable List<Server> existing,
@@ -204,6 +211,7 @@ public final class ServerConfigFileManager {
         List<Server> toUpdate = new ArrayList<>();
         List<Server> toInsert = new ArrayList<>();
         List<Server> unchanged = new ArrayList<>();
+        List<Server> results = new ArrayList<>();
 
         Map<String, List<Integer>> byFullKey = new HashMap<>();
         Map<String, List<Integer>> byEndpointKey = new HashMap<>();
@@ -253,10 +261,14 @@ public final class ServerConfigFileManager {
 
         for (int i = 0; i < desiredList.size(); i++) {
             Server d = desiredList.get(i);
-            if (d == null) continue;
+            if (d == null) {
+                results.add(null);
+                continue;
+            }
             Integer matchIdx = desiredMatches[i];
             if (matchIdx == null) {
                 toInsert.add(d);
+                results.add(d);
             } else {
                 Server old = existingList.get(matchIdx);
                 Server updated = new Server(
@@ -264,17 +276,19 @@ public final class ServerConfigFileManager {
                         d.getName(),
                         d.getHost(),
                         normalizePort(d.getPort()),
-                        d.getUsername(),
+                        hasUsername(d) ? d.getUsername() : LoginName.clean(old.getUsername()),
                         hasPassword(d) ? d.getPassword() : old.getPassword());
                 if (serverFieldsEqual(old, updated)) {
                     unchanged.add(old);
+                    results.add(old);
                 } else {
                     toUpdate.add(updated);
+                    results.add(updated);
                 }
             }
         }
 
-        return new ServerSyncPlan(toUpdate, toInsert, unchanged);
+        return new ServerSyncPlan(toUpdate, toInsert, unchanged, results);
     }
 
     /**
@@ -305,6 +319,10 @@ public final class ServerConfigFileManager {
         return "";
     }
 
+    private static boolean hasUsername(@NonNull Server s) {
+        return !LoginName.clean(s.getUsername()).isEmpty();
+    }
+
     private static boolean hasPassword(@NonNull Server s) {
         return s.getPassword() != null && !s.getPassword().isEmpty();
     }
@@ -324,8 +342,10 @@ public final class ServerConfigFileManager {
         applySyncPlan(db, plan);
         Server wanted = resolveDefaultServer(desired, defaultServerKey);
         if (wanted != null) {
+            // By id: the stored server may have kept its own username. An insert has set the id.
+            long id = plan.results.get(desired.indexOf(wanted)).getId();
             for (Server s : db.getServers(ServerStore.SOURCE_PRESET)) {
-                if (fullMatchKey(s).equals(fullMatchKey(wanted))) {
+                if (s.getId() == id) {
                     return new Applied(plan, s);
                 }
             }

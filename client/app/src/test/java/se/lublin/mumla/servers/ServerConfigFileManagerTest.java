@@ -314,6 +314,47 @@ public class ServerConfigFileManagerTest {
     }
 
     @Test
+    public void aFileWithoutANameKeepsTheStoredOne() throws Exception {
+        for (String field : new String[]{"", ",\"username\":\"\"", ",\"username\":null"}) {
+            InMemoryDatabase db = new InMemoryDatabase();
+            Server stored = db.addWithSource("Fleet", "fleet.example.com", 64738, "小明", ServerStore.SOURCE_PRESET);
+            String file = "[{\"name\":\"Fleet\",\"host\":\"fleet.example.com\"" + field + "}]";
+            assertFalse(field, ServerConfigFileManager.applyConfig(db, config(file), "").plan().hasChanges());
+            assertEquals(field, "小明", db.servers.get(stored.getId()).getUsername());
+        }
+    }
+
+    @Test
+    public void aNameInTheFileReplacesTheStoredOne() throws Exception {
+        InMemoryDatabase db = new InMemoryDatabase();
+        Server stored = db.addWithSource("Fleet", "fleet.example.com", 64738, "小明", ServerStore.SOURCE_PRESET);
+        ServerConfigFileManager.applyConfig(db,
+                config("[{\"host\":\"fleet.example.com\",\"username\":\"小華\"}]"), "");
+        assertEquals("小華", db.servers.get(stored.getId()).getUsername());
+    }
+
+    @Test
+    public void aServerThatKeptItsNameIsStillTheDefault() throws Exception {
+        InMemoryDatabase db = new InMemoryDatabase();
+        Server stored = db.addWithSource("Fleet", "fleet.example.com", 64738, "小明", ServerStore.SOURCE_PRESET);
+        Server target = ServerConfigFileManager.applyConfig(db, config(FLEET), "Fleet").target();
+        assertEquals(stored.getId(), target.getId());
+        assertEquals("小明", target.getUsername());
+    }
+
+    @Test
+    public void theDefaultIsTheRightOneOfTwoEntriesForOneAddress() throws Exception {
+        InMemoryDatabase db = new InMemoryDatabase();
+        Server first = db.addWithSource("A", "fleet.example.com", 64738, "alice", ServerStore.SOURCE_PRESET);
+        Server second = db.addWithSource("B", "fleet.example.com", 64738, "小明", ServerStore.SOURCE_PRESET);
+        String file = "[{\"name\":\"A\",\"host\":\"fleet.example.com\",\"username\":\"alice\"},"
+                + "{\"name\":\"B\",\"host\":\"fleet.example.com\"}]";
+        assertEquals(second.getId(), ServerConfigFileManager.applyConfig(db, config(file), "B").target().getId());
+        assertEquals(first.getId(), ServerConfigFileManager.applyConfig(db, config(file), "A").target().getId());
+        assertEquals("小明", db.servers.get(second.getId()).getUsername());
+    }
+
+    @Test
     public void aNewPresetTakesThePasswordOfAServerAddedByHand() throws Exception {
         InMemoryDatabase db = new InMemoryDatabase();
         Server admin = db.addWithSource("admin", "fleet.example.com", 64738, "SuperUser", ServerStore.SOURCE_MANUAL);
