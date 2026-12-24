@@ -15,6 +15,7 @@ import androidx.preference.PreferenceManager;
 
 import se.lublin.mumla.logging.CrashLogHandler;
 import se.lublin.mumla.service.PocketLockState;
+import se.lublin.mumla.service.TheaterSetting;
 
 public class MumlaApplication extends Application implements SharedPreferences.OnSharedPreferenceChangeListener {
     private static volatile long sAppCreateElapsedMs = 0L;
@@ -28,6 +29,7 @@ public class MumlaApplication extends Application implements SharedPreferences.O
         sAppCreateElapsedMs = SystemClock.elapsedRealtime();
         super.onCreate();
         CrashLogHandler.install(this);
+        TheaterSetting.clear(this); // first: a crash under the pocket lock leaves the keys dead
         // The service asks for the lock screen through PocketLockState, so it never names the Activity.
         PocketLockState.setLauncher(PocketLockActivity::show);
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(this);

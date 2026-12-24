@@ -142,16 +142,73 @@ public class MumlaService extends HumlaService implements
         }
 
         @Override
+        public void playUnlockProgress() {
+            if (mPttSoundManager != null) {
+                mPttSoundManager.playUnlockProgressTone();
+            }
+        }
+
+        @Override
+        public void playUnlockBroken() {
+            if (mPttSoundManager != null) {
+                mPttSoundManager.playUnlockBrokenTone();
+            }
+        }
+
+        @Override
+        public void onLocked() {
+            mTheater.onLocked();
+        }
+
+        @Override
+        public void onUnlocking() {
+            mTheater.onUnlocked();
+        }
+
+        @Override
+        public boolean isScreenKeptDark() {
+            return mTheater.isOn();
+        }
+
+        @Override
         public void onUnlocked() {
+            mTheater.onUnlocked();
             notifyUserActivity(); // here, not in MumlaActivity: that one is not bound yet
         }
     };
+
+    private static final long READER_CHECK_MS = 2_000L;
+    /** Keeps the pocket-locked screen dark, whatever key is pressed. */
+    private final PocketTheater mTheater = new PocketTheater(new PocketTheater.Host() {
+        @Override
+        public boolean isAllowed() {
+            return mHardwareKeyBridge != null && TheaterSetting.isAllowed(MumlaService.this);
+        }
+
+        @Override
+        public boolean write(boolean on) {
+            return TheaterSetting.write(MumlaService.this, on);
+        }
+
+        @Override
+        public void checkReader() {
+            mUiHandler.removeCallbacks(mReaderSilent);
+            mUiHandler.postDelayed(mReaderSilent, READER_CHECK_MS);
+            mHardwareKeyBridge.checkReader();
+        }
+
+        @Override
+        public void turnScreenOff() {
+            ScreenOff.now(MumlaService.this);
+        }
+    });
+    private final Runnable mReaderSilent = mTheater::onReaderSilent;
 
     private BroadcastReceiver mTalkReceiver;
     PttSoundManager mPttSoundManager;
     Handler mUiHandler;
     private IdlePocketLock mIdlePocketLock;
-    private BroadcastReceiver mScreenOnReceiver;
+    private BroadcastReceiver mScreenOnReceiver; // on and off
     private volatile long mLastBusyToastTime = 0;
     private final SessionGateway mSessionGateway = new SessionGateway(this);
     /** The PTT state machine and its MumlaPtt thread (see {@link PttController}). */
@@ -223,7 +280,12 @@ public class MumlaService extends HumlaService implements
             mPendingAutoJoinChannel = LastChannelStore.NONE;
             if (mReconnectAfterConfigChange) {
                 mReconnectAfterConfigChange = false;
-                mStartupAutoConnector.connectNow("config");
+                if (e != null) {
+                    // It was lost before our disconnect: without this, the retry uses the old server.
+                    mStartupAutoConnector.restartNow("config");
+                } else {
+                    mStartupAutoConnector.connectNow("config");
+                }
             }
             mActiveRemoteSpeakers.clear();
             if (mIdlePocketLock != null) {
@@ -413,7 +475,7 @@ public class MumlaService extends HumlaService implements
 
     /** The one place that decides what a changed server config file does to the connection. */
     private final ServerConfigSync.Listener mServerConfigListener = change -> {
-        switch (ServerConfigSync.reconnectAction(getConnectionState())) {
+        switch (ServerConfigSync.reconnectAction(getConnectionState(), isStoppedByUser())) {
             case CONNECT:
                 mStartupAutoConnector.schedule("config");
                 break;
@@ -422,15 +484,29 @@ public class MumlaService extends HumlaService implements
                 mReconnectAfterConfigChange = true;
                 disconnect();
                 break;
+            case RESTART:
+                Log.i(TAG, "Server config changed while connecting or lost: starting over (" + change + ")");
+                mStartupAutoConnector.restartNow("config");
+                break;
             default:
                 break;
         }
     };
 
+    /** The user disconnected, or cancelled the reconnect: a config change does not connect again. */
+    private boolean isStoppedByUser() {
+        return mRuntimeState.isUserDisconnected() || isReconnectPaused();
+    }
+
     private final StartupAutoConnector.Host mStartupAutoConnectHost = new StartupAutoConnector.Host() {
         @Override
         public boolean isIdle() {
             return getConnectionState() == ConnectionState.DISCONNECTED;
+        }
+
+        @Override
+        public boolean isStoppedByUser() {
+            return MumlaService.this.isStoppedByUser();
         }
 
         @Override
@@ -568,16 +644,38 @@ public class MumlaService extends HumlaService implements
             }
 
             @Override
-            public void onPocketDpadDownPress() {
-                PocketLockState.notifyDpadDownPress();
+            public void onPocketDpadDownPress(long pressUptimeMs) {
+                PocketLockState.notifyDpadDownPress(pressUptimeMs);
             }
 
             @Override
             public void onPocketOtherKeyPress(int keyCode) {
                 PocketLockState.notifyOtherKeyPress(keyCode);
             }
+
+            @Override
+            public void onReaderStarted() {
+                mUiHandler.post(mTheater::onReaderStarted);
+            }
+
+            @Override
+            public void onReaderAnswered() {
+                mUiHandler.post(mTheater::onReaderAnswered);
+            }
+
+            @Override
+            public void onReaderLost() {
+                if (mTheater.isOn()) {
+                    // Nobody would see the release of a press now, whoever reported it.
+                    onPttUpFromSource(PttEventDebouncer.Source.LOGCAT);
+                }
+                mUiHandler.post(mTheater::onReaderLost);
+            }
         });
         mHardwareKeyBridge.start();
+        if (PocketLockState.isLocked()) {
+            mTheater.onLocked(); // locked under an earlier instance of this service
+        }
 
         // Register auxiliary broadcast commands (ANNOUNCE_TIME, POCKET_LOCK)
         mAuxCommandReceiver = new BroadcastReceiver() {
@@ -652,6 +750,8 @@ public class MumlaService extends HumlaService implements
         GpsBeaconManager.getInstance(this).stop();
         SessionIdentity.setSource(null);
         TimezoneGuardianManager.getInstance(this).stop();
+        mTheater.onUnlocked(); // no key gets through without the service
+        mUiHandler.removeCallbacks(mReaderSilent);
         if (mHardwareKeyBridge != null) {
             mHardwareKeyBridge.stop();
             mHardwareKeyBridge = null;
@@ -1014,6 +1114,10 @@ public class MumlaService extends HumlaService implements
      * Deduplicates dual-path triggers within 80ms to eliminate double busy tones and state races.
      */
     public void onPttDownFromSource(@NonNull PttEventDebouncer.Source source) {
+        HardwareKeyBridge bridge = mHardwareKeyBridge;
+        if (source == PttEventDebouncer.Source.BROADCAST && bridge != null && bridge.isLateBroadcast()) {
+            return;
+        }
         mPtt.onPttDownFromSource(source);
     }
 
@@ -1177,13 +1281,20 @@ public class MumlaService extends HumlaService implements
         mScreenOnReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                if (mIdlePocketLock != null) {
-                    mIdlePocketLock.onScreenOn();
+                if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                    mTheater.onScreenOff();
+                } else {
+                    mTheater.onScreenOn();
+                    if (mIdlePocketLock != null) {
+                        mIdlePocketLock.onScreenOn();
+                    }
                 }
             }
         };
         // A system broadcast: registering it needs no export flag on any API level.
-        registerReceiver(mScreenOnReceiver, new IntentFilter(Intent.ACTION_SCREEN_ON));
+        IntentFilter screen = new IntentFilter(Intent.ACTION_SCREEN_ON);
+        screen.addAction(Intent.ACTION_SCREEN_OFF);
+        registerReceiver(mScreenOnReceiver, screen);
     }
 
     private void stopIdlePocketLock() {

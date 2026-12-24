@@ -18,7 +18,8 @@ public final class PocketLockState {
 
         void onVolumeDownPress();
 
-        void onDpadDownPress();
+        /** @param pressUptimeMs when it was pressed, on the {@code SystemClock.uptimeMillis} clock */
+        void onDpadDownPress(long pressUptimeMs);
 
         void onOtherKeyPress(int keyCode);
     }
@@ -30,6 +31,21 @@ public final class PocketLockState {
         void adjustVolume(int delta);
 
         void playUnlockAck();
+
+        /** A short tick: one more press towards unlocking counted. */
+        void playUnlockProgress();
+
+        /** A low tone: the unlock presses have to start again. */
+        void playUnlockBroken();
+
+        /** The lock screen is up. */
+        void onLocked();
+
+        /** Unlocking begins; the lock screen goes away shortly after. */
+        void onUnlocking();
+
+        /** Whether the locked screen stays dark whatever key is pressed. */
+        boolean isScreenKeptDark();
 
         /** The lock screen is gone (unlocked or dismissed). */
         void onUnlocked();
@@ -49,6 +65,10 @@ public final class PocketLockState {
 
     public static void attach(Screen screen) {
         sScreen = screen;
+        Actions actions = sActions;
+        if (actions != null) {
+            actions.onLocked();
+        }
     }
 
     public static void detach(Screen screen) {
@@ -104,10 +124,10 @@ public final class PocketLockState {
         }
     }
 
-    public static void notifyDpadDownPress() {
+    public static void notifyDpadDownPress(long pressUptimeMs) {
         Screen screen = sScreen;
         if (screen != null) {
-            screen.onDpadDownPress();
+            screen.onDpadDownPress(pressUptimeMs);
         }
     }
 

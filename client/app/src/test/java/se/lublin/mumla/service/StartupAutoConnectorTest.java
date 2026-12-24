@@ -36,4 +36,11 @@ public class StartupAutoConnectorTest {
         assertFalse(StartupAutoConnector.isDue(true, false, null, false, true));
         assertFalse(StartupAutoConnector.isDue(true, false, null, true, false));
     }
+
+    @Test
+    public void aRestartIsNotForWhatTheUserStoppedMeanwhile() {
+        assertTrue(StartupAutoConnector.isRestartDue(false, true));
+        assertFalse(StartupAutoConnector.isRestartDue(true, true));
+        assertFalse("no microphone permission", StartupAutoConnector.isRestartDue(false, false));
+    }
 }

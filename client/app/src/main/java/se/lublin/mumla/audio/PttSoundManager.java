@@ -23,6 +23,7 @@ public class PttSoundManager {
     private static final int SAMPLE_RATE = 48000;
     private static final long TRACK_STOP_MARGIN_MS = 220L;
     private static final int FALLBACK_AMPLITUDE = 2700;
+    private static final int UNLOCK_TONE_AMPLITUDE = 1800;
 
     public interface NativeToneRouter {
         boolean playNativeTone(int toneType);
@@ -83,6 +84,15 @@ public class PttSoundManager {
         if (mReleased) return;
         if (tryPlayNative(RxEngineNative.RX_LOCAL_TONE_UNLOCK_ACK)) return;
         playAuxSamples(generateChirp(800, 60, 25, 1200, 90, FALLBACK_AMPLITUDE));
+    }
+
+    /** Quiet and very short; it is mixed with a voice being received, not played instead of it. */
+    public synchronized void playUnlockProgressTone() {
+        playAuxSamples(generateTone(1500, 20, UNLOCK_TONE_AMPLITUDE));
+    }
+
+    public synchronized void playUnlockBrokenTone() {
+        playAuxSamples(generateTone(330, 110, UNLOCK_TONE_AMPLITUDE));
     }
 
     public synchronized void playTotWarningTone() {

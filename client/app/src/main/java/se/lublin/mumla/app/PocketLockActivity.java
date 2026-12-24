@@ -35,6 +35,10 @@ public class PocketLockActivity extends Activity {
     private static final String TAG = "PocketLockActivity";
     private static final long UNLOCK_GRACE_WINDOW_MS = 900L;
     private static final long CLOSE_DIALOGS_THROTTLE_MS = 400L;
+    /** The shortest the G393 firmware accepts. */
+    private static final long SCREEN_TIMEOUT_MS = 10_000L;
+    /** The G393 needs 1.1 s to light its screen; before that the layout changes nothing. */
+    private static final long RENEW_TIMEOUT_DELAY_MS = 3000;
     private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
 
     private static volatile PocketLockActivity sInstance;
@@ -82,16 +86,18 @@ public class PocketLockActivity extends Activity {
         public void onVolumeDownPress() {
             if (accepting()) {
                 // 短暫喚醒視窗搶回焦點，吃掉 ROM 放開時注入的合成音量下鍵 (25) 不外洩給系統 AudioService
-                acquireWakeFocus(2500L);
+                // 劇院模式下韌體不會點亮，也就不會注入，所以不點亮
+                if (!isScreenKeptDark()) {
+                    acquireWakeFocus(2500L);
+                }
                 mKeyController.onVolumeDownPress(false);
             }
         }
 
         @Override
-        public void onDpadDownPress() {
+        public void onDpadDownPress(long pressUptimeMs) {
             if (accepting()) {
-                acquireWakeFocus(3500L);
-                mKeyController.onDpadDownPress(0);
+                mKeyController.onDpadDownPress(0, pressUptimeMs);
             }
         }
 
@@ -103,14 +109,10 @@ public class PocketLockActivity extends Activity {
         }
     };
 
-    private final Runnable mEnsureWakeFocusRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (!isFinishing() && !mIsUnlocking) {
-                acquireWakeFocus(2000L);
-            }
-        }
-    };
+    private static boolean isScreenKeptDark() {
+        PocketLockState.Actions service = PocketLockState.actions();
+        return service != null && service.isScreenKeptDark();
+    }
 
     public static boolean isLocked() {
         PocketLockActivity instance = sInstance;
@@ -177,6 +179,22 @@ public class PocketLockActivity extends Activity {
             public void onUnlock() {
                 unlockAndFinish(PocketLockState.actions());
             }
+
+            @Override
+            public void onUnlockProgress() {
+                PocketLockState.Actions service = PocketLockState.actions();
+                if (service != null) {
+                    service.playUnlockProgress();
+                }
+            }
+
+            @Override
+            public void onUnlockBroken() {
+                PocketLockState.Actions service = PocketLockState.actions();
+                if (service != null) {
+                    service.playUnlockBroken();
+                }
+            }
         });
 
         // 綁定音量控制串流，防止音量鍵彈出系統面板或發出系統音效
@@ -187,16 +205,15 @@ public class PocketLockActivity extends Activity {
         Window win = getWindow();
         win.addFlags(
                 WindowManager.LayoutParams.FLAG_FULLSCREEN |
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
-                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
         );
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true);
-            setTurnScreenOn(true);
         }
 
         WindowManager.LayoutParams lp = win.getAttributes();
         lp.screenBrightness = 0.01f;
+        shortenScreenTimeout(lp, SCREEN_TIMEOUT_MS);
         win.setAttributes(lp);
 
         View blackView = new View(this);
@@ -212,11 +229,19 @@ public class PocketLockActivity extends Activity {
         setContentView(blackView);
         blackView.requestFocus();
 
-        // 短暫持喚醒鎖 (2 秒) 反制 ROM 在 F4 長按時觸發的 Going to sleep，之後自動釋放讓螢幕自然滅屏進入省電休眠
-        acquireWakeFocus(2000L);
-        mHandler.postDelayed(mEnsureWakeFocusRunnable, 220);
-
         Log.i(TAG, "PocketLockActivity active (Display Blackout, Sleep Power-Save Enabled & Decoupled KeyController)");
+    }
+
+    /**
+     * The screen goes off after 10 s here, not after the system's 30 s. There is no public API for
+     * a single window; where the field is missing or blocked, the system timeout stays.
+     */
+    private static void shortenScreenTimeout(WindowManager.LayoutParams lp, long timeoutMs) {
+        try {
+            WindowManager.LayoutParams.class.getField("userActivityTimeout").setLong(lp, timeoutMs);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Log.i(TAG, "No screen timeout of its own: " + e);
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -251,6 +276,29 @@ public class PocketLockActivity extends Activity {
             }
             mFocusWakeLock = null;
         }
+    }
+
+    /**
+     * Android drops the window's timeout while the screen is off, and takes it up again only at a
+     * later layout with the window on show. Nothing moves on a black screen, so ask for one: the
+     * changed value is what makes it a layout.
+     */
+    private final Runnable mRenewScreenTimeout = new Runnable() {
+        @Override
+        public void run() {
+            mTimeoutToggle = !mTimeoutToggle;
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            shortenScreenTimeout(lp, SCREEN_TIMEOUT_MS + (mTimeoutToggle ? 1 : 0));
+            getWindow().setAttributes(lp);
+        }
+    };
+    private boolean mTimeoutToggle;
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        mHandler.removeCallbacks(mRenewScreenTimeout);
+        mHandler.postDelayed(mRenewScreenTimeout, RENEW_TIMEOUT_DELAY_MS);
     }
 
     @Override
@@ -324,7 +372,7 @@ public class PocketLockActivity extends Activity {
         // 3. 方向鍵下鍵 (KEYCODE_DPAD_DOWN 20)：乾淨快速連按 5 下解鎖
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
             if (action == KeyEvent.ACTION_DOWN) {
-                mKeyController.onDpadDownPress(event.getRepeatCount());
+                mKeyController.onDpadDownPress(event.getRepeatCount(), event.getEventTime());
             }
             return true;
         }
@@ -352,8 +400,10 @@ public class PocketLockActivity extends Activity {
         Log.i(TAG, "Unlocked by 5 clean DPAD_DOWN clicks! Playing ACK and buffering release event.");
 
         if (service != null) {
+            service.onUnlocking();
             service.playUnlockAck();
         }
+        acquireWakeFocus(2000L); // 解鎖才點亮螢幕
 
         mHandler.removeCallbacks(mFinishRunnable);
         mHandler.postDelayed(mFinishRunnable, 500);

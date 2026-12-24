@@ -45,6 +45,9 @@ public final class StartupAutoConnector {
 
         /** Connects to {@code server}. */
         void connect(@NonNull Server server);
+
+        /** True when the user disconnected or cancelled the reconnect. */
+        boolean isStoppedByUser();
     }
 
     private final Context mContext;
@@ -73,6 +76,26 @@ public final class StartupAutoConnector {
     public void connectNow(@NonNull String reason) {
         mMain.removeCallbacks(mScheduled);
         run(reason, null);
+    }
+
+    /**
+     * Connects to the default server now, in place of the attempt or the retry under way: the
+     * service ends the old one before it starts the new one. Cancels a scheduled connect. Unlike
+     * the start-up connect it needs neither an idle connection nor the auto-connect setting,
+     * since a connection was already wanted.
+     */
+    public void restartNow(@NonNull String reason) {
+        mMain.removeCallbacks(mScheduled);
+        AppExecutors.io().execute(() -> {
+            final Server target = pickTarget(false);
+            mMain.post(() -> {
+                if (target == null || !isRestartDue(mHost.isStoppedByUser(), isMicGranted())) {
+                    return;
+                }
+                Log.i(TAG, "Restarting the connection (" + reason + ") with " + target.getName());
+                mHost.connect(target);
+            });
+        });
     }
 
     /**
@@ -109,9 +132,7 @@ public final class StartupAutoConnector {
         AppExecutors.io().execute(() -> {
             final Server target = pickTarget(true);
             mMain.post(() -> {
-                boolean mic = ContextCompat.checkSelfPermission(mContext, Manifest.permission.RECORD_AUDIO)
-                        == PackageManager.PERMISSION_GRANTED;
-                if (target == null || !isDue(mic, activityUserDisconnected)) {
+                if (target == null || !isDue(isMicGranted(), activityUserDisconnected)) {
                     return;
                 }
                 if (activityUserDisconnected != null) {
@@ -122,6 +143,11 @@ public final class StartupAutoConnector {
                 mHost.connect(target);
             });
         });
+    }
+
+    private boolean isMicGranted() {
+        return ContextCompat.checkSelfPermission(mContext, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
     }
 
     private boolean isDue(boolean micGranted, @Nullable Boolean activityUserDisconnected) {
@@ -139,6 +165,10 @@ public final class StartupAutoConnector {
         boolean userDisconnected = activityUserDisconnected != null
                 ? activityUserDisconnected : persistedUserDisconnected;
         return StartupAutoConnect.shouldConnect(autoConnectOnStart, userDisconnected, idle, micGranted);
+    }
+
+    static boolean isRestartDue(boolean stoppedByUser, boolean micGranted) {
+        return !stoppedByUser && micGranted;
     }
 
     /** Off the main thread. {@code syncConfig}: read the config file first (the activity may not have run). */
