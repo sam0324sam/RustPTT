@@ -37,6 +37,8 @@ public class PocketLockActivity extends Activity {
     private static final long CLOSE_DIALOGS_THROTTLE_MS = 400L;
     /** The shortest the G393 firmware accepts. */
     private static final long SCREEN_TIMEOUT_MS = 10_000L;
+    /** The G393 needs 1.1 s to light its screen; before that the layout changes nothing. */
+    private static final long RENEW_TIMEOUT_DELAY_MS = 3000;
     private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
 
     private static volatile PocketLockActivity sInstance;
@@ -211,7 +213,7 @@ public class PocketLockActivity extends Activity {
 
         WindowManager.LayoutParams lp = win.getAttributes();
         lp.screenBrightness = 0.01f;
-        shortenScreenTimeout(lp);
+        shortenScreenTimeout(lp, SCREEN_TIMEOUT_MS);
         win.setAttributes(lp);
 
         View blackView = new View(this);
@@ -234,9 +236,9 @@ public class PocketLockActivity extends Activity {
      * The screen goes off after 10 s here, not after the system's 30 s. There is no public API for
      * a single window; where the field is missing or blocked, the system timeout stays.
      */
-    private static void shortenScreenTimeout(WindowManager.LayoutParams lp) {
+    private static void shortenScreenTimeout(WindowManager.LayoutParams lp, long timeoutMs) {
         try {
-            WindowManager.LayoutParams.class.getField("userActivityTimeout").setLong(lp, SCREEN_TIMEOUT_MS);
+            WindowManager.LayoutParams.class.getField("userActivityTimeout").setLong(lp, timeoutMs);
         } catch (ReflectiveOperationException | RuntimeException e) {
             Log.i(TAG, "No screen timeout of its own: " + e);
         }
@@ -274,6 +276,29 @@ public class PocketLockActivity extends Activity {
             }
             mFocusWakeLock = null;
         }
+    }
+
+    /**
+     * Android drops the window's timeout while the screen is off, and takes it up again only at a
+     * later layout with the window on show. Nothing moves on a black screen, so ask for one: the
+     * changed value is what makes it a layout.
+     */
+    private final Runnable mRenewScreenTimeout = new Runnable() {
+        @Override
+        public void run() {
+            mTimeoutToggle = !mTimeoutToggle;
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            shortenScreenTimeout(lp, SCREEN_TIMEOUT_MS + (mTimeoutToggle ? 1 : 0));
+            getWindow().setAttributes(lp);
+        }
+    };
+    private boolean mTimeoutToggle;
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        mHandler.removeCallbacks(mRenewScreenTimeout);
+        mHandler.postDelayed(mRenewScreenTimeout, RENEW_TIMEOUT_DELAY_MS);
     }
 
     @Override
